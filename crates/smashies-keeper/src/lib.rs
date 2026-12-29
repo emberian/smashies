@@ -11,6 +11,7 @@ pub mod abi {
 
 pub mod crank;
 pub mod dregg;
+pub mod external_dex;
 pub mod http;
 pub mod pir_server;
 mod ring;

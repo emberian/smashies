@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const prefix='smashies-static-'+self.registration.scope+'-';
-const revision='local-splf-gpu1';
+const revision='splf-wallet1';
 const cacheName=prefix+revision;
-const files=['index.html','styles.css','mark.svg','pig.svg','constants.js','app.js','bytes.js',
+const files=['index.html','styles.css','mark.svg','pig.svg','constants.js','app.js','bytes.js','devnet-wallet.js',
   'vault.js','markets.js','private-sync.js','studio.js','solana-tx.js','smashies-prover.js','spliff-worker.js','spliff-lane.js','spliff-field.js',
   'turbo.js','turbo-module.js','webgpu.js','spliff-cone.js','spliff-wire.js','README.md'];
 const urls=files.map(f=>new URL(f,self.registration.scope).href);

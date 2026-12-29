@@ -1,5 +1,5 @@
-<!doctype html>
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -22,7 +22,7 @@
     <a href="#privacy"><i data-icon="key"></i>Privacy</a>
     <a href="#elf"><i data-icon="shield"></i>Verify ELF</a>
   </nav>
-  <span class="local"><span class="dot on"></span> Local sandbox</span>
+  <a href="#devnet" class="local"><span class="dot" id="walletDot"></span><span id="networkBadge">Devnet wallet</span></a>
 </div></header>
 <main class="shell">
   <section id="vault">
@@ -55,6 +55,90 @@
     <article class="assets">
       <div class="spread"><h2>Available notes <span id="count" class="counter"></span></h2><small>Local openings</small></div>
       <div class="scroll" tabindex="0" role="region" aria-label="Available notes"><table><thead><tr><th>Asset</th><th>Value</th><th>Commitment · cm</th><th>Nullifier · nf</th><th>Leaf</th><th>Path</th></tr></thead><tbody id="balances"></tbody></table></div>
+    </article>
+    <article class="exports">
+      <div class="spread"><h2><i data-icon="inbox"></i> Private inbox</h2><a class="button" href="#devnet">Open inbox</a></div>
+      <p>Receive a .smashdrop link or connect a Devnet wallet. Your sample balances stay local.</p>
+    </article>
+  </section>
+
+  <section id="devnet" hidden>
+    <div class="heading"><div><span class="tag">Test assets only</span><h1>Inbox &amp; Devnet</h1></div>
+      <a class="button" href="#vault">Back to vault</a></div>
+    <div class="layout studio">
+      <article>
+        <div class="spread"><h2><i data-icon="inbox"></i> Receive a drop</h2><span class="counter" id="dropCount">0 saved</span></div>
+        <p>Links open locally. Restore the recipient’s encrypted vault if this is a fresh tab.</p>
+        <label>Delivery link<input id="dropLink" placeholder="#smashdrop=…" autocomplete="off" spellcheck="false"></label>
+        <div class="actions"><button class="primary" id="claimDrop">Open delivery</button>
+          <button id="dropBackup">Backup or restore</button></div>
+        <output id="dropStatus" role="status"></output>
+        <label>Saved in this vault<select id="dropSelect"></select></label>
+        <details id="attachOpening"><summary>Match a payment to its Merkle path</summary>
+          <p>For payments, the delivery holds the note salt. Obtain the opening independently. The JSON file needs base58 program and vault, asset (0 or 1), raw value, index, hex anchor and 21 hex siblings. Include the hex commitment (cm) to save it before the link arrives.</p>
+          <label>Note opening · JSON<input type="file" id="dropOpening" accept=".json"></label>
+          <div class="actions"><button id="matchDrop">Check opening</button>
+            <button id="queueOpening">Save for incoming link</button></div>
+        </details>
+        <div class="receipt">
+          <h2>Share a delivery</h2>
+          <p>Share your receiving address and owner hash with the sender. Keep a vault backup to open future drops.</p>
+          <button id="receiveDrop">Save receiving address</button>
+          <output id="dropOwner"></output>
+          <label>Delivery file or recipient address<input type="file" id="dropFile" accept=".smashdrop,.address"></label>
+          <details><summary>Sending to a .address file</summary>
+            <p>Use the salt from a payment committed to the recipient’s owner hash. Creating a link moves no funds.</p>
+            <label>Payment salt · 64 hex digits<input id="dropSalt" type="password" autocomplete="off" maxlength="64"></label>
+          </details>
+          <button id="makeDrop">Create link</button>
+          <label id="shareDrop" hidden>Send this link privately<input readonly id="dropShare" autocomplete="off"></label>
+          <output id="shareStatus" role="status"></output>
+        </div>
+      </article>
+      <article>
+        <div class="spread"><h2><i data-icon="key"></i> Solana wallet</h2><span class="counter" id="walletFunds">Offline</span></div>
+        <label>RPC endpoint<input id="walletRpc" type="url" list="walletEndpoints" value="https://api.devnet.solana.com" autocomplete="off" spellcheck="false"></label>
+        <datalist id="walletEndpoints"><option value="https://api.devnet.solana.com"></option><option value="http://127.0.0.1:8899"></option></datalist>
+        <label>Injected wallet<select id="walletChoice"><option value="">Auto-detect</option></select></label>
+        <div class="actions"><button class="primary" id="connectWallet">Connect</button>
+          <button id="refreshWallet" hidden>Refresh SOL</button><button id="disconnectWallet" hidden>Disconnect</button></div>
+        <output id="walletAddress"></output><output id="walletStatus" role="status"></output>
+        <div class="info"><b>Refundable scratch balance</b>
+          <p id="rentComparison"></p>Estimates use 6,960 lamports per byte. The current guest requires the full account. Review the RPC quote before signing.</div>
+        <label>Verified program address<input id="deployedProgram" placeholder="Base58 program ID" spellcheck="false"></label>
+        <label>Keeper relay · optional<input id="keeperUrl" placeholder="https://…/relay" autocomplete="off"></label>
+        <p class="help">Only explicit actions contact the wallet, RPC or keeper. Relay requests expose the public statement and proof. Acceptance queues a job. Sponsorship requires a keeper with your route and quote.</p>
+      </article>
+    </div>
+    <article class="exports">
+      <h2><i data-icon="shield"></i> Withdraw a matched payment</h2>
+      <p id="withdrawNote">Open a payment and match its path first.</p>
+      <div class="pair">
+        <label>Recipient token account<input id="recipientAta" spellcheck="false"></label>
+        <label>Recipient’s Solana address<input id="recipientOwner" spellcheck="false"></label>
+        <label>Keeper fee token account<input id="feeAta" spellcheck="false"></label>
+        <label>Quoted fee · raw token units<input id="relayFee" inputmode="numeric" value="0"></label>
+      </div>
+      <p>Paymaster needs an existing token account and a matching keeper quote. You can submit without SOL or a connected wallet.</p>
+      <div class="actions"><button class="primary" id="sponsorDrop">Prove &amp; request sponsorship</button>
+        <button id="directDrop">Prove &amp; withdraw with wallet</button></div>
+    </article>
+    <article class="exports">
+      <h2>Settle a proof</h2>
+      <p>Use a proof for a live vault. Wallet submission requires v1 signing and a route JSON with base58 vault, vk and cone addresses. For fills, include order, venue, feed and newState. For cash, include wallet. Keep this tab open through confirmation.</p>
+      <div class="pair">
+        <label>Public route · also used for wallet withdrawals<input id="liveRoute" type="file" accept=".json"></label>
+        <label>Proof-only file<input id="liveProof" type="file" accept=".smashrelay"></label>
+      </div>
+      <div class="actions"><button id="submitWallet" class="primary">Review &amp; sign</button>
+        <button id="submitKeeper">Send proof to keeper</button></div>
+    </article>
+    <article class="exports" id="settlementProgress" hidden>
+      <h2>Settlement activity</h2>
+      <output id="txStatus" role="status"></output>
+      <output id="scratchAddress"></output>
+      <button id="abortWallet" hidden>Abort &amp; reclaim scratch</button>
+      <details><summary>Confirmed transactions</summary><output id="txHistory"></output></details>
     </article>
   </section>
 
@@ -121,6 +205,7 @@
       <h2>Check a relay</h2>
       <div class="actions"><input aria-label="Relay file" id="relayFile" type="file" accept=".smashrelay"><button id="checkRelay">Verify locally</button></div>
       <output id="relayResult"></output>
+      <a class="button" href="#devnet">Open Devnet wallet &amp; inbox</a>
     </article>
   </section>
 

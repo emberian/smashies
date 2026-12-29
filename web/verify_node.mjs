@@ -19,6 +19,7 @@ import {decimalE6,formatE6,regimeIndex,encodeDelegate,decodeStatement,encodeStat
 import {createPool,prepare,verificationKey,proveSpliff,verifySpliff,proofRelay,verifyRelay,offsets,stream,runJob} from './smashies-prover.js';
 import {marketRoute,sealMatcher,verifyStage1,packetPlan,compareElf,packet,settlement} from './solana-tx.js';
 import * as V from './vault.js';
+import * as D from './devnet-wallet.js';
 import {payoff,impact,propQuote,propRisk} from './markets.js';
 import {stealthAddress,stealthSeal,stealthOpen,rotatedHints,verifyShard,syncEpoch,packedEpoch,gapShards} from './private-sync.js';
 import {turboEnabled} from './turbo.js';
@@ -553,6 +554,7 @@ test('Offline service worker cache normalizes the scope, query string and fragme
   vm.runInNewContext(await readFile(path('sw.js'),'utf8'),{URL,self,caches:{open:async()=>cache,keys:async()=>[]}});
   await events.install({waitUntil:p=>p});await events.activate({waitUntil:p=>p});
   for (const url of cached) assert((await readFile(path(url.slice(scope.length)))).length>0);
+  assert(cached.has(scope+'devnet-wallet.js'));
   for (const name of ['','index.html','spliff-worker.js','spliff-lane.js','spliff-cone.js','spliff-field.js','spliff-wire.js']) {
     let reply;
     events.fetch({request:{url:scope+name+'?offline=1#studio',method:'GET'},respondWith:x=>reply=x});
@@ -703,4 +705,239 @@ test('EpochPIR encrypted batch, rotated adjoint, located 4-ary delivery and loca
   same(server.retrieve(0,server.root),gaps[0]);
   assert.equal(server.retrieve(1,server.root,true),null);
   assert.equal(server.retrieve(2,edited(server.root,1)),null);
+});
+
+test('Compact scratch baseline, live ABI and measured virtual-wire frontier',()=>{
+  assert.equal(D.COMPACT_WORKSPACE_LEN,8192);
+  assert.equal(D.COMPACT_SCRATCH_LEN,41216);
+  const cost=D.solanaRentExemptLamports(D.COMPACT_SCRATCH_LEN);
+  assert.equal(cost,287754240n);
+  assert.equal((Number(cost)/1e9).toFixed(4),'0.2878');
+  assert.equal(C.SCRATCH_LEN,1638680);
+  assert.equal(D.solanaRentExemptLamports(C.SCRATCH_LEN),11406103680n);
+  assert(396n*cost<10n*D.solanaRentExemptLamports(C.SCRATCH_LEN));
+  const {rows,wires}=parseCone(un64(C.CONE_BASE64)),live=new Set();
+  let peak=0;
+  for (let i=M-1;i>=0;i--) {
+    live.delete(i);
+    for (let j=rows[i];j<rows[i+1];j++) {
+      if (wires[j]>=M && wires[j]!==65535) live.add(wires[j]-M);
+    }
+    peak=Math.max(peak,live.size);
+    if ([0,27648,29840,30869,32651].includes(i)) assert.equal(live.size,0);
+  }
+  assert.equal(peak,1856);
+});
+
+test('SMDR v1 delivery, optional Inbox envelope, URL fragment and rejection',()=>{
+  const address=stealthAddress(sha([6]),new Uint8Array(16));
+  const payload=D.sealDrop(address,sha([7]),new Uint8Array(48));
+  const frame=D.encodeSmashdrop(payload);
+  assert.equal(hex(frame.slice(0,12)),'534d445201020100400c0000');
+  assert.equal(hex(sha(frame)),'c9665f3f6d4f608408f2dfa23287d95d59dab006e38858a4c04c690556a0212c');
+  for (const inboxMemo48 of [null,payload.inboxMemo48]) {
+    const drop={...payload,inboxMemo48};
+    const url=D.encodeSmashdropLink(drop,'https://local.invalid/studio/?private=1#vault');
+    assert.match(url,/^https:\/\/local\.invalid\/studio\/#smashdrop=[A-Za-z0-9_-]+$/);
+    assert.deepEqual(D.decodeSmashdropLink(url),drop);
+    assert.deepEqual(D.decodeSmashdropLink('smashies://drop/v1/'+url.split('=')[1]),drop);
+    assert.throws(()=>D.decodeSmashdropLink(url+'='));
+    assert.throws(()=>D.decodeSmashdropLink(url.slice(0,-1)));
+    const last=url.endsWith('A')?'B':'A';
+    assert.throws(()=>D.decodeSmashdropLink(url.slice(0,-1)+last),/checksum/);
+  }
+  for (const i of [0,4,5,6,7,8,12,3099,3111,3155]) assert.throws(()=>D.decodeSmashdrop(edited(frame,i)));
+  assert.throws(()=>D.encodeSmashdrop({...payload,inboxMemo48:new Uint8Array(47)}));
+  const malformed=frame.slice();
+  malformed.set(le(C.P_LS),12);
+  malformed.set(sha(malformed.slice(0,-8)).slice(0,8),3148);
+  assert.throws(()=>D.decodeSmashdrop(malformed),/Noncanonical/);
+});
+
+function paymentFixture() {
+  const vault={secret:hex(sha([40]))},salt=sha([41]),sk=unhex(vault.secret);
+  const program=sha([42]),address=sha([43]),asset=0,value='5000000';
+  const cm=noteCommit(sha(program,address),{asset,value,salt,pk:ownerPk(sk)});
+  const tree=merkleTree([sha([44]),cm]);
+  const opening={program:D.base58(program),vault:D.base58(address),index:1,asset,value,
+    siblings:tree.path(1).map(hex),anchor:hex(tree.anchor)};
+  const payload=D.sealDrop(stealthAddress(D.viewingKey(vault),sha([45]).slice(0,16)),salt);
+  const link=D.encodeSmashdropLink(payload);
+  return {vault,link,opening,payload,program,address,cm};
+}
+test('A delivery needs the right vault and authenticated note path before a withdrawal',()=>{
+  const {vault,link,opening,payload,cm}=paymentFixture();
+  const synced=structuredClone(vault);
+  assert.throws(()=>D.rememberOpening(synced,{...opening,cm:hex(sha([99]))}),/path/);
+  D.rememberOpening(synced,{...opening,cm:hex(cm)});
+  same(D.openDelivery(synced,D.claimSmashdrop(synced,link)).cm,cm);
+  assert.deepEqual(synced.pendingPayments,{});
+  assert.throws(()=>D.claimSmashdrop({secret:hex(sha([7]))},link),/rejected/);
+  assert.throws(()=>D.claimSmashdrop(vault,D.encodeSmashdropLink({
+    ...payload,ciphertext:edited(payload.ciphertext,3072)})),/rejected/);
+  const record=D.claimSmashdrop(vault,link);
+  assert.throws(()=>D.openDelivery(vault,record),/opening/);
+  for (const change of [{index:0},{asset:1},{value:'5000001'},{anchor:hex(sha([99]))}])
+    assert.throws(()=>D.claimSmashdrop(vault,link,{...opening,...change}),/path/);
+  assert.equal(record.cm,undefined);
+  assert.equal(D.claimSmashdrop(vault,link,opening),record);
+  assert.equal(vault.deliveries.length,1);
+  same(D.openDelivery(vault,record).cm,cm);
+  const quote={recipientAta:D.base58(sha([1])),relayerFeeAta:D.base58(sha([2])),fee:55n};
+  assert.throws(()=>D.draftWithdrawal(vault,record,{...quote,fee:5000000n}),/fee/);
+  const {statement,witness}=D.draftWithdrawal(vault,record,quote);
+  const w=decodeWitness(witness),s=decodeStatement(statement);
+  same(w.context,concat(sha([1]),sha([2]),le(55n,8)));
+  assert.equal(s.amountOut,5000000n);
+  assert(checkWitness(s,w));
+  assert(verifySpliff(statement,proveSpliff(statement,witness,un64(C.TEST_SEED))));
+});
+
+test('Injected wallets, zero-balance RPC and non-exportable Ed25519 scratch signing',async()=>{
+  // Independently derived with solana find-program-derived-address.
+  assert.equal(D.base58(D.programAddress(sha([42]),'smash-va',sha([43]))),
+    'BAd9qj3CC6t2Eqj5HAChG3y6NqwojjyBU3NyL6qWdHbc');
+  assert.equal(D.base58(D.programAddress(sha([42]),'spl-rcpt',sha([65]),sha([66]))),
+    'FDdLuUxkEWVTewWXT1jmYAzee3FzmZyUQPxEyt7shAaW');
+  const pair=await D.scratchKeypair(),pub=D.base58(pair.publicKey);
+  same(D.publicKey(pub),pair.publicKey);
+  same(D.publicKey('1'.repeat(32)),new Uint8Array(32));
+  assert.throws(()=>D.publicKey('1'.repeat(33)));
+  assert.throws(()=>D.solanaRpc('http://untrusted.invalid'));
+  const message=concat(le(C.VERSION),sha([90]),sha([91]));
+  const sig=await pair.sign(message);
+  same(await pair.sign(message),sig);
+  const key=await crypto.subtle.importKey('raw',pair.publicKey,'Ed25519',false,['verify']);
+  assert(await crypto.subtle.verify('Ed25519',key,sig,message));
+  assert(!await crypto.subtle.verify('Ed25519',key,sig,edited(message,0)));
+  let disconnected=0;
+  const adapter={publicKey:pub,connect:async()=>({publicKey:pub}),disconnect:()=>disconnected++};
+  for (const host of [{phantom:{solana:adapter}},{solflare:adapter},{backpack:adapter},{solana:adapter}]) {
+    const wallet=await D.connectInjectedWallet('',host);
+    assert.equal(wallet.address,pub);
+    assert.equal(await D.walletBalance(wallet,async()=>({value:0})),0n);
+    await D.disconnectWallet(wallet);
+  }
+  assert.equal(disconnected,4);
+});
+
+test('Devnet RPC simulation verifies 25 v1 signatures, distinct continuations and proof-only handoff',async t=>{
+  const {vault,link,opening,program,address}=paymentFixture();
+  const record=D.claimSmashdrop(vault,link,opening);
+  const payer=await D.scratchKeypair(),pub=D.base58(payer.publicKey);
+  const provider={publicKey:pub,connect:async()=>({publicKey:pub}),signAllTransactions:async txs=>{
+    for (const tx of txs) tx.signatures[0]=await payer.sign(tx.message.serialize());
+    return txs;
+  }};
+  const wallet=await D.connectInjectedWallet('Phantom',{phantom:{solana:provider}});
+  const {statement,witness}=D.draftWithdrawal(vault,record,{payer:pub});
+  const proof=proveSpliff(statement,witness,un64(C.TEST_SEED));
+  const route={program:opening.program,vault:opening.vault,cone:D.base58(sha([61])),
+    vk:D.base58(sha([62])),wallet:D.base58(sha([63]))};
+  const data=new Uint8Array(C.V_HISTORY+32*C.SPLIFF_ROOT_HISTORY);
+  data.set(Buffer.from('SPLFVLT1'));
+  data.set(D.programAddress(program,'smash-va',address),8);
+  data.set(sha([64]),160);data.set(sha([65]),72);
+  data.set(unhex(opening.anchor),C.V_HISTORY);
+  const token=new Uint8Array(165);
+  token.set(sha([64]));token.set(payer.publicKey,32);token[108]=1;
+  const account=(a,owner=route.program)=>({owner,executable:false,data:[b64(a),'base64']});
+  const page=kind=>{
+    const b=new Uint8Array(96);
+    b.set(Buffer.from('SPLFPAG1'));b[48]=kind;b[56]=1;
+    return account(b);
+  };
+  const signatures=new Set(),events=[];
+  let block=0,confirmed=0,relayCount=0,failNext=false,sponsored;
+  const original=globalThis.fetch;
+  t.after(()=>{globalThis.fetch=original;});
+  globalThis.fetch=async(url,options)=>{
+    assert.equal(options.credentials,'omit');assert.equal(options.redirect,'error');
+    const body=JSON.parse(options.body);
+    if (url.pathname==='/relay') {
+      relayCount++;
+      const expected=sponsored??{statement,proof};
+      assert.deepEqual(body,proofRelay(expected.statement,expected.proof));
+      return Response.json({id:hex(sha(expected.statement,expected.proof))},{status:202});
+    }
+    const {method,params,id}=body;
+    const rpc=result=>Response.json({result,id,jsonrpc:'2.0'});
+    switch (method) {
+      case 'getGenesisHash': return rpc('EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG');
+      case 'getMinimumBalanceForRentExemption': return rpc(params[0]*2000+256000);
+      case 'getBalance': return rpc({value:5000000000});
+      case 'getMultipleAccounts': {
+        const ata=account(token,'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA');
+        return rpc({value:[{executable:true},account(data),null,null,...(sponsored?[ata,ata]:[page(1),page(2),ata])]});
+      }
+      case 'getAccountInfo': {
+        const scratch=new Uint8Array(96);
+        scratch.set(Buffer.from('SPLFPAG1'));scratch.set(payer.publicKey,8);scratch[56]=2;
+        return rpc({value:account(scratch)});
+      }
+      case 'getLatestBlockhash': return rpc({value:{blockhash:D.base58(sha([++block])),lastValidBlockHeight:300}});
+      case 'getBlockHeight': return rpc(200);
+      case 'sendTransaction': {
+        assert.equal(confirmed,signatures.size);
+        const raw=un64(params[0]),count=signatures.size<2?2:1,msg=raw.subarray(0,-count*64);
+        const ix=instruction(raw,count);
+        if (!signatures.size) {
+          const d=new DataView(ix.buffer,ix.byteOffset);
+          assert.equal(d.getBigUint64(4,true),BigInt(C.SCRATCH_LEN*2000+256000));
+          assert.equal(d.getBigUint64(12,true),BigInt(C.SCRATCH_LEN));
+        }
+        for (let i=0;i<count;i++) {
+          const key=await crypto.subtle.importKey('raw',raw.slice(42+32*i,74+32*i),'Ed25519',false,['verify']);
+          assert(await crypto.subtle.verify('Ed25519',key,raw.slice(msg.length+64*i,msg.length+64*i+64),msg));
+        }
+        const sig=D.base58(raw.slice(msg.length,msg.length+64));
+        assert(!signatures.has(sig));signatures.add(sig);
+        return rpc(sig);
+      }
+      case 'getSignatureStatuses':
+        assert(signatures.has(params[0][0]));confirmed++;
+        if (failNext) {
+          failNext=false;
+          return rpc({value:[{err:{InstructionError:[0,'InvalidArgument']}}]});
+        }
+        return rpc({value:[{err:null,confirmationStatus:'confirmed'}]});
+      default: assert.fail(method);
+    }
+  };
+  const relay='https://keeper.invalid/relay';
+  await D.submitRelay(relay,statement,proof);
+  await assert.rejects(D.submitRelay(relay,statement,edited(proof,8)),/Invalid/);
+  assert.equal(relayCount,1);
+  const result=await D.submitStagedSettlement({wallet,statement,proof,route,onProgress:e=>events.push(e)});
+  assert.equal(confirmed,25);
+  assert.deepEqual(result.signatures,[...signatures]);
+  assert.deepEqual(events.filter(x=>x.state==='confirmed').map(x=>x.step),Array.from({length:25},(_,i)=>i+1));
+  assert(block>=8);
+  provider.signAllTransactions=async txs=>txs.map(tx=>edited(tx.serialize(),8));
+  await assert.rejects(D.submitStagedSettlement({wallet,statement,proof,route}),/changed the v1/);
+  assert.equal(signatures.size,25);
+  delete provider.signAllTransactions;
+  let recovery,sendCount=0;
+  provider.signAndSendTransaction=async tx=>{
+    const msg=tx.message.serialize();
+    if (++sendCount===13) failNext=true;
+    if (sendCount===14) assert.deepEqual(instruction(tx.serialize()),Uint8Array.of(C.IX_ABORT));
+    const signature=D.base58(await payer.sign(msg));
+    signatures.add(signature);
+    return {signature};
+  };
+  await assert.rejects(D.submitStagedSettlement({wallet,statement,proof,route,onRecovery:r=>recovery=r}),
+    /Transaction failed/);
+  assert.equal(sendCount,13);
+  assert(await recovery.recover());
+  assert.equal(sendCount,14);
+  const quote={recipientOwner:pub,recipientAta:route.wallet,relayerFeeAta:D.base58(sha([68])),fee:123n};
+  const draft=D.draftWithdrawal(vault,record,quote);
+  sponsored={statement:draft.statement,proof:proveSpliff(draft.statement,draft.witness,un64(C.TEST_SEED))};
+  const submission={...sponsored,route,quote,relayUrl:relay};
+  await assert.rejects(D.submitSponsoredWithdrawal({...submission,quote:{...quote,fee:124n}}),/Quote/);
+  await assert.rejects(D.submitSponsoredWithdrawal({...submission,quote:{...quote,recipientOwner:route.wallet}}),/owner/);
+  assert.equal(relayCount,1);
+  assert.equal(await D.submitSponsoredWithdrawal(submission),hex(sha(sponsored.statement,sponsored.proof)));
+  assert.equal(relayCount,2);
 });

@@ -2,7 +2,8 @@
 import {compareElf,programData,snapshot,packetPlan} from './solana-tx.js';
 import {check,unhex,b64,hex,random} from './bytes.js';
 import {decimalE6,formatE6,unsigned,regimeIndex,packTable,ownerPk,encodeDelegate,zero} from './spliff-wire.js';
-import {UPLOAD_CHUNK} from './constants.js';
+import * as D from './devnet-wallet.js';
+import {UPLOAD_CHUNK,SCRATCH_LEN} from './constants.js';
 import {proofRelay} from './smashies-prover.js';
 import {initWebGpu,webGpuStatus,onWebGpuChange,gpuEpochPirQuery} from './webgpu.js';
 import {benchmarkStealth,syncEpoch} from './private-sync.js';
@@ -95,8 +96,14 @@ bind('benchmark',async()=>{
     ' · '+verified.length+' test deliveries verified\nEpochPIR '+pirMs.toFixed(1)+' ms · Shard 173 verified');
 },'benchmarkResult');
 function route() {
+  if (location.hash.startsWith('#smashdrop=')) {
+    const link=location.hash;
+    history.replaceState(null,'','#devnet');
+    $('dropLink').value=link;
+    acceptDrop(link);
+  }
   const name=location.hash.slice(1);
-  const id=['vault','studio','venues','perps','privacy','elf'].includes(name)?name:'vault';
+  const id=['vault','studio','venues','perps','privacy','elf','devnet'].includes(name)?name:'vault';
   if (id==='studio' || id==='privacy') initWebGpu().then(showAcceleration);
   for (const el of document.querySelectorAll('main > section')) el.hidden=el.id!==id;
   for (const el of document.querySelectorAll('nav a')) {
@@ -220,6 +227,8 @@ bind('restore',async()=>{
   try {vault=await V.restore(file,$('password').value);}
   catch {throw new Error('Check the passphrase and backup file');}
   resetStudio();invalidate();$('backupDialog').close();toast('Vault restored');
+  text('dropOwner','');text('dropStatus','');showInbox();
+  if (val('dropLink')) acceptDrop(val('dropLink'));
 },'backupStatus');
 
 const cells=[];
@@ -365,6 +374,208 @@ bind('compare',async()=>{
   text('elfResult',status+' · '+(result.upgradeable?'Upgradeable':'Immutable')+'\nLocal '+result.local+'\nAccount '+result.remote);
   $('elfResult').classList.toggle('error',!result.matches);
 },'elfResult');
+function dropChoice() {
+  return vault.deliveries?.find(x=>x.id===val('dropSelect'));
+}
+function selectedDelivery() {
+  const record=dropChoice(),o=record?.opening;
+  text('withdrawNote',o?'Leaf '+o.index+' · '+o.value+' raw '+V.assets[o.asset]+' · Vault '+short(o.vault)+
+    ' · On-chain status checked on submission.':'Match a delivery to its note opening before withdrawal.');
+  $('matchDrop').disabled=!record;
+  $('sponsorDrop').disabled=$('directDrop').disabled=busy || !o;
+}
+function showInbox(id) {
+  const saved=vault.deliveries??[];
+  text('dropCount',saved.length+' saved');
+  $('dropSelect').replaceChildren(...saved.map(x=>new Option(short(x.id)+(x.opening?' · Path matched':' · Delivery'),x.id)));
+  if (id) $('dropSelect').value=id;
+  selectedDelivery();
+}
+$('dropSelect').onchange=selectedDelivery;
+function acceptDrop(link) {
+  try {
+    const record=D.claimSmashdrop(vault,link);
+    $('dropLink').value='';
+    showInbox(record.id);
+    text('dropStatus',record.opening?'Payment matched. Check its vault before spending.':
+      'Delivery verified locally. Match the opening to spend. Save an encrypted backup before reloading.');
+    $('dropStatus').classList.remove('error');
+  } catch (e) {
+    text('dropStatus',e.message+' · Restore the receiving vault to retry.');
+    $('dropStatus').classList.add('error');
+  }
+}
+bind('claimDrop',()=>acceptDrop(val('dropLink')));
+$('dropLink').addEventListener('paste',event=>{
+  const link=event.clipboardData?.getData('text/plain')?.trim();
+  if (link) {event.preventDefault();$('dropLink').value=link;acceptDrop(link);}
+});
+$('dropBackup').onclick=()=>$('backupDialog').showModal();
+bind('queueOpening',async()=>{
+  D.rememberOpening(vault,await jsonFile($('dropOpening').files[0]));
+  text('dropStatus','Path saved. A matching delivery will open automatically. Back up this vault before reloading.');
+},'dropStatus');
+bind('matchDrop',async()=>{
+  const record=dropChoice();
+  check(record,'Select a delivery');
+  const opening=await jsonFile($('dropOpening').files[0]);
+  D.claimSmashdrop(vault,record.link,opening);
+  showInbox(record.id);
+  text('dropStatus','Owner, amount and path matched the supplied anchor. Save a new backup.');
+},'dropStatus');
+bind('receiveDrop',()=>{
+  text('dropOwner','Owner hash · '+hex(ownerPk(unhex(vault.secret))));
+  download('recipient.address',D.receiveAddress(vault));
+},'shareStatus');
+$('dropFile').onchange=()=>{$('shareDrop').hidden=true;$('dropShare').value='';};
+bind('makeDrop',async()=>{
+  const file=$('dropFile').files[0];
+  check(file && file.size<=3156,'Choose a .smashdrop or .address file');
+  const input=new Uint8Array(await file.arrayBuffer());
+  const payload=input.length===2096?D.sealDrop(input,unhex(val('dropSalt'))):D.decodeSmashdrop(input);
+  $('dropSalt').value='';
+  $('dropShare').value=D.encodeSmashdropLink(payload,location.href);
+  $('shareDrop').hidden=false;
+  $('dropShare').select();
+  text('shareStatus','Copy the selected link. Anyone with the link can keep the encrypted delivery.');
+},'shareStatus');
+
+const sol=n=>(String(n/1000000000n)+'.'+String(n%1000000000n).padStart(9,'0')).replace(/\.?0+$/,'')+' SOL';
+const budget=(bytes,digits)=>(Number(D.solanaRentExemptLamports(bytes))/1e9).toFixed(digits)+' SOL';
+text('rentComparison',budget(D.COMPACT_SCRATCH_LEN,4)+' compact design · '+budget(SCRATCH_LEN,2)+' current layout');
+let connected,recovery,busy=false;
+const controls=['submitWallet','submitKeeper','sponsorDrop','directDrop','abortWallet'];
+for (const name of D.injectedWallets().keys()) $('walletChoice').add(new Option(name,name));
+function connectionStatus() {
+  const active=!!connected;
+  $('walletDot').classList.toggle('on',active);
+  text('networkBadge',active?short(connected.address):'Devnet wallet');
+  text('walletAddress',connected?.address??'');
+  text('walletFunds',active?'Connected':'Offline');
+  $('refreshWallet').hidden=$('disconnectWallet').hidden=!active;
+  $('connectWallet').hidden=$('walletChoice').disabled=active;
+}
+function forgetWallet() {
+  const p=connected?.provider;
+  p?.removeListener?.('disconnect',forgetWallet);
+  p?.removeListener?.('accountChanged',forgetWallet);
+  connected=null;
+  connectionStatus();
+}
+async function refreshBalance() {
+  const wallet=connected,url=val('walletRpc');
+  check(wallet,'Connect a wallet first');
+  const balance=await D.walletBalance(wallet,D.solanaRpc(url));
+  if (wallet===connected && url===val('walletRpc')) text('walletFunds',sol(balance));
+}
+$('walletRpc').oninput=connectionStatus;
+bind('connectWallet',async()=>{
+  connected=await D.connectInjectedWallet(val('walletChoice'));
+  connected.provider.on?.('disconnect',forgetWallet);
+  connected.provider.on?.('accountChanged',forgetWallet);
+  connectionStatus();
+  await refreshBalance();
+},'walletStatus');
+bind('refreshWallet',refreshBalance,'walletStatus');
+bind('disconnectWallet',async()=>{
+  const wallet=connected;
+  forgetWallet();
+  await D.disconnectWallet(wallet);
+},'walletStatus');
+
+function onProgress({step,total,phase,state,signature}) {
+  text('txStatus',step+' / '+total+' · '+phase+' · '+state+(signature?'\n'+signature:''));
+  if (state==='confirmed') $('txHistory').append(step+' · '+phase+' · '+signature+'\n');
+}
+function onRecovery(next) {
+  recovery=next;
+  $('abortWallet').hidden=!next;
+  text('scratchAddress',next?'Scratch · '+next.address+'\nKeep this tab open until settlement or recovery.':'');
+}
+function approveRent({scratchRent,receiptRent,spentRent,total,program,scratch,vault,action,tokenAccount,amount,asset}) {
+  const cash=amount?(action===1?'Deposit from ':'Withdraw to ')+tokenAccount+' · '+amount+' raw '+V.assets[asset]+'\n':'';
+  return confirm('Review '+total+' transactions for '+program+'\nVault '+vault+' · Action '+action+'\n'+cash+'Scratch '+scratch+'\n'+
+    sol(scratchRent)+' scratch + '+sol(receiptRent)+' receipt, refundable on close.\n'+
+    sol(2n*spentRent)+' for nullifiers, plus network fees. Continue?');
+}
+async function settlement(id) {
+  const rpcUrl=val('walletRpc'),relayUrl=val('keeperUrl'),wallet=connected,program=val('deployedProgram');
+  if (id==='abortWallet') {
+    check(recovery,'No active scratch account');
+    check(confirm('Abort settlement and reclaim the temporary accounts?'),'Recovery cancelled');
+    const refunded=await recovery.recover();
+    if (!refunded) check(confirm('No scratch account found. Check outstanding signatures before clearing this recovery. Clear it?'),
+      'Recovery kept in this tab');
+    onRecovery(null);
+    text('txStatus',refunded?'Scratch refund confirmed':'Recovery cleared. No refund transaction was sent.');
+    return;
+  }
+  const direct=id==='directDrop' || id==='submitWallet';
+  if (direct) {
+    check(!recovery,'Resolve the existing scratch account before creating another');
+    check(wallet,'Connect a wallet first');
+  } else check(relayUrl,'Enter the keeper /relay URL');
+  let data,quote,opening;
+  if (id==='directDrop' || id==='sponsorDrop') {
+    const record=dropChoice();
+    opening=record?.opening;
+    check(opening && opening.program===program,'Verify the program address against this payment');
+    quote={recipientAta:val('recipientAta'),recipientOwner:val('recipientOwner'),
+      relayerFeeAta:val('feeAta'),fee:val('relayFee')};
+    D.publicKey(quote.recipientAta);
+    if (!direct) {
+      D.publicKey(quote.recipientOwner);
+      check(unsigned(quote.fee)<unsigned(opening.value),'The fee must be smaller than the payment');
+      check(confirm('Send a withdrawal proof to '+new URL(relayUrl,location.href).origin+'?\n'+
+        (unsigned(opening.value)-unsigned(quote.fee))+' raw '+V.assets[opening.asset]+' to '+quote.recipientAta+
+        '\nFee '+quote.fee+' to '+quote.relayerFeeAta),'Request cancelled');
+    }
+    text('txStatus','Proving withdrawal on this device…');
+    const {statement,witness}=D.draftWithdrawal(vault,record,direct?{payer:wallet.address}:quote);
+    const {proof}=await compute('prove',{statement,witness});
+    data={statement,proof};
+  } else data=D.parseRelay(await jsonFile($('liveProof').files[0]));
+  if (!direct) {
+    text('txStatus','Checking proof and requesting keeper acceptance…');
+    const job=opening?await D.submitSponsoredWithdrawal({...data,rpcUrl,relayUrl,quote,route:opening}):
+      await D.submitRelay(relayUrl,data.statement,data.proof);
+    text('txStatus','Keeper queued proof · Settlement pending\n'+job);
+    return;
+  }
+  D.publicKey(program);
+  const route=await jsonFile($('liveRoute').files[0]);
+  check(!route.program || route.program===program,'Program differs from the verified address');
+  route.program=program;
+  if (opening) {
+    check(route.vault===opening.vault,'Wrong vault for this payment');
+    route.wallet=quote.recipientAta;
+  }
+  text('txStatus','Checking vault, sealed pages, rent and blockhashes…');
+  const result=await D.submitStagedSettlement({...data,route,wallet,rpcUrl,onProgress,onRecovery,approveRent});
+  text('txStatus','Settlement confirmed · '+result.signatures.length+' transactions\n'+result.signatures.at(-1));
+  if (connected===wallet) refreshBalance().catch(()=>text('walletStatus','Refresh the SOL balance'));
+}
+for (const id of controls) $(id).onclick=async()=>{
+  if (busy) return;
+  busy=true;
+  $('settlementProgress').hidden=false;
+  $('txStatus').classList.remove('error');
+  text('txStatus','Checking inputs…');
+  if (!recovery) text('txHistory','');
+  $('settlementProgress').scrollIntoView({block:'nearest'});
+  for (const k of [...controls,'disconnectWallet','walletRpc','liveRoute','liveProof','restore']) $(k).disabled=true;
+  try {await settlement(id);}
+  catch (e) {
+    text('txStatus',e.message||'Submission failed');
+    $('txStatus').classList.add('error');
+  } finally {
+    busy=false;
+    for (const k of [...controls,'disconnectWallet','walletRpc','liveRoute','liveProof','restore']) $(k).disabled=false;
+    selectedDelivery();
+  }
+};
+showInbox();
+
 function render() {
   wallet();studio();updateQuote();
   text('reserves',formatE6(vault.pool[0])+' A · '+formatE6(vault.pool[1])+' B in reserve');

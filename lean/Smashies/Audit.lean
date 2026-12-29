@@ -323,6 +323,25 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.GuestRefinement.readTargetProgress_claim_exec_sound
   , ``Smashies.GuestRefinement.dregg_claim_stm_refines_book_step
   , ``Smashies.GuestRefinement.dregg_close_stm_refines_ownerClose
+  , ``Smashies.ConeSemantics.gate_parity_forces_carry
+  , ``Smashies.ConeSemantics.gate_sum_le_three_unique
+  , ``Smashies.ConeSemantics.choose_pair_disjoint_and_exact
+  , ``Smashies.ConeSemantics.wide_two_row_forces_high_carry
+  , ``Smashies.ConeSemantics.wide_sum_le_seven_unique
+  , ``Smashies.ConeSemantics.ambientBool_of_diagonal
+  , ``Smashies.ConeSemantics.addWords_sound
+  , ``Smashies.ConeSemantics.addWords_66_no_wrap
+  , ``Smashies.ConeSemantics.lookup_sound
+  , ``Smashies.ConeSemantics.lookup_policy_bit_sound
+  , ``Smashies.ConeSemantics.mulTile_sound
+  , ``Smashies.ConeSemantics.four_column_mul64x64_sound
+  , ``Smashies.ConeSemantics.sigma_sound
+  , ``Smashies.ConeSemantics.wideWord_sound
+  , ``Smashies.ConeSemantics.multiblock_fold_eq_sha256
+  , ``Smashies.ConeSemantics.compression_sound
+  , ``Smashies.ConeSemantics.sumsLoopBuild_sound
+  , ``Smashies.ConeSemantics.cone_template_eq_mirror
+  , ``Smashies.ConeSemantics.positive_cone_column_end_to_end_sound
   ]
 
 private def dependencies (info : ConstantInfo) : Array Name := Id.run do
@@ -461,7 +480,7 @@ def main : IO UInt32 := do
   checkBool "Mersenne-61 Fp3 cubic nonresidue 5^((P61-1)/3) mod P61 != 1"
     (modPow FP3_NONRESIDUE ((P61 - 1) / 3) P61 != 1)
 
-  IO.println "--- [3/4] [Tested] SPLIFF Terms eligibility, regime LUT & planted refusal fixtures ---"
+  IO.println "--- [3/4] SPLIFF Terms eligibility, regime LUT & planted refusal fixtures ---"
   let inboxPk := ByteArray.mk (Array.replicate 32 0xA1)
   let allowAll := ByteArray.mk (Array.replicate 32 0xFF)
   let denySlot0 := allowAll.set! 0 0xFE
@@ -490,7 +509,7 @@ def main : IO UInt32 := do
     (dcaTerms.eligible 0 1_000_000 1_000 200 150 10_000_000 10_000_000 9_950_000 &&
      !(dcaTerms.eligible 128 1_000_000 1_000 200 150 10_000_000 10_000_000 9_950_000))
 
-  IO.println "--- [4/4] [Tested] Production sBPFv3 ELF & ZK-SPLIFF fixtures ---"
+  IO.println "--- [4/4] Production sBPFv3 ELF & ZK-SPLIFF fixtures ---"
   let elf ← match Smashies.Program.build with
     | .ok b => pure b
     | .error e => throw (IO.userError s!"Program.build failed: {e}")

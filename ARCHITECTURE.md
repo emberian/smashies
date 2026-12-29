@@ -4,7 +4,7 @@
 
 ## The settlement contract
 
-A vault identifies two external SPL mints and their reserves. Wallets retain openings for A, B, YES, NO and LP notes. A successful step should consume the current private state, preserve every asset’s accounting equation over ℤ and commit to its successors. No protocol token or decryption committee participates.
+A vault identifies two external SPL mints and their reserves. Wallets retain openings for A, B, YES, NO, AMM-LP, PERP-POS, PERP-LP and PROP-LP notes. A successful step should consume the current private state, preserve every asset’s accounting equation over ℤ and commit to its successors. No protocol token or decryption committee participates.
 
 ```text
 wallet openings + inclusion paths + private order + current observation
@@ -41,6 +41,14 @@ wallet openings + inclusion paths + private order + current observation
 
 A pair append uses seven 129-byte parent hashes. The cost expression in [SpliffAbi](lean/Smashies/SpliffAbi.lean) is `531 + 7 × (85 + floor(129/2)) = 1,574 < 2,500` CU using native `sol_sha256`. **[Derived]** This estimates only the append. Measure the complete instruction separately.
 
+## Markets and private clients
+
+The [market guide](docs/guide/MARKETS_AND_PRIVATE_SYNC.md) follows the data across the wallet, private predicate and guest. [PerpWire](lean/Smashies/PerpWire.lean) and [PerpGuest](lean/Smashies/PerpGuest.lean) separate the salted state opening from a public lease. The guest records a beneficiary, position commitment, maturity and status. An accepted host opening reserves collateral plus the gain ceiling. Rollover keeps that sum, cash settlement releases it. The [PropVault](lean/Smashies/PropAmm.lean) holds public risk parameters and a commitment to private reserves, flow, peak and curve. The venue can pin a custom cone. A [covenant](lean/Smashies/Covenant.lean) binds one note owner to a private permission rule. Both levels require independent checks of what a public receipt actually proves.
+
+The private book has six buckets per external mint. The modeled total adds notes, order escrow, AMM, partition collateral, perps and PropVault cash. [ProgramProofs](lean/Smashies/ProgramProofs.lean) `perp_settlement_backed` and `prop_post_conserves` assume the relevant funding and accounting premises. Do not double count a pool and its LP claims.
+
+The [delivery and retrieval code](web/private-sync.js) processes a diversified ring ciphertext and retrieves a record with its seven-level path. It checks the selected location against a local reference root. The [Tachyon](lean/Smashies/TachyonNullifiers.lean) index materializes historical gaps separately from hot burns. The browser packages sample gap digests into a distinct retrieval tree. Neither that root nor the four-field index replaces guest replay protection.
+
 ## From predicate to proof
 
 1. **Relation.** Check membership, spend authority, nullifiers, replay protection, external deltas and integer conservation by asset. Compare the full unsigned 64-bit price in millionths with `lo_e6` and `hi_e6`. Conjoin Limit, OCO or DCA logic with confidence, slippage, expiry, payee and the 16 × 16 [SecretLut2D](lean/Smashies/SecretLut2D.lean) regime.
@@ -49,7 +57,9 @@ A pair append uses seven 129-byte parent hashes. The cost expression in [SpliffA
 4. **Opening.** Use `P_LS = 2,147,483,249` in `F_q[X]/(X^256 + 1)`. Three radix-2 layers produce eight slots modulo `X^32 − ZETA16^(2s+1)`. Each of seven output rings has 256 coefficients, encoded in balanced radix 15 between commitment layers. The [terminal opening](lean/Smashies/SpliffOpening.lean) uses one leaf, one weight-23 ternary challenge and a Level-9 integer CDT. The verifier checks both response norms and reconstructs `T` and four constant coefficients `D4` for the challenge hash.
 5. **Authorization.** A fresh keypair signs one full-size System Program allocation and the first of nine uploads. After seal, Stage 1 checks the statement and rounds, then traverses the sealed cone in reverse. Stage 2 resumes the terminal calculation over multiple transactions. Only a complete receipt can proceed to settlement, which rechecks current state and consumes it. See [transaction sizes](docs/guide/WIRE_SPEC.md#transaction-size).
 
-**Timing rule.** The [browser trace](web/spliff-cone.js) keeps 64 columns in two 32-bit planes per row. Its BitShuffle transpose produces contiguous words per column. The public message schedule controls zero padding, including the affine constant. Each remaining note value and order threshold uses the same bit loops even if all its bits are zero. Bin1 computes two AND/popcounts and subtracts. The fold uses masks with fixed addresses. [Packing](web/smashies-prover.js) uses 31 or 22 bits at fixed positions. No LZ4 or Golomb–Rice compression is applied to witness-dependent data. JavaScript JIT behavior, BigInt, sampling, rejection and application validation preclude a blanket constant-time guarantee.
+**Timing rule.** The [browser trace](web/spliff-cone.js) keeps 64 columns in two 32-bit planes per row. Its BitShuffle transpose produces contiguous words per column. On priced actions each unused covenant slot reserves three zero columns. This fixes the ring skips and linear algebra bounds for a given public layout. Only real SHA columns contribute an affine unit, selected with a 64-step mask. Message construction and local routing still follow the private witness. Each remaining note value and order threshold uses the same bit loops even if all its bits are zero. Bin1 computes two AND/popcounts and subtracts. The fold uses masks with fixed addresses. [Packing](web/smashies-prover.js) uses 31 or 22 bits at fixed positions. No LZ4 or Golomb–Rice compression is applied to witness-dependent data. JavaScript JIT behavior, BigInt, sampling, rejection and application validation preclude a blanket constant-time guarantee.
+
+**Browser acceleration.** [The WebAssembly kernel](web/turbo.c) takes four unsigned products at a time and splits at bit 31. Since `4(q−1)² < 2⁶⁴` and `2³¹ ≡ 399 mod q`, a bounded accumulator can fold the high limbs once per output coefficient. A block with 128 payload rings omits transforms and slot products on rings 128–249. A full block uses those very same indices. All six blinding rings stay live. The static client retains a scalar JS path and a startup proof digest check. Neither path runs in the Lean guest.
 
 ## Trust and implementation boundaries
 

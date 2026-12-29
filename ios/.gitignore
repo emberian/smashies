@@ -1,0 +1,12 @@
+.build/
+.swiftpm/
+build/
+*.xcodeproj
+DerivedData/
+*.ipa
+*.xcarchive
+*.xcresult
+*.air
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/test_output/

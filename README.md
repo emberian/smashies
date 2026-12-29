@@ -2,7 +2,7 @@
 
 Smashies is a Solana research project for shielded cash, private orders and trading venues. A wallet keeps the openings to its notes. An order, called a **MiniSmashie**, commits a bounded spend and its destination. A keeper can submit a qualifying fill without receiving the maker’s wallet signing key.
 
-[Wallet guide](docs/guide/README.md) · [Keeper and venue manual](docs/guide/KEEPER_AND_VENUES.md) · [Wire format](docs/guide/WIRE_SPEC.md) · [Proof ledger](docs/guide/AUDIT_AND_PROOFS.md) · [Architecture](ARCHITECTURE.md) · [Paper](docs/paper/smashies.pdf) · [LaTeX](docs/paper/smashies.tex)
+[Wallet guide](docs/guide/README.md) · [Markets and private sync](docs/guide/MARKETS_AND_PRIVATE_SYNC.md) · [Keeper and venue manual](docs/guide/KEEPER_AND_VENUES.md) · [Wire format](docs/guide/WIRE_SPEC.md) · [Proof ledger](docs/guide/AUDIT_AND_PROOFS.md) · [Architecture](ARCHITECTURE.md) · [Paper](docs/paper/smashies.pdf) · [LaTeX](docs/paper/smashies.tex)
 
 **Use test assets only.** The protocol below describes the intended settlement contract. The complete link from a private witness to an accepted on-chain transaction remains **[Open]**. In particular, a well-formed proof and a valid terminal opening alone cannot authorize a spend. Action 5 now updates a funded AMM commitment. The public checker still cannot establish every private reserve calculation. End-to-end zero knowledge, the `common128` security target and refinement of the deployed machine remain unestablished.
 
@@ -10,9 +10,13 @@ Smashies is a Solana research project for shielded cash, private orders and trad
 
 | Action | Required relation |
 |---|---|
-| Deposit, transfer or withdraw | Conserve integer amounts independently for A, B, YES, NO and LP. Match external flows to actual SPL reserve changes. A private transfer has zero external delta. |
+| Deposit, transfer or withdraw | Conserve integer amounts by asset, including LP shares. Position notes must follow the lease path. Match external flows to actual SPL reserve changes. A private transfer has zero external delta. |
 | Carve, fill or cancel | Bind the current escrow, generation, beneficiary, spend limit and cancellation authority. Check the full Limit, one-cancels-the-other (OCO) or scheduled dollar-cost averaging (DCA) predicate. |
 | Cross or trade at a venue | Agree on one confidential lot at a live Pyth price, respect pool reserves or account for mutually exclusive outcome claims. |
+| Perpetuals, actions 11–14 | Reserve the full bounded claim for both legs. Pay one shielded A note on close or expiry, or extend a solvent lease with a branch-1 heartbeat. |
+| PropVault, action 15 | Commit to salted inventory and flow, check a direction-specific quote, enforce public risk limits and account for LP supply. |
+
+The [browser laboratory](web/README.md) supports eight asset codes and 15 actions. Try a cross-margin lease, split a trade against a cumulative quote, pin a matcher or authorize a test transfer with a secret covenant. Stealth delivery, EpochPIR and sorted-gap retrieval are local experiments. Settlement still uses spent PDAs.
 
 Only commitments `cm` enter the note tree. Seven levels of four-way SHA-256 nodes hold 16,384 notes per tree. A rolling window retains 64 roots. Permanent spent-address records keyed by `nf` prevent reuse even after a root ages out. The pair-append cost model gives 1,574 CU using seven `sol_sha256` calls, below 2,500 CU **[Derived]**. The model covers the append alone.
 
@@ -26,7 +30,13 @@ The [SPLF v2 proof](docs/guide/WIRE_SPEC.md#proof-frame) is 32,928 bytes. The [b
 
 ## Running a keeper
 
-Smashies has no protocol token. Users still need SOL for fees and account funding. For local proving, watch the public Pyth stream and relay only a qualifying `.smashrelay`. Sharing a `.minismash` gives the recipient private information. A maker-owned or attested remote prover is an optional design with additional trust assumptions. See [blind keepers](docs/guide/KEEPER_AND_VENUES.md#blind-keepers) and [dark crossing](docs/guide/KEEPER_AND_VENUES.md#dark-midpoint-crossing).
+Users need SOL for fees and account funding. For local proving, watch the public Pyth stream and relay only a qualifying `.smashrelay`. Sharing a `.minismash` gives the recipient private information. A maker-owned or attested remote prover is an optional design with additional trust assumptions. See [blind keepers](docs/guide/KEEPER_AND_VENUES.md#blind-keepers) and [dark crossing](docs/guide/KEEPER_AND_VENUES.md#dark-midpoint-crossing).
+
+### Park-to-rent keeper leases
+
+Base cash, venues and local proving require zero `$DREGG`. The optional [keeper lease](docs/guide/KEEPER_AND_VENUES.md#park-to-rent-keeper-leases) uses only the six-decimal classic SPL mint `XkeTXo1125vz5H9svJpGiw4JvLbN8VmMu9cmMvspump`. An operator bonds at least 1,000 tokens in the `SPLFKPR1` registry. Verify the enclave quote and stealth address off chain before sharing a job. Registration records the commitments alone.
+
+A user parks refundable principal and can fund a separate bounty for progress on one order or perpetual lease. Only the owner can close, including after the operator retires. **[Tested]** In [LiteSVM](crates/smashies-tests/src/dregg.rs), parking 500 with a 20 bounty pool paid 10 for the first DCA slice. Cancellation earned zero. Closing returned 510 to the owner.
 
 ## Build and check
 
@@ -36,9 +46,11 @@ Use Lean 4.37.1, the pinned Lake dependency, Rust and Cargo, Node, Playwright an
 set -eu
 ./.github/scripts/check-lean.sh
 shasum -a 256 target/deploy/smashies.so
+cargo test --locked -p smashies-keeper
 cargo test --locked --release -p smashies-tests -- --nocapture
 SMASHIES_JS_PROVER=1 cargo test --locked --release -p smashies-tests -- --nocapture
 node --test web/verify_node.mjs
+node web/verify_fallback.mjs
 node web/verify_playwright.mjs
 ```
 

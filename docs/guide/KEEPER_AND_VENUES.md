@@ -122,9 +122,17 @@ With equal mint decimals and price `p` in B per A millionths, a lot of `a` A for
 
 ## Pools and binary outcomes
 
-**AMM.** For input reserve `x`, output reserve `y` and input `d > 0`, a fee-free constant-product quote is `floor(y × d / (x+d))`. First fund both reserves using action 8 with two genuine notes and an all-zero prior digest. For `x = 100, y = 220, d = 10` the next sale pays 20 and leaves `110 × 200 = 22000`. Check both the user floor and the old and new commitments. [Venues](../../lean/Smashies/Venues.lean) registers one pool key and advances its digest. The producer checks the old and new openings, the quotient and the product inequality. The guest sees digests. The state hash contains the public vault and two quantities without a secret salt, so it gives no general hiding guarantee for small amounts. LP is an asset code. The ten SPLF v2 actions include no independent LP issue or exit opcode.
+**AMM.** For input reserve `x`, output reserve `y` and input `d > 0`, a fee-free constant-product quote is `floor(y × d / (x+d))`. First fund both reserves using action 8 with two genuine notes and an all-zero prior digest. For `x = 100, y = 220, d = 10` the next sale pays 20 and leaves `110 × 200 = 22000`. Check both the user floor and the old and new commitments. [Venues](../../lean/Smashies/Venues.lean) registers one pool key and advances its digest. The producer checks the old and new openings, the quotient and the product inequality. The guest sees digests. The state hash contains the public vault and two quantities without a secret salt, so it gives no general hiding guarantee for small amounts. Asset 4 identifies AMM-LP. The original constant-product pool has no independent share issue or exit opcode. Perp and PropVault shares have distinct codes and settlement paths.
 
 **Partition.** The first mint registers the market key, strike and maturity. The guest fixes collateral to A for all issues and redemptions. Mint before maturity locks collateral and issues matching YES and NO. At or after maturity, redemption checks the live observation. Resolve YES when the entire confidence interval is at or above strike, NO when it is strictly below. Defer when the interval straddles the strike. The winner persists. Only the winning asset is burned for equal collateral in the redemption witness. Two contingent units issued against one collateral unit never imply two guaranteed redemptions.
+
+## Operating a leased or programmable venue
+
+Follow the [market examples](MARKETS_AND_PRIVATE_SYNC.md) and [settlement layouts](WIRE_SPEC.md#settlement-payloads-and-account-order). Pin the registered market key and predecessor digest before proving. Read a fresh Pyth observation, check its age and confirm that the lease or flow window still matches before submission. The public observation must accompany priced covenant spends even on otherwise unpriced routes.
+
+- For a live perp close or heartbeat, obtain beneficiary authorization on the zero-valued input. For expiry require slot strictly greater than maturity. Recheck the committed position and pay the bound beneficiary. Opening availability is essential even after expiry.
+- On a PropVault fill, advance only the relevant directional accumulator and keep the peak for the full share epoch. Rebase that peak on supply changes. If another fill wins the same state, fetch the new opening and recompute the quote.
+- For a custom matcher, compare `smashies-cli verify-cone matcher.cone` with the registered digest and the sealed page before starting Stage 1. A structural check leaves the economics and completeness of the custom relation to review. Do not disclose a curve, covenant, position or reserve opening in relay files.
 
 ## Blind keepers
 
@@ -139,10 +147,34 @@ With equal mint decimals and price `p` in B per A millionths, a lot of `a` A for
 ### Two committee-free paths
 
 1. **Local proving.** Follow the same uniform public Pyth stream regardless of private policy, evaluate privately and send a witness-free `.smashrelay` only on a qualifying observation. Keep the maker online. A relayer can observe timing, delay or withhold the transaction. Selective RPC polling may itself disclose the policy.
-2. **Maker-controlled remote proving [Open].** Authenticate the maker’s own remote box or verify the identity, measurement, freshness and key binding of an attested SEV-SNP or Nitro keeper. The optional design uses ML-KEM for key establishment and authenticated encryption for one order’s witness. Withhold general spending, reserve and cancellation secrets. **[Assumed]** The host must protect the delegated material, erase it as intended and remain available. The current full witness format contains input secrets. Keep that file local until a restricted delegation design is established.
+2. **Maker-controlled remote proving [Open].** Authenticate the maker’s own remote box or verify the identity, measurement, freshness and key binding of an attested SEV-SNP, Nitro or TDX keeper. The registered job path uses DiversifiedStealth delivery and authenticated encryption for one job. Withhold general spending, reserve and cancellation secrets. **[Assumed]** The host must protect the delegated material, erase it as intended and remain available. The current full witness format contains input secrets. Keep that file local until a restricted delegation design is established.
 
 **Custody boundary.** The design aims to give a keeper zero discretionary custody authority. That requires `smashies.so` to enforce the entire ZK-SPLIFF relation, live Pyth and Zero-Rug conditions on L1. The current evidence does not establish zero custody risk. A keeper can still learn private data or fail to execute.
 
-## Zero protocol tokenomics
+## Base assets and fees
 
-There is no protocol token, keeper staking requirement or governance-token fee. A and B are supported user mints. YES and NO represent mutually exclusive claims. LP represents a specific pool interest. SOL still funds fees and rent. **[Derived]** A new compulsory token would add acquisition, pricing and inventory costs without authenticating Pyth, fixing a beneficiary or proving an escrow bound. Budget for submission, retries and monitoring separately. The SPLF v2 action list defines no automatic keeper reward.
+Base cash, venues and local proving require zero `$DREGG`. No governance token or keeper bond is required for those paths. A and B are supported user mints. YES and NO represent mutually exclusive claims. LP represents a specific pool interest. SOL still funds fees and rent. **[Derived]** A new compulsory token would add acquisition, pricing and inventory costs without authenticating Pyth, fixing a beneficiary or proving an escrow bound. Budget for submission, retries and monitoring separately. The SPLF v2 action list defines no automatic keeper reward.
+
+## Park-to-rent keeper leases
+
+The optional [registry and lease handlers](../../lean/Smashies/DreggLease.lean) use only classic SPL `$DREGG` at `XkeTXo1125vz5H9svJpGiw4JvLbN8VmMu9cmMvspump`. One token equals 1,000,000 base units. These public instructions sit outside the 15 private actions. Wallet addresses, the target, amounts, digests and claim timing are public.
+
+### Register and verify an enclave
+
+1. Allocate a fresh, program-owned 224-byte node and an empty token account controlled by the PDA derived from `["smash-dr", nodeKey]`. The token account must have no delegate or close authority. Use `KeeperNode::register` with both the operator and node signatures. Opcode 22 mode 0 locks at least 1,000 tokens and writes `SPLFKPR1`. Mode 1 returns the recorded bond to the operator and permanently retires that node.
+2. Check the program owner and node key against a trusted account read. Decode the record and check its active status, terms and endpoint descriptor digest. Platform IDs 1, 2 and 3 denote SEV-SNP, Nitro and TDX. Call `KeeperNode::verify_quote` with the endpoint bytes, address, fresh challenge, evidence and a trusted platform-specific `QuoteVerifier`. Its report data must bind `SHA256(0x3c || platformLE8 || measurement48 || stealthAddress2096)`. Independently pin the accepted image and validate the certificate chain and freshness. **[Assumed]** The verifier and enclave protect the job. The guest checks the platform range and nonzero fields. A registry entry alone provides no hardware authentication.
+3. Use `Bundle::seal_registered` with fresh random delivery material. Hash exactly the 3,088-byte DiversifiedStealth delivery ciphertext with `sealed_job_digest`. Keep the encrypted policy and job off chain. The digest covers the delivery ciphertext only. The registered runner checks that its address matches the verified binding.
+
+### Fund, claim and exit
+
+The [Rust builders](../../crates/smashies-keeper/src/dregg.rs) return steps for the v1 transaction transport. Allocate a fresh 208-byte program account and a separate empty token account owned by the PDA for `["smash-dr", leaseKey]`. This authority is independent of the vault and bond. Each transfer checks the mint, token account authorities and both balance deltas around SPL `TransferChecked`.
+
+| Instruction | Effect |
+|---|---|
+| 23 · Open | Owner and new lease sign. Bind `SPLFDRG1` to one active node and one active order or perpetual lease. Deposit principal plus bounty pool. The slot count is `floor(principal / minPark)`. A zero pool supports pure parking. The rate must meet the node minimum. |
+| 24 · Claim | The bound operator signs. Pay the lesser of the remaining pool and the checked step count times the rate. Require positive payment and a strictly newer watermark. Principal stays parked. |
+| 25 · Close | The owner signs and receives all principal and unspent bounty in an owner-controlled token account. The node and target are absent from the transaction. Neither retirement nor loss of the keeper endpoint blocks exit. |
+
+An order pays for the increase in generation while active or filled. A cancelled order pays nothing even if cancellation advanced the generation. Claim before cancellation to collect an earlier fill. A perpetual lease starts at maturity. An increased maturity earns one step regardless of the slot difference. Settlement uses maturity plus one. Overflow rejects the claim. Progress proves a target state change. It does not identify who caused it. Retirement prevents new leases. Existing leases retain the bound operator for claims until owner close.
+
+**[Mechanized]** `DreggLease.history_balance` and `owner_close_recovers_full_principal_and_unspent_bounty` cover successful transfers from an initially empty escrow with no outside deposits. Token units are conserved. Market value, execution and transaction inclusion are outside that guarantee. The guest tolerates a surplus and refunds only recorded balances. **[Tested]** Run `cargo test --locked --release -p smashies-tests dregg_keeper_lease -- --nocapture` for a two-slice DCA order and a funded perp heartbeat and settlement. Separate synthetic inputs exercise arithmetic and token-account refusal cases. **[Open]** Full guest refinement and the private settlement relation remain research obligations.

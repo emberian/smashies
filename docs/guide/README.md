@@ -16,7 +16,7 @@ A wallet computes its balance by summing its unspent notes for each asset. Keep 
 | Terms commitment | Check the maker’s exact execution policy | A digest identifies the policy across its uses |
 | Proof relay | Transport a statement and candidate proof | Timing, action, branch, public fields, account access and fees remain observable |
 
-Asset numbers are local to a vault. `0` and `1` identify SPL mints A and B. `2` and `3` identify YES and NO outcome units. `4` identifies pool shares (LP). Keep raw units as integers. Changing the displayed decimals must never change the opening.
+Asset numbers are local to a vault. `0` and `1` identify SPL mints A and B. `2` and `3` identify YES and NO outcome units. `4` identifies AMM-LP, `5` PERP-POS, `6` PERP-LP and `7` PROP-LP. Keep lease ID, beneficiary, private position and market openings with a position. A PERP-POS must roll over or settle through the market. Keep raw units as integers. Changing the displayed decimals must never change the opening.
 
 ## Follow a payment
 
@@ -70,10 +70,17 @@ A proof-only relay wraps a 288-byte statement and a 32,928-byte SPLF v2 proof. K
 
 Keep the policy local and export only a proof relay for a qualifying observation. A delegated `.minismash` reveals sensitive terms. Treat anyone holding it as able to inspect the policy. A relay can withhold or delay submission.
 
+## Try a spending rule and private delivery
+
+In the [market and wallet laboratory](MARKETS_AND_PRIVATE_SYNC.md), bind a private agent policy to a note. Preserve the secret, full specification and salt. Check the entire input against the cap before giving authority to an agent. A diversified viewing key is separate from a spending secret. Use an authenticated delivery address and independently verify the expected root before trusting a retrieved leaf. The laboratory has no persistent viewing key or network sync.
+
 ## Choose a venue
 
 - **Dark crossing.** Two opposite makers agree on the same lot commitment at one live Pyth observation. Check both sides, both floors and both generations atomically. An unmatched order stays open.
 - **AMM.** Quote using the current reserves, enforce a minimum output and bind the old and new state commitments. LP units represent a specific pool claim. Asset code 4 alone supplies no deposit or withdrawal operation.
 - **Binary partition.** Lock one unit of A for a YES and a NO. Once the market resolves, only a winning unit releases one collateral unit. Counting the two outcomes as two redeemable deposits overstates backing.
+
+- **Cross-margin perps.** Reserve the entire claim and compare live maintenance with expiry. Back up the position and market openings so the keeper can settle the lease.
+- **PropVault.** Check the pinned program, age surcharge and peak NAV floor. A second fill in the same direction and slot inherits earlier flow.
 
 See the [venue manual](KEEPER_AND_VENUES.md) for matching assumptions, rounding and disclosure. See the [proof ledger](AUDIT_AND_PROOFS.md) before interpreting any demonstration as evidence of support on L1.

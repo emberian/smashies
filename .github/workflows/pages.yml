@@ -8,6 +8,23 @@ on:
 permissions:
   contents: read
 jobs:
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native Lean 4.37.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/install-lean.sh
+      - name: Build the CLI for Swift interoperability tests
+        working-directory: lean
+        run: lake build smashies-cli
+      - name: Test the Swift package
+        working-directory: ios
+        run: swift test -c release
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -21,13 +38,18 @@ jobs:
         run: bash .github/scripts/install-lean.sh
       - name: Build pinned PositiveConeGram, audit Lean and verify the ELF
         run: bash .github/scripts/check-lean.sh
+      - name: Test off-chain keeper
+        run: cargo test --locked -p smashies-keeper
       - name: Verify settlement in LiteSVM
         run: cargo test --locked --release -p smashies-tests -- --nocapture
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Cross-check SPLF, relay and v1 packets against Lean
-        run: node --test web/verify_node.mjs
+        run: |
+          node --test web/verify_node.mjs
+          node web/verify_fallback.mjs
+          node web/verify_webgpu.mjs
       - name: Verify browser proofs in the sBPF guest
         env:
           SMASHIES_JS_PROVER: '1'
@@ -48,7 +70,7 @@ jobs:
       - name: Stage only the static application
         run: |
           mkdir _site
-          cp web/*.html web/*.css web/*.js web/*.svg web/README.md LICENSE _site/
+          cp web/*.html web/*.css web/*.js web/*.svg web/turbo.c web/build-turbo.mjs web/README.md LICENSE _site/
           # Install each revision in a fresh cache before retiring its predecessor.
           sed -i "s/local-splf-v2/$GITHUB_SHA/" _site/sw.js
       - uses: actions/upload-pages-artifact@v4
@@ -60,7 +82,7 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    needs: check
+    needs: [check, swift]
     runs-on: ubuntu-24.04
     concurrency: pages
     environment:

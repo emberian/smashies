@@ -36,6 +36,13 @@ jobs:
           mkdir dist
           cp lean/.lake/build/bin/smashies-cli dist/smashies-cli-${{ matrix.target }}
           cp target/deploy/smashies.so dist/smashies-${{ matrix.target }}.so
+      - name: Test the Swift package
+        if: runner.os == 'macOS'
+        working-directory: ios
+        run: swift test -c release
+      - name: Test off-chain keeper
+        if: matrix.target == 'linux-x86_64'
+        run: cargo test --locked -p smashies-keeper
       - name: Verify settlement in LiteSVM
         if: matrix.target == 'linux-x86_64'
         run: cargo test --locked --release -p smashies-tests
@@ -43,7 +50,10 @@ jobs:
         with:
           node-version: '24'
       - name: Check SPLF browser interoperability on each architecture
-        run: node --test web/verify_node.mjs
+        run: |
+          node --test web/verify_node.mjs
+          node web/verify_fallback.mjs
+          node web/verify_webgpu.mjs
       - name: Verify browser proofs in the sBPF guest
         if: matrix.target == 'linux-x86_64'
         env:

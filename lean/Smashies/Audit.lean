@@ -274,6 +274,55 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.ChainedProtocolLife.chained_dca_history_exact_slices
   , ``Smashies.ChainedProtocolLife.chained_life_foreign_preserves_venue_commitments
   , ``Smashies.ChainedProtocolLife.chained_shielded_book_history_backed
+  , ``Smashies.StmSound.entry_regionsDisjoint
+  , ``Smashies.StmSound.storeWord?_b8_stack_spec
+  , ``Smashies.StmSound.storeWord?_b8_heap_spec
+  , ``Smashies.StmSound.expr_eval?_withoutStack_to_stack
+  , ``Smashies.StmSound.expr_eval?_of_withoutStack
+  , ``Smashies.StmSound.dst_le_maxTemp
+  , ``Smashies.StmSound.maxSpill_lt_maxTemp
+  , ``Smashies.StmSound.maxSpill_le_five_of_regBound_le_six
+  , ``Smashies.StmSound.maxTemp_boundary_checks
+  , ``Smashies.StmSound.runVm_of_runSteps
+  , ``Smashies.StmSound.expr_compile_exec_sound
+  , ``Smashies.StmSound.evalJmp64_negateCond
+  , ``Smashies.StmSound.evalCond_negate
+  , ``Smashies.StmSound.test_compileSetup_sound
+  , ``Smashies.StmSound.cond_jump_step_iff
+  , ``Smashies.StmSound.postorder_foldl_combine_eq
+  , ``Smashies.StmSound.stm_compile_eq_compileTree
+  , ``Smashies.StmSound.stm_compile_leaf
+  , ``Smashies.StmSound.must_inversion
+  , ``Smashies.StmSound.memeq32_inversion
+  , ``Smashies.StmSound.seq_inversion
+  , ``Smashies.StmSound.stm_all_iff_execStmList
+  , ``Smashies.StmSound.four_words_eq_bytes32
+  , ``Smashies.StmSound.must_compile_exec_sound
+  , ``Smashies.StmSound.storeHeap_compile_exec_sound
+  , ``Smashies.StmSound.compileEntryFunction_accepts_of_body_steps
+  , ``Smashies.StmSound.walkEval_of_stmExec
+  , ``Smashies.StmSound.walkEval_eval_of_stmExec
+  , ``Smashies.GuestRefinement.exprEq_sound
+  , ``Smashies.GuestRefinement.isDeadContradiction_sound
+  , ``Smashies.GuestRefinement.isMutableTag_iff
+  , ``Smashies.GuestRefinement.allHandlersGuarded_true
+  , ``Smashies.GuestRefinement.guardProvesMutable_refusal_checks
+  , ``Smashies.GuestRefinement.mutableTag_of_short_data
+  , ``Smashies.GuestRefinement.mutableTag_of_non_program_owner
+  , ``Smashies.GuestRefinement.mutableTag_of_first_word
+  , ``Smashies.GuestRefinement.mutableTag_of_lamport_credit
+  , ``Smashies.GuestRefinement.guardProvesMutable_sound
+  , ``Smashies.GuestRefinement.program_handlers_never_mutate_spent_nullifier
+  , ``Smashies.GuestRefinement.funded_stmExec_branches
+  , ``Smashies.GuestRefinement.funded_exec_satisfies_posting
+  , ``Smashies.GuestRefinement.non_funded_handlers_preserve_pool_bal_and_never_debit_vault
+  , ``Smashies.GuestRefinement.poolBal_static_refusal_checks
+  , ``Smashies.GuestRefinement.ready_stmExec_inversion
+  , ``Smashies.GuestRefinement.ready_exec_binds_sealed_receipt
+  , ``Smashies.GuestRefinement.guestStepRefinementTarget_of_turn_soundness
+  , ``Smashies.GuestRefinement.readTargetProgress_claim_exec_sound
+  , ``Smashies.GuestRefinement.dregg_claim_stm_refines_book_step
+  , ``Smashies.GuestRefinement.dregg_close_stm_refines_ownerClose
   ]
 
 private def dependencies (info : ConstantInfo) : Array Name := Id.run do

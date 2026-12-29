@@ -47,11 +47,12 @@ def tableFor (s : SpliffStatement) (w : Witness) (k : Nat) : ByteArray :=
 
 /-- Each tagged owner and spec needs three extra blocks. Preserve the
     mandatory hashes even on two-input actions with less room. -/
-private def covenantBudget (s : SpliffStatement) : Nat :=
+private def covenantBudget (s : SpliffStatement) (ctxSize : Nat := 0) : Nat :=
   if s.action == ACT_CREATE_ORDER || s.action == ACT_CANCEL_ORDER ||
       s.action == ACT_CROSS_PAIR ||
       (s.action == ACT_PROP_AMM && s.branch == 0 && s.asset == 0) then 0
-  else if ACT_AMM_SWAP ≤ s.action && s.action ≤ ACT_PARTITION_REDEEM then 1
+  else if (ACT_AMM_SWAP ≤ s.action && s.action ≤ ACT_PARTITION_REDEEM) ||
+      (s.action == ACT_SHIELD_WITHDRAW && ctxSize == 72) then 1
   else 2
 
 private abbrev Operands := Array (Nat × Nat)
@@ -63,7 +64,7 @@ private def schedule (s : SpliffStatement) (w : Witness) :
   let d := w.domain
   let note := fun n : Note => noteMessage d n.asset n.value n.pk n.salt
   let mut ms := #[]
-  let mut budget := covenantBudget s
+  let mut budget := covenantBudget s w.context.size
   for sp in [w.left,w.right], side in [:2] do
     let cov := if budget == 0 then none else if side == 0 then w.covenants.1 else w.covenants.2
     ms := ms.push (Covenant.ownerMessage sp.sk cov)

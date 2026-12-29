@@ -15,8 +15,8 @@ def transition (act : Nat) : Stm :=
   let link := acctDataAddr 1 (if pool then V_POOL else V_MARKET)
   let win := if pool then ptr 1104 else acctDataAddr 7 M_WIN
   .all [
-    if redeem then count 9 else requireCountGe 8, ready act 0 2 3,
-    if redeem then .nop else optionalObservation 8, requireWritable 7, save 1104 0,
+    if redeem then requireCountGe 9 else requireCountGe 8, ready act 0 2 3,
+    if redeem then countOrEpoch 9 else optionalObservation 8, requireWritable 7, save 1104 0,
     -- YES and NO share a single collateral denomination for the life
     -- of this market, including after resolution.
     if pool then check .le (rd (statement 2) S_ASSET .b1) 1
@@ -48,7 +48,7 @@ def propTransition : Stm :=
   let asset := rd (statement 2) S_ASSET .b1
   let branch := rd (statement 2) S_BRANCH .b1
   .all [
-    count 9, ready ACT_PROP_AMM 0 2 3, requireWritable 7,
+    requireCountGe 9, ready ACT_PROP_AMM 0 2 3, countOrEpoch 9, requireWritable 7,
     clock, oracle 8, observation 2, save 1104 (now - published),
     .ite (test .eq branch 1) (check .le asset 1)
       (.ite (test .ne asset 0) (check .eq asset (num ASSET_PROP_LP)) .nop),

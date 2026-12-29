@@ -211,7 +211,7 @@ export function encodeWitness(w) {
     ...(w.reserves??[]).map(u64),w.tail??[],covenantSuffix(w.covenants));
 }
 export function decodeWitness(bytes) {
-  const sizes=[2461,2493,2541,2565,2573,2653,2877,2925,3037];
+  const sizes=[2461,2493,2533,2541,2565,2573,2653,2877,2925,3037];
   const base=sizes.includes(bytes.length)?bytes.length:bytes.length-196;
   check(bytes instanceof Uint8Array && sizes.includes(base),'Invalid witness length');
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
@@ -256,7 +256,9 @@ export function spendNodes(d,spend) {
 export function checkWitness(s,w) {
   const d=sha(w.pool);
   const same=(x,y)=>check(hex(x)===hex(y),'Opening mismatch');
-  check(w.context.length===[0,32,0,32,32,176,80,112,104,104,104,96,208,208,208,160][s.action],'Invalid domain context');
+  const expectedCtx=[0,32,0,32,32,176,80,112,104,104,104,96,208,208,208,160][s.action];
+  check(w.context.length===expectedCtx ||
+    (s.action===C.ACT_SHIELD_WITHDRAW && w.context.length===72),'Invalid domain context');
   check((s.action===C.ACT_FILL_ORDER)===!!w.reserves,'Missing or unexpected pool opening');
   check((w.tail?.length??0)===(isPerp(s.action)?368:s.action===C.ACT_PROP_AMM?256:0),'Wrong private tail');
   check(isPerp(s.action) || [w.left.note,w.right.note,w.out0,w.out1].every(n=>n.asset!==C.ASSET_PERP_POS),

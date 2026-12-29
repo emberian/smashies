@@ -1,11 +1,18 @@
 [workspace]
 resolver = "2"
-members = ["crates/smashies-tests"]
+members = ["crates/smashies-tests", "crates/smashies-keeper"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 license = "AGPL-3.0-only"
+
+# The interpreter runs millions of guest instructions per proof on arm64.
+[profile.test.package.solana-sbpf]
+opt-level = 2
+
+[profile.test.package.solana-program-runtime]
+opt-level = 2
 
 [profile.release]
 opt-level = 3

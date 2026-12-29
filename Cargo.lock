@@ -2152,11 +2152,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
+name = "smashies-keeper"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm-siv",
+ "base64",
+ "litesvm",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "solana-account",
+ "solana-address 2.10.0",
+ "solana-hash",
+ "solana-instruction 3.5.1",
+ "solana-keypair",
+ "solana-message",
+ "solana-signer",
+ "solana-system-interface",
+ "solana-transaction",
+ "spl-token-interface",
+ "subtle",
+ "wincode",
+ "zeroize",
+]
+
+[[package]]
 name = "smashies-tests"
 version = "0.1.0"
 dependencies = [
  "litesvm",
  "sha2 0.10.9",
+ "smashies-keeper",
  "solana-account",
  "solana-address 2.10.0",
  "solana-clock 3.2.1",

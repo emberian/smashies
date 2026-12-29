@@ -52,8 +52,8 @@ def transition (act : Nat) : Stm :=
     copy32 (acctDataAddr 9 L_POSITION) (statement 2 + num S_CM0),
     put 9 L_MATURITY (ix next)]
   .all [
-    count (if lp then 9 else 10), size (if lp then 33 else next+8),
-    ready act 0 2 3, check .eq (orWords (statement 2 + num S_POLICY)) 0,
+    requireCountGe (if lp then 9 else 10), size (if lp then 33 else next+8),
+    ready act 0 2 3, countOrEpoch (if lp then 9 else 10), check .eq (orWords (statement 2 + num S_POLICY)) 0,
     if lp then .ite (test .eq asset (num ASSET_PERP_LP)) .nop (check .eq asset 0)
     else check .eq asset 0,
     clock, market lp, if lp then .nop else lease act,

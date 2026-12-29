@@ -4,7 +4,6 @@ import Smashies.Sbpf
 
 namespace Smashies.Layout
 
-open Smashies.Field
 open Smashies.Sbpf
 
 /-! ### On-Chain Account Discriminators (Little-Endian `u64`), Sizes & Offsets -/
@@ -25,6 +24,7 @@ def IX_KEEPER_REGISTER := 22
 def IX_KEEPER_LEASE_OPEN := 23
 def IX_KEEPER_LEASE_CLAIM := 24
 def IX_KEEPER_LEASE_CLOSE := 25
+def IX_ROLLOVER_TREE := 26
 def V1_PACKET_BYTES := 4096
 def MAX_CU := 1400000
 
@@ -120,6 +120,12 @@ def D_RATE := 184
 def D_PROGRESS := 192
 def D_STATUS := 200
 def DREGG_LEASE_LEN := 208
+
+def MAGIC_EPOCH_ROOT := strToU64LE "SPLFEPC1"
+def E_VAULT := 8
+def E_EPOCH := 40
+def E_ROOT := 48
+def EPOCH_ROOT_LEN := 80
 
 def PAGE_KIND := 48
 def PAGE_SEALED := 56

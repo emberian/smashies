@@ -32,9 +32,10 @@ def finishOrder (r o : Nat) (cancel : Bool) : Stm := .all [
     (put o O_OFF_STATUS (num (if cancel then ORDER_STATUS_CANCELLED else ORDER_STATUS_SMASHED)))]
 
 def privateOrder (cancel : Bool) : Stm := .all [
-  if cancel then requireCountGe 8 else count 10, size (if cancel then 1 else 33),
+  if cancel then requireCountGe 8 else requireCountGe 10, size (if cancel then 1 else 33),
   ready (if cancel then ACT_CANCEL_ORDER else ACT_FILL_ORDER) 0 2 3,
   if cancel then optionalObservation 8 else .all [
+    countOrEpoch 10,
     requireWritable 9, typed 9 POOL_LEN MAGIC_POOL, bindVault 9,
     equal (acctDataAddr 1 V_POOL) (acctKeyAddr 9) 208,
     check .le (rd (statement 2) S_ASSET .b1) 1,
@@ -47,8 +48,8 @@ def privateOrder (cancel : Bool) : Stm := .all [
   finishOrder 2 7 cancel, settle 0 2 3 4 6]
 
 def crossMiniPair : Stm := .all [
-  count 15, size 33, check .ne (orWords (ixPtr 1)) 0,
-  ready ACT_CROSS_PAIR 0 2 3, ready ACT_CROSS_PAIR 9 10 11,
+  requireCountGe 15, size 33, check .ne (orWords (ixPtr 1)) 0,
+  ready ACT_CROSS_PAIR 0 2 3, ready ACT_CROSS_PAIR 9 10 11, countOrEpoch 15,
   liveOrder 2 7 true, liveOrder 10 14 true,
   check .eq (rd (statement 2) S_ASSET .b1 + rd (statement 10) S_ASSET .b1) 1 208,
   clock, oracle 8, observation 2, observation 10,

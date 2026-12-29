@@ -100,6 +100,11 @@ def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("IX_STAGE1", IX_STAGE1),
   ("IX_STAGE2", IX_STAGE2),
   ("IX_SETTLE_BASE", IX_SETTLE_BASE),
+  ("IX_ROLLOVER_TREE", IX_ROLLOVER_TREE),
+  ("E_VAULT", E_VAULT),
+  ("E_EPOCH", E_EPOCH),
+  ("E_ROOT", E_ROOT),
+  ("EPOCH_ROOT_LEN", EPOCH_ROOT_LEN),
   ("V_OFF_MERKLE_ROOT", V_OFF_MERKLE_ROOT),
   ("V_OFF_LEAF_COUNT", V_OFF_LEAF_COUNT),
   ("V_PROP", V_PROP),
@@ -197,6 +202,7 @@ def main : IO Unit := do
   IO.println s!"export const MAGIC_LEASE = {MAGIC_LEASE}n;"
   IO.println s!"export const MAGIC_KEEPER_NODE = {MAGIC_KEEPER_NODE}n;"
   IO.println s!"export const MAGIC_DREGG_LEASE = {MAGIC_DREGG_LEASE}n;"
+  IO.println s!"export const MAGIC_EPOCH_ROOT = {MAGIC_EPOCH_ROOT}n;"
   IO.println s!"export const DREGG_MINT = Object.freeze({Smashies.DreggLease.dreggMint.data.toList});"
   IO.println s!"export const PYTH_DISC = {PYTH_DISCRIMINATOR}n;"
   IO.println "export const CDT128 = Object.freeze(["

@@ -121,14 +121,24 @@ theorem paymaster_domain_binds_recipient_and_fee_or_collision
     exact .inl ⟨Subtype.ext r, Subtype.ext f, fee_injective fee⟩
   · exact .inr ⟨_,.head _,_,.head _,e,matched.symm.trans authorized⟩
 
-/-- Integration boundary of the current private witness checker. -/
-theorem current_withdrawal_context_width (s : SpliffStatement) (w : Witness)
+/-- Private witness checker admits exactly 32-byte legacy and 72-byte sponsored contexts on withdrawal. -/
+theorem withdrawal_context_width (s : SpliffStatement) (w : Witness)
     (h : checkWitness s w) (act : s.action = ACT_SHIELD_WITHDRAW) :
-    w.context.size = 32 := by
+    w.context.size = 32 ∨ w.context.size = 72 := by
   simp only [checkWitness, Bool.and_eq_true, beq_iff_eq, and_assoc] at h
   have width := h.2.2.2.2.1
   rw [act] at width
-  exact width
+  simp only [contextLength, ACT_SHIELD_WITHDRAW] at width
+  by_cases h72 : w.context.size = 72
+  · exact .inr h72
+  · simp [h72] at width
+    exact .inl width
+
+theorem witness_wire_sizes_disjoint :
+    let sizes := [2461, 2493, 2533, 2541, 2565, 2573, 2653, 2877, 2925, 3037]
+    let extended := sizes.map (· + 196)
+    2461 + 72 = 2533 ∧ 2533 + 196 = 2729 ∧
+    (sizes ++ extended).Nodup := by decide
 
 /-! ## Exact SPL accounting -/
 
@@ -448,80 +458,16 @@ three SPL keys are distinct by ProgramProofs.stm_eval_sound. -/
 section Guest
 open Stm AccountWalk Custody Roots
 
-/-- Like Custody.token, with the recipient's key bound by Roots.context
-instead of requiring the SPL owner to be account 0. -/
-private def recipientToken : Stm := .all [
-  requireWritable 3, fixedKey (acctOwnerAddr 3) tokenId,
-  check .eq (acctDataLen 3) (num SPL_TOKEN_DATA_LEN),
-  equal (acctDataAddr 3 SPL_OFF_MINT) (acctKeyAddr 5),
-  check .eq (get 3 SPL_OFF_STATE .b1) 1, check .eq (get 3 109 .b4) 0]
-
-/-- The same validated vault signer and three seeds serve both CPIs.
-Rebuild all four descriptors and reload both balances for each leg. -/
-private def withdrawLeg (dst : Nat) (amount : Expr) : Stm :=
-  let srcBal := get 4 SPL_OFF_AMOUNT
-  let dstBal := get dst SPL_OFF_AMOUNT
-  .all [
-    save pre srcBal, save (pre+8) dstBal, check .ge srcBal amount ERR_RESERVE_UNDERFLOW,
-    cAccount 0 4 true false, cAccount 1 5 false false, cAccount 2 dst true false,
-    cAccount 3 6 false true,
-    .storeHeap .b1 payload.toUInt16 12, save (payload+1) amount,
-    .storeHeap .b1 (payload+9).toUInt16 (get 5 44 .b1),
-    invoke 7 4 10 3,
-    check .le srcBal (tmp pre) ERR_RESERVE_UNDERFLOW,
-    check .eq (tmp pre - srcBal) amount ERR_RESERVE_UNDERFLOW,
-    check .ge dstBal (tmp (pre+8)) ERR_RESERVE_UNDERFLOW,
-    check .eq (dstBal - tmp (pre+8)) amount ERR_RESERVE_UNDERFLOW]
-
-/-- Per-leg checks plus a final measurement against all three initial
-balances. The aggregate snapshots follow Custody.pre and precede the PDA tag. -/
-def paymasterTransfer (amountOut relayerFee : Expr) : Stm :=
-  let net := amountOut - relayerFee
-  let res := get 4 SPL_OFF_AMOUNT
-  let recBal := get 3 SPL_OFF_AMOUNT
-  let feeBal := get 12 SPL_OFF_AMOUNT
-  .all [
-    check .le relayerFee amountOut ERR_FEE_OVERFLOW,
-    requireWritable 4, requireWritable 12, fixedKey (acctKeyAddr 7) tokenId,
-    mint 5, recipientToken, token 12 5 0, reserve 4 5 6,
-    authority 6, equal (acctKeyAddr 6) (acctDataAddr 1 V_OFF_AUTHORITY),
-    check .ge res amountOut ERR_RESERVE_UNDERFLOW,
-    save (pre+16) res, save (pre+24) recBal, save (pre+32) feeBal,
-    withdrawLeg 3 net, withdrawLeg 12 relayerFee,
-    check .le res (tmp (pre+16)) ERR_RESERVE_UNDERFLOW,
-    check .eq (tmp (pre+16) - res) amountOut ERR_RESERVE_UNDERFLOW,
-    check .ge recBal (tmp (pre+24)) ERR_RESERVE_UNDERFLOW,
-    check .eq (recBal - tmp (pre+24)) net ERR_RESERVE_UNDERFLOW,
-    check .ge feeBal (tmp (pre+32)) ERR_RESERVE_UNDERFLOW,
-    check .eq (feeBal - tmp (pre+32)) relayerFee ERR_RESERVE_UNDERFLOW]
-
-def fundedWithPaymaster : Stm :=
-  let asset := rd (statement 2) S_ASSET .b1
-  let amountOut := rd (statement 2) S_OUT
-  let liabilityPtr := acctDataAddr 1 V_OFF_POOL_BAL + asset * 8
-  .all [
-    size 9, requireCountGe 13, ready ACT_SHIELD_WITHDRAW 0 2 8, optionalObservation 13,
-    context 2 [(acctKeyAddr 3,32),(acctKeyAddr 12,32),(ixPtr 1,8)],
-    check .le asset 1, check .gt amountOut 0,
-    .ite (test .eq asset 0)
-      (.all [equal (acctKeyAddr 4) (acctDataAddr 1 V_OFF_RESERVE_ATA),
-             equal (acctKeyAddr 5) (acctDataAddr 1 V_MINT_A)])
-      (.all [equal (acctKeyAddr 4) (acctDataAddr 1 V_RESERVE_B),
-             equal (acctKeyAddr 5) (acctDataAddr 1 V_MINT_B)]),
-    check .ge (rd liabilityPtr) amountOut ERR_RESERVE_UNDERFLOW,
-    paymasterTransfer amountOut (ix 1),
-    .store .b8 liabilityPtr 0 (rd liabilityPtr - amountOut),
-    check .ge (get 4 SPL_OFF_AMOUNT) (rd liabilityPtr) ERR_RESERVE_UNDERFLOW,
-    settle 0 2 8 9 11]
-
-/-- Drop-in replacement for the IX_WITHDRAW slot of Program.handlers.
-The alternate branch checks size 9 before reading any fee bytes. -/
-def paymasterWithdrawStm : Stm :=
-  .ite (test .eq ixLen 1) (funded true) fundedWithPaymaster
+abbrev paymasterTransfer := Roots.paymasterTransfer
+abbrev fundedWithPaymaster := Roots.fundedWithPaymaster
+abbrev paymasterWithdrawStm := Roots.funded true
 
 theorem paymaster_layout_fits :
     pre + 40 ≤ 13056 ∧ H_SHA_DESCS.toNat + 5 * 16 ≤ H_PDA_SEEDS.toNat ∧
     14 ≤ MAX_ACCOUNTS ∧ IX_WITHDRAW = 9 := by decide
+
+theorem paymaster_handler_wired_in_program :
+    Smashies.Program.handlers[IX_WITHDRAW - 1]? = some paymasterWithdrawStm := rfl
 
 end Guest
 

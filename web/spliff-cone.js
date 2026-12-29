@@ -168,14 +168,15 @@ import {encodeCovenant,encodeTerms,regimeIndex,noteMessage,nfMessage,spendNodes,
 
 // Three extra blocks per tagged owner. The largest old schedules use
 // 62 (create), 63 (cancel), 64 (cross) and 61 (AMM or partition).
-function covenantBudget({action,branch,asset}) {
+function covenantBudget({action,branch,asset},ctxLen=0) {
   if (action===C.ACT_CREATE_ORDER || action===C.ACT_CANCEL_ORDER || action===C.ACT_CROSS_PAIR ||
       (action===C.ACT_PROP_AMM && branch===0 && asset===0)) return 0;
-  return action>=C.ACT_AMM_SWAP && action<=C.ACT_PARTITION_REDEEM ? 1 : 2;
+  return (action>=C.ACT_AMM_SWAP && action<=C.ACT_PARTITION_REDEEM) ||
+    (action===C.ACT_SHIELD_WITHDRAW && ctxLen===72) ? 1 : 2;
 }
 function messages(s,w,perp,prop) {
   const domain=sha(w.pool),ms=[];
-  let budget=covenantBudget(s);
+  let budget=covenantBudget(s,w.context.length);
   for (const [side,spend] of [w.left,w.right].entries()) {
     const {sk,note,idx}=spend,pre=noteMessage(domain,note);
     const cov=budget && w.covenants?.[side];

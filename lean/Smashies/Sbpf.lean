@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
 /-
   Smashies.Sbpf
   GNU AGPL-3.0-only
@@ -237,7 +238,7 @@ def leavingSlots : Option Int32 → List (Option Insn)
 
 /-- Iterate over fragments in source order. The slot counter does not
     allocate guard lists and the guard collector skips instruction bodies. -/
-private def Code.foldParts {α : Type} (todo : List Code) (acc : α)
+def Code.foldParts {α : Type} (todo : List Code) (acc : α)
     (ops : α → List Insn → α) (bump : α → Nat → α)
     (guarded : α → Option Int32 → α) : α :=
   match todo with
@@ -261,25 +262,25 @@ def Code.outs (c : Code) : List (Option Int32) :=
 
 abbrev Outs := Option Int32 → Nat
 
-private inductive Fixup where
+inductive Fixup where
   | visit (c : Code)
   | target (pc : Nat) (cond : Option Cond)
   | back (pc : Nat) (cond : Cond)
   | middle (pc : Nat) (cond : Cond) (thenBranch : Code)
 
-private noncomputable def Fixup.weight : Fixup → Nat
+noncomputable def Fixup.weight : Fixup → Nat
   | .visit c => 3 * sizeOf c
   | .middle _ _ a => 2 + 3 * sizeOf a
   | _ => 1
 
-private def pushOp (acc : Array (Option Insn)) (i : Insn) :=
+def pushOp (acc : Array (Option Insn)) (i : Insn) :=
   match i with
   | .lddw .. => (acc.push (some i)).push none
   | _ => acc.push (some i)
 
 /-- Resolve forward branches when their target is visited. A single pass
     implements both emission and the signed jump and call range checks. -/
-private def lower (start : Nat → Nat) (o : Outs) (limit total : Nat)
+def lower (start : Nat → Nat) (o : Outs) (limit total : Nat)
     (todo : List Fixup) (buf : Array (Option Insn)) (ok : Bool) :
     Array (Option Insn) × Bool :=
   let pc := buf.size
@@ -324,7 +325,7 @@ def Code.emit (fnStart : Nat → Nat) (o : Outs) (c : Code) : List (Option Insn)
 def Code.fits (n : Nat) (o : Outs) (c : Code) : Bool :=
   (lower (fun _ => 0) o n c.len [.visit c] #[] true).2
 
-private def Code.exits (c : Code) : Std.HashMap Int32 Nat :=
+def Code.exits (c : Code) : Std.HashMap Int32 Nat :=
   c.outs.foldl (fun m e =>
     match e with
     | none => m
@@ -466,12 +467,12 @@ def GuestMem.readByte? (m : GuestMem) (addr : UInt64) : Option UInt8 :=
   else
     none
 
-private inductive WriteRegion where
+inductive WriteRegion where
   | stack | heap | input | invalid
 
 /-- Finish the bounds checks against a borrowed memory image before
     consuming the selected buffer in the single-byte update. -/
-private def GuestMem.locateWrite (m : @& GuestMem) (a : Nat) : WriteRegion :=
+def GuestMem.locateWrite (m : @& GuestMem) (a : Nat) : WriteRegion :=
   if VADDR_STACK.toNat ≤ a && a < VADDR_STACK.toNat + m.stack.size then .stack
   else if VADDR_HEAP.toNat ≤ a && a < VADDR_HEAP.toNat + m.heap.size then .heap
   else if VADDR_INPUT.toNat ≤ a && a < VADDR_INPUT.toNat + m.input.size then .input
@@ -579,7 +580,7 @@ def GuestMem.readSlice? (m : GuestMem) (ptr : UInt64) (len : Nat) : Option ByteA
     | none => return none
   return some out
 
-private def VmState.syscallResult (s : VmState) (mem : GuestMem) (cost : Nat) : StepOutcome :=
+def VmState.syscallResult (s : VmState) (mem : GuestMem) (cost : Nat) : StepOutcome :=
   .next {s with regs := s.regs.set! 0 0, pc := s.pc+1, mem, cuLeft := s.cuLeft-cost}
 
 def execSyscall (env : HostEnv) (hash : UInt32) (st : VmState) : StepOutcome :=

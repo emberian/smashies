@@ -45,7 +45,7 @@ def witnessRoot (tr : Trace) (bank : Array Int) (seed : ByteArray) : ByteArray :
         x := 0
         n := 0
   if n != 0 then data := data.push x
-  let a := commitLayer data (seed.push 0) ((tr.active*SPLIFF_M+2)/3)
+  let a := commitLayer data (seed.push 0) ((tr.scheduled*SPLIFF_M+2)/3)
   let b := commitLayer a (seed.push 1)
   return encodeRoot (blockCommit (b ++ bank) (seed.push 2))
 
@@ -83,7 +83,7 @@ def bin1 (seed : ByteArray) : Array UInt64 := Id.run do
 
 def projection (j : Array UInt64) (tr : Trace) : Except String (Array Int) := do
   let mut y := Array.emptyWithCapacity 16384
-  for col in [:tr.active] do
+  for col in [:tr.scheduled] do
     let w := pack tr.w[col]!
     let mut sq := 0
     for r in [:256] do
@@ -98,7 +98,7 @@ def projection (j : Array UInt64) (tr : Trace) : Except String (Array Int) := do
       sq := sq + x.natAbs^2
       y := y.push x
     if sq > smashiesGramParams.bProj^2 then throw "Bin1 norm overflow"
-  return y ++ Array.replicate ((SPLIFF_K-tr.active)*SPLIFF_BIN1_ROWS) 0
+  return y ++ Array.replicate ((SPLIFF_K-tr.scheduled)*SPLIFF_BIN1_ROWS) 0
 
 def route (s : SpliffStatement) (w : Witness) (tr : Trace) (challenge : Fp3) :
     Except String (Array Fp3) := do
@@ -134,7 +134,7 @@ def foldZ (tr : Trace) (alpha : Array Int) : Array (Array Int) := Id.run do
   let mut out := Array.emptyWithCapacity SPLIFF_TAU
   for j in [:SPLIFF_TAU] do
     let mut z := Array.replicate SPLIFF_M (0 : Int)
-    for i in [:tr.active] do
+    for i in [:tr.scheduled] do
       let a := alpha[i*SPLIFF_TAU+j]!
       let w := tr.w[i]!
       for k in [:SPLIFF_M] do z := z.set! k (z[k]! + w[k]!*a)

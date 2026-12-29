@@ -19,12 +19,12 @@ def coneOffset := vkOffset + 32
 def coneBytes := Spliff.Cone.encode Spliff.Cone.dag
 def rowTableOffset := coneOffset + 32
 def rowTable : ByteArray := Id.run do
-  let mut table := ByteArray.emptyWithCapacity (4*SPLIFF_M)
+  let mut table := ByteArray.emptyWithCapacity (4*(SPLIFF_M+1))
   let mut off := 8
   for row in Spliff.Cone.dag do
     table := pushU32LE table off.toUInt32
     off := off+1+3*row.length
-  return table
+  return pushU32LE table off.toUInt32
 
 def rodata := emptyRoots ++ Smashies.sha256 Spliff.vkBytes ++ Smashies.sha256 coneBytes ++ rowTable
 def vkLen := SPLIFF_NSIS * (SPLIFF_BLK_RINGS + SPLIFF_LEAF_RINGS) * 4
@@ -102,7 +102,7 @@ def writePage : Stm :=
 def ownedPage : Stm := .all [
   requireSigner 0, requireWritable 1, page 1, equal (acctDataAddr 1 8) (acctKeyAddr 0)]
 
-def sealPage : Stm := .all [
+def sealPinned : Stm := .all [
   count 2, size 1, ownedPage, filled 1, check .eq (get 1 PAGE_SEALED) 0 ERR_ALREADY_INITIALIZED,
   sha256Single (proof 1) (get 1 40 .b4) (acctDataAddr 1 PAGE_HASH),
   .ite (test .eq (get 1 PAGE_KIND) 3)
@@ -111,6 +111,49 @@ def sealPage : Stm := .all [
       (equal (acctDataAddr 1 PAGE_HASH) (num vkOffset) 203)
       (equal (acctDataAddr 1 PAGE_HASH) (num coneOffset) 203)),
   put 1 PAGE_SEALED 1]
+
+/-- An untrusted matcher must fit every row in the immutable adjoint
+offset table. Validate a bounded batch on each [IX_SEAL,1] call. A filled
+page cannot accept more writes. The cursor occupies PAGE_HASH until the
+last batch replaces it with the SHA-256 of the entire immutable payload. -/
+def matcherBatch := 512
+def sealMatcher : Stm :=
+  let i := tmp 13328
+  let stop := tmp 13336
+  let term := tmp 13344
+  let n := tmp 13352
+  let norm := tmp 13360
+  let k := rd term 0 .b2
+  let a := rd term 2 .b1
+  let table := num rowTableOffset + i*4
+  let row := proof 1 + rd table 0 .b4
+  let validate := Stm.all [
+    .ite (test .ne k 65535) (check .lt k (num SPLIFF_M+i) 203) .nop,
+    .ite (test .eq a 1) (save 13360 (norm+1))
+      (.ite (test .eq a 255) (save 13360 (norm+1))
+        (.ite (test .eq a 254) (save 13360 (norm+2))
+          (.all [check .eq a 252 203,save 13360 (norm+4)]))),
+    save 13344 (term+3),save 13352 (n-1)]
+  .all [
+    count 2, size 2, check .eq (byte 1) 1, ownedPage, filled 1,
+    check .eq (get 1 PAGE_SEALED) 0 ERR_ALREADY_INITIALIZED,
+    check .eq (get 1 PAGE_KIND) 2, check .eq (get 1 40 .b4) (num coneBytes.size),
+    check .eq (acctDataLen 1) (num (SCRATCH_HEADER_LEN+coneBytes.size)),
+    check .eq (rd (proof 1)) (num (Spliff.getLE coneBytes 0 8)) 203,
+    save 13328 (get 1 PAGE_HASH), check .le i (num (SPLIFF_M-matcherBatch)) 203,
+    save 13336 (i+num matcherBatch),
+    .whileLoop (.all [
+      save 13352 (rd row 0 .b1),
+      check .eq (rd table 0 .b4 + 1 + n*3) (rd table 4 .b4) 203,
+      save 13344 (row+1),save 13360 0,
+      .ite (test .gt n 0) (.whileLoop validate (test .gt n 0)) .nop,
+      check .le norm (num SPLIFF_MAX_CONE_L1) 203,save 13328 (i+1)]) (test .lt i stop),
+    .ite (test .eq i (num SPLIFF_M))
+      (.all [sha256Single (proof 1) (num coneBytes.size) (acctDataAddr 1 PAGE_HASH),
+        put 1 PAGE_SEALED 1])
+      (put 1 PAGE_HASH i)]
+
+def sealPage : Stm := .ite (test .eq ixLen 1) sealPinned sealMatcher
 
 def abort : Stm := .all [
   size 1, requireCountGe 2, ownedPage, requireWritable 0,

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-only
 /-
   Smashies.Stm
   GNU AGPL-3.0-only
@@ -73,16 +74,16 @@ def Stm.all (xs : List Stm) : Stm :=
 
 /-! ### 1. Clean Denotational / Big-Step Semantics over `(HostEnv, GuestMem)` -/
 
-private inductive EvalJob where
+inductive EvalJob where
   | visit (e : Expr)
   | load (w : MemWidth) (off : UInt16)
   | combine (op : AluOp)
 
-private noncomputable def EvalJob.cost : EvalJob → Nat
+noncomputable def EvalJob.cost : EvalJob → Nat
   | .visit e => 2 * sizeOf e
   | _ => 1
 
-private def evalJobs (m : GuestMem) (todo : List EvalJob) (stack : List UInt64) : Option UInt64 :=
+def evalJobs (m : GuestMem) (todo : List EvalJob) (stack : List UInt64) : Option UInt64 :=
   match todo, stack with
   | [], [v] => some v
   | .visit (.lit v) :: ts, vs => evalJobs m ts (v :: vs)
@@ -125,17 +126,17 @@ def loadConstInsns (dst : Reg) (v : UInt64) : List Insn :=
   else
     [.lddw dst v]
 
-private inductive Job where
+inductive Job where
   | expr (dst : Reg) (e : Expr)
   | insns (xs : List Insn)
 
-private noncomputable def Job.cost : Job → Nat
+noncomputable def Job.cost : Job → Nat
   | .expr _ e => 3 * sizeOf e
   | .insns _ => 1
 
 /-- Explicit expression worklist. Each instruction is pushed once, including
     post-order loads and the spill around a non-literal right operand. -/
-private def emitJobs (todo : List Job) (acc : Array Insn := #[]) : Array Insn :=
+def emitJobs (todo : List Job) (acc : Array Insn := #[]) : Array Insn :=
   match todo with
   | [] => acc
   | .insns xs :: ts => emitJobs ts (acc.appendList xs)
@@ -162,7 +163,7 @@ private def emitJobs (todo : List Job) (acc : Array Insn := #[]) : Array Insn :=
 termination_by (todo.map Job.cost).sum
 decreasing_by all_goals subst_vars; all_goals simp [Job.cost] <;> omega
 
-private def compileJobs (todo : List Job) := (emitJobs todo).toList
+def compileJobs (todo : List Job) := (emitJobs todo).toList
 
 def Expr.compile (dst : Reg) (e : Expr) : List Insn := compileJobs [.expr dst e]
 
@@ -179,7 +180,7 @@ def Test.compileSetup (t : Test) : List Insn × Cond := Id.run do
   return (compileJobs [.expr r1 t.lhs, .insns [.stx .b8 fp r1 (-8)], .expr r2 t.rhs,
     .insns [.ldx .b8 r1 fp (-8)]], ⟨t.cond,r1,.reg r2⟩)
 
-private def compileLeaf : Stm → Code
+def compileLeaf : Stm → Code
   | .seq .. | .ite .. | .whileLoop .. => .ret (some 100)
   | .nop => .ops []
   | .storeHeap w off val =>
@@ -262,7 +263,7 @@ private def compileLeaf : Stm → Code
 
 /-- The preorder stack records parents before children. Folding its reverse
     constructs subtrees bottom-up, with the left child at stack top. -/
-private def postorder (work acc : List Stm) : List Stm :=
+def postorder (work acc : List Stm) : List Stm :=
   match work with
   | [] => acc
   | (.seq a b) :: rest => postorder (a::b::rest) (.seq a b :: acc)
@@ -272,7 +273,7 @@ private def postorder (work acc : List Stm) : List Stm :=
 termination_by (work.map sizeOf).sum
 decreasing_by all_goals simp <;> first | omega | (cases ‹Stm› <;> simp <;> omega)
 
-private def combine (stack : List Code) (s : Stm) : List Code :=
+def combine (stack : List Code) (s : Stm) : List Code :=
   match s, stack with
   | .seq .., a::b::ss => .seq a b :: ss
   | .ite t .., a::b::ss =>

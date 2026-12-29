@@ -28,6 +28,25 @@ def blockKey := deriveKey "A_blk" SPLIFF_BLK_RINGS
 def leafKey := deriveKey "A_leaf" SPLIFF_LEAF_RINGS
 def vkBytes := encodePLS blockKey ++ encodePLS leafKey
 
+/-- Registered cones share the guest's immutable row offset table. Check
+each arity before reading any terms, including the last row. -/
+def Cone.decodeMatcher (b : ByteArray) : Option Cone.Dag := do
+  guard (b.extract 0 8 == "CONE".toUTF8 ++ le 1 2 ++ le SPLIFF_M 2)
+  let mut off := 8
+  let mut out := Array.emptyWithCapacity SPLIFF_M
+  for template in Cone.dag do
+    guard (off + 1 + 3*template.length ≤ b.size && b[off]!.toNat == template.length)
+    off := off+1
+    let mut terms := []
+    for _ in [:template.length] do
+      let c := b[off+2]!.toNat
+      let a := if c < 128 then Int.ofNat c else Int.ofNat c - 256
+      terms := (getLE b off 2,a) :: terms
+      off := off+3
+    out := out.push terms.reverse
+  guard (off == b.size && Cone.wellScoped out)
+  return out
+
 def emitArtifacts (dir : System.FilePath) : IO Unit := do
   unless blockKey.size == SPLIFF_NSIS*SPLIFF_BLK_RINGS &&
       leafKey.size == SPLIFF_NSIS*SPLIFF_LEAF_RINGS do throw (IO.userError "key expansion exhausted")

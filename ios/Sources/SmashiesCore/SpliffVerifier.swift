@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Full SPLF v2 (288-byte statement, 32,928-byte proof) verifier + Metal-accelerated blockCommit
+// Full SPLF (288-byte statement, 32,928-byte proof) verifier + Metal-accelerated blockCommit
 // matching `lean/Smashies/SpliffOpening.lean` and `web/smashies-prover.js` byte-for-byte.
 
 import CryptoKit
@@ -22,10 +22,10 @@ public enum SpliffVerifyError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidStatementLength: return "SPLF statement must be exactly 288 bytes"
-        case .invalidStatementMagic: return "Invalid SPLF v2 statement magic"
+        case .invalidStatementMagic: return "Invalid SPLF statement magic"
         case .invalidStatementField(let detail): return "Invalid SPLF statement: \(detail)"
-        case .invalidProofLength: return "SPLF v2 proof must be exactly 32,928 bytes"
-        case .invalidProofMagic: return "Invalid SPLF v2 proof header"
+        case .invalidProofLength: return "SPLF proof must be exactly 32,928 bytes"
+        case .invalidProofMagic: return "Invalid SPLF proof header"
         case .nonCanonicalRoot: return "Noncanonical P_LS residue in packed root"
         case .nonCanonicalFp3: return "Noncanonical Mersenne-61 Fp3 limb"
         case .sumcheckMismatch: return "Terminal sumcheck evaluation mismatch"
@@ -270,9 +270,9 @@ public enum SpliffVerifier {
         return out
     }
 
-    // MARK: - Full SPLF v2 Transcript Verification
+    // MARK: - Full SPLF Transcript Verification
 
-    /// Verifies a 288-byte `SpliffStatement` and 32,928-byte `SPLF v2` proof transcript.
+    /// Verifies a 288-byte `SpliffStatement` and 32,928-byte `SPLF` proof transcript.
     /// Throws `SpliffVerifyError` with exact reason on rejection.
     public static func verifyOrThrow(statement: Data, proof: Data) throws {
         _ = try SpliffStatement.decode(statement)

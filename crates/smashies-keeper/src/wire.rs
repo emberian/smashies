@@ -66,7 +66,7 @@ impl Relay {
                 && s[4] == SPLIFF_PROOF_VERSION
                 && s[..5] == proof[..5]
                 && proof[5..8] == [0; 3],
-            "expected SPLF v2",
+            "expected SPLF frame",
         )?;
         let a = s[S_ACTION];
         let branch = s[S_BRANCH];

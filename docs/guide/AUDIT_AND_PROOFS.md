@@ -26,7 +26,7 @@ The [Lake dependency](../../lean/lakefile.lean) is [PositiveConeGram at e86440e7
 | **[Mechanized]** `SchwartzZippel.int8_sym_tau17_k64_lt_2neg128` | `romPerQueryGramError 64 255 17 < Frac.twoNeg 128`. Per-query Gram error expression for the 255-element alphabet. |
 | **[Mechanized]** `TopLevel.closed_affine_gram_soundness` | With a well-formed DAG, affine rewind family, bounded reference openings, accepted anchor and arithmetic hypotheses, the disjunction includes commitment collisions, bad projection or Gram events, or satisfying openings for all columns. It requires positive `theta`. |
 | **[Mechanized]** `Extraction.AcceptGram` | A defined predicate covering projection norms, symmetry, folded norms, commitment and projection maps, the linear tie V6 and quadratic tie V7. Its definition alone proves no public-port check V8. |
-| **[Mechanized]** `SecurityReduction.CertifiedStrictProfile` | A decidable **predicate** on `GramParams`. The imported `SecurityReduction.profileB4_strict_certified` covers its own B4 records. See the v2 distinction below. |
+| **[Mechanized]** `SecurityReduction.CertifiedStrictProfile` | A decidable **predicate** on `GramParams`. The imported `SecurityReduction.profileB4_strict_certified` covers its own B4 records. See the parameter comparison below. |
 
 **[Open]** No declaration named `per_column_public_io_gram_soundness_or_msis` appears in the pinned Lean library. Do not attribute a per-column public-I/O theorem to this revision. In particular `closed_affine_gram_soundness` has different premises and a different conclusion. The application must bind the Boolean DAG, its public inputs, cross-column routes, commitments and verifier transcript.
 
@@ -34,7 +34,7 @@ The [Lake dependency](../../lean/lakefile.lean) is [PositiveConeGram at e86440e7
 
 [SpliffAbi](../../lean/Smashies/SpliffAbi.lean) defines `smashiesGramParams` by overriding `profileB4_strict_M20_K64`. Compare the actual records before instantiating a result.
 
-| Quantity | Imported B4 strict K64 | Smashies v2 |
+| Quantity | Imported B4 strict K64 | Smashies |
 |---|---:|---:|
 | Modulus | 2,147,483,137 × 2,147,478,017 | 2,147,483,249 |
 | M | 1,048,576 | 32,768 |
@@ -50,7 +50,7 @@ The [Lake dependency](../../lean/lakefile.lean) is [PositiveConeGram at e86440e7
 
 **[Mechanized]** `Smashies.SpliffAbi.ls_parameters` checks `P_LS = 2^31 − 399`, its residue 17 modulo 32, `P_LS^32 ≡ 1` and `P_LS^16 ≢ 1` modulo 512, and `2^8 × 8^4 < P_LS`. It also checks the lazy reduction bound `(P_LS − 1) + 4 × (P_LS − 1)^2 < 2^64` and coverage of centered residues by eight base-15 digits in [−7,7]. The output dimension is 1,792.
 
-**[Derived]** The former BabyBear modulus admitted a fully split transform because 512 divides its predecessor. In v2, the partial transform gives eight irreducible factors `X^32 − ζ_s`. For distinct ternary challenges the difference has infinity norm at most 2. The small-element criterion applies since `2 < P_LS^(1/8)/√8 ≈ 5.1874`. Thus every such nonzero difference is a unit. This uses [Lyubashevsky and Seiler, EUROCRYPT 2018, Theorem 1.1 and Corollary 1.2](https://crypto.ethz.ch/publications/files/LyuSei17.pdf#page=5). The external theorem itself is outside the local Lean proof.
+**[Derived]** For `P_LS = 2^31 − 399`, the partial transform gives eight irreducible factors `X^32 − ζ_s`. For distinct ternary challenges the difference has infinity norm at most 2. The small-element criterion applies since `2 < P_LS^(1/8)/√8 ≈ 5.1874`. Thus every such nonzero difference is a unit. This uses [Lyubashevsky and Seiler, EUROCRYPT 2018, Theorem 1.1 and Corollary 1.2](https://crypto.ethz.ch/publications/files/LyuSei17.pdf#page=5). The external theorem itself is outside the local Lean proof.
 
 **[Mechanized]** The integer comparisons in `Smashies.SpliffAbi.post_forking_accounting` check a supplied scaling only. The inputs remain assumptions.
 
@@ -266,7 +266,7 @@ Use compiled and kernel inspection for the field implementation. Exclude `Smashi
 
 ### Historical reference runs
 
-**[Tested]** The eleven-module v2 snapshot with `intt_normalized` and `recoverD4_get` replayed 481 theorem entries and inspected 2,515 compiled bodies. It reported 0 P0, 16 P1, 222 P2 and no analysis errors. The axiom union was `propext`, `Classical.choice` and `Quot.sound`. The compiled graph flagged three list rescans, two through `Amounts.total` and one through `readBook`. The selected roots omit, among others, the CLI, witness and trace builders, guest dispatch, custody and venue handlers.
+**[Tested]** The eleven-module snapshot with `intt_normalized` and `recoverD4_get` replayed 481 theorem entries and inspected 2,515 compiled bodies. It reported 0 P0, 16 P1, 222 P2 and no analysis errors. The axiom union was `propext`, `Classical.choice` and `Quot.sound`. The compiled graph flagged three list rescans, two through `Amounts.total` and one through `readBook`. The selected roots omit, among others, the CLI, witness and trace builders, guest dispatch, custody and venue handlers.
 
 **[Open]** P1 findings include allocation, recursion and sharing. The tool detected no specification use of the four sets of cone ports or the note salt. At P2 it found no caller that discharged the hypotheses of `accepted_opening`, `fill_debit` or `checked_program_life` without further premises. Check those premises against the intended deployment. An absent caller does not imply a false theorem.
 

@@ -66,7 +66,7 @@ The 16 × 16 regime is one test inside the full predicate. For the [keeper calcu
 
 A standalone fill (action 5) must use an existing funded pool. Before proving, check the registered pool key and obtain the current reserve opening privately. A sale adds the sold quantity to one reserve and removes the payment from the other. Rebuild the proof if the pool commitment, order generation or observation changes. The browser previews the debit on a local copy. The guest updates a commitment, while full public verification of the private arithmetic remains **[Open]**.
 
-A proof-only relay wraps a 288-byte statement and a 32,928-byte SPLF v2 proof. Keep the 2,653-byte fill witness private, including its last 16 bytes of reserve openings. A relayer needs [nine proof uploads](WIRE_SPEC.md#transaction-size) plus allocation, sealing, verification and settlement. A successful upload alone has no effect on your balance.
+A proof-only relay wraps a 288-byte statement and a 32,928-byte SPLF proof. Keep the 2,653-byte fill witness private, including its last 16 bytes of reserve openings. A relayer needs [nine proof uploads](WIRE_SPEC.md#transaction-size) plus allocation, sealing, verification and settlement. A successful upload alone has no effect on your balance.
 
 Keep the policy local and export only a proof relay for a qualifying observation. A delegated `.minismash` reveals sensitive terms. Treat anyone holding it as able to inspect the policy. A relay can withhold or delay submission.
 

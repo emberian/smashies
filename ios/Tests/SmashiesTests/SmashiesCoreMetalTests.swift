@@ -160,9 +160,9 @@ final class SmashiesCoreMetalTests: XCTestCase {
         }
     }
 
-    // MARK: - 3. SPLF v2 Verifier & Metal blockCommit Cross-Check Against Lean CLI
+    // MARK: - 3. SPLF Verifier & Metal blockCommit Cross-Check Against Lean CLI
 
-    func testSpliffV2VerifierAndMetalBlockCommitMatchLean() throws {
+    func testSpliffVerifierAndMetalBlockCommitMatchLean() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("smashies-ios-spliff-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
@@ -188,12 +188,12 @@ final class SmashiesCoreMetalTests: XCTestCase {
             "Limit fixture statement SHA-256 mismatch"
         )
 
-        // Verify valid SPLF v2 proof and time verification
+        // Verify valid SPLF proof and time verification
         let vStart = CFAbsoluteTimeGetCurrent()
         try SpliffVerifier.verifyOrThrow(statement: stmtBytes, proof: proofBytes)
         let vMs = (CFAbsoluteTimeGetCurrent() - vStart) * 1_000.0
         XCTAssertTrue(SpliffVerifier.verify(statement: stmtBytes, proof: proofBytes))
-        print(String(format: "[METRIC] spliff_v2_verify_limit_ms=%.3f proof_sha256=%@", vMs, proofHash))
+        print(String(format: "[METRIC] spliff_verify_limit_ms=%.3f proof_sha256=%@", vMs, proofHash))
 
         // Verify tamper rejection across proof sections and statement
         for offset in [0, 8, 6_952, 13_896, 14_688, 21_632, 21_664, 32_927] {

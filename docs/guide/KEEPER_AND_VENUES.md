@@ -26,7 +26,7 @@ shasum -a 256 "$run/spliff_vk.bin" "$run/spliff_cone.bin"
 wc -c "$run/limit/statement.bin" "$run/fresh.bin"
 ```
 
-Expect 288 statement bytes and 32,928 SPLF v2 proof bytes. Fresh proving uses new randomness. Compare verification results across randomized proofs. The `limit` fixture uses public test keys and deterministic randomness. Never reuse them. Restrict access to `witness.bin` and any prover seeds. A deterministic test seed is never a production secret source. `verify-spliff` takes the statement first, while `prove-spliff` takes the witness first.
+Expect 288 statement bytes and 32,928 SPLF proof bytes. Fresh proving uses new randomness. Compare verification results across randomized proofs. The `limit` fixture uses public test keys and deterministic randomness. Never reuse them. Restrict access to `witness.bin` and any prover seeds. A deterministic test seed is never a production secret source. `verify-spliff` takes the statement first, while `prove-spliff` takes the witness first.
 
 ### Rehearse delegation
 
@@ -153,7 +153,7 @@ Follow the [market examples](MARKETS_AND_PRIVATE_SYNC.md) and [settlement layout
 
 ## Base assets and fees
 
-Base cash, venues and local proving require zero `$DREGG`. No governance token or keeper bond is required for those paths. A and B are supported user mints. YES and NO represent mutually exclusive claims. LP represents a specific pool interest. SOL still funds fees and rent. **[Derived]** A new compulsory token would add acquisition, pricing and inventory costs without authenticating Pyth, fixing a beneficiary or proving an escrow bound. Budget for submission, retries and monitoring separately. The SPLF v2 action list defines no automatic keeper reward.
+Base cash, venues and local proving require zero `$DREGG`. No governance token or keeper bond is required for those paths. A and B are supported user mints. YES and NO represent mutually exclusive claims. LP represents a specific pool interest. SOL still funds fees and rent. **[Derived]** A new compulsory token would add acquisition, pricing and inventory costs without authenticating Pyth, fixing a beneficiary or proving an escrow bound. Budget for submission, retries and monitoring separately. The SPLF action list defines no automatic keeper reward.
 
 ## Park-to-rent keeper leases
 

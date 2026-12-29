@@ -24,9 +24,9 @@ The order design compares full 64-bit Pyth prices in millionths against `lo_e6` 
 
 ## ZK-SPLIFF
 
-Short-Integer Positive-Cone Lattice Folding uses the [PositiveConeGram](https://github.com/emberian/spliff.git) Lean dependency. [Smashies.SpliffAbi](lean/Smashies/SpliffAbi.lean) fixes 64 columns of 32,768 bits each. The v2 producer commits to the witness and mask bank before the Bin1 projection. It folds 64 columns to 14 and runs 15 masked quadratic rounds over `Fp3` above `2^61 − 1`. The rank-seven terminal commitment uses eight degree-32 slots over `P_LS = 2^31 − 399`. One weight-23 challenge binds a 4,096-coordinate opening.
+Short-Integer Positive-Cone Lattice Folding uses the [PositiveConeGram](https://github.com/emberian/spliff.git) Lean dependency. [Smashies.SpliffAbi](lean/Smashies/SpliffAbi.lean) fixes 64 columns of 32,768 bits each. The producer commits to the witness and mask bank before the Bin1 projection. It folds 64 columns to 14 and runs 15 masked quadratic rounds over `Fp3` above `2^61 − 1`. The rank-seven terminal commitment uses eight degree-32 slots over `P_LS = 2^31 − 399`. One weight-23 challenge binds a 4,096-coordinate opening.
 
-The [SPLF v2 proof](docs/guide/WIRE_SPEC.md#proof-frame) is 32,928 bytes. The [browser](web/README.md) builds 25 unsigned Solana v1 templates for a funded Limit fill. They cover one full scratch allocation, nine proof uploads, sealing, both verification stages and settlement. Reusable parameter pages are separate. The proof format and transaction version are independent. The [measurement ledger](docs/guide/AUDIT_AND_PROOFS.md#guest-measurements) lists signed transaction sizes and compute units by stage.
+The [SPLF proof](docs/guide/WIRE_SPEC.md#proof-frame) is 32,928 bytes. The [browser](web/README.md) builds 25 unsigned Solana v1 templates for a funded Limit fill. They cover one full scratch allocation, nine proof uploads, sealing, both verification stages and settlement. Reusable parameter pages are separate. The proof format and transaction version are independent. The [measurement ledger](docs/guide/AUDIT_AND_PROOFS.md#guest-measurements) lists signed transaction sizes and compute units by stage.
 
 ## Running a keeper
 

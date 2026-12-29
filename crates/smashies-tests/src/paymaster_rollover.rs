@@ -114,7 +114,7 @@ fn zero_sol_virgin_wallet_paymaster_unboarding_and_refusals() {
         ..Default::default()
     });
 
-    // Relayer stages and verifies the SPLF v2 proof on-chain; neither Alice nor virgin_wallet signs.
+    // Relayer stages and verifies the SPLF proof on-chain; neither Alice nor virgin_wallet signs.
     h.verify(&unboard, Some(&relayer));
 
     let withdraw_opcode = (IX_SETTLE_BASE + 3) as u8;

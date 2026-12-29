@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Smashies iOS — App Store Review & Compliance Notes
 
-> **Scope & Research Notice:** Smashies iOS is an open-source (`GNU AGPL-3.0-only`) non-custodial research wallet, stealth delivery codec (`.smashdrop`), offline covenant builder, and `SPLF v2` transcript verifier. It does not custody user funds, operate an exchange, or unlock paid features via tokens. The `SPLF v2` verifier checks the public transcript; full end-to-end private relation soundness remains an open research scope documented in the main repository audit ledger.
+> **Scope & Research Notice:** Smashies iOS is an open-source (`GNU AGPL-3.0-only`) non-custodial research wallet, stealth delivery codec (`.smashdrop`), offline covenant builder, and `SPLF` transcript verifier. It does not custody user funds, operate an exchange, or unlock paid features via tokens. The `SPLF` verifier checks the public transcript; full end-to-end private relation soundness remains an open research scope documented in the main repository audit ledger.
 
 ---
 

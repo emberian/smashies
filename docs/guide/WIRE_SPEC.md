@@ -1,4 +1,4 @@
-# ZK-SPLIFF v2 wire reference
+# ZK-SPLIFF wire reference
 
 [Wallet](README.md) · [Keepers](KEEPER_AND_VENUES.md) · [Audit](AUDIT_AND_PROOFS.md) · [Paper](../paper/smashies.pdf)
 
@@ -12,7 +12,7 @@ Offsets start at zero. `[a,b)` includes byte `a` and stops before `b`. All multi
 
 - `p = 2,305,843,009,213,693,951`. An `Fp3` occupies 24 bytes, three canonical `u64` residues below `p` in increasing degree for `X³ = 5`.
 - `q = P_LS = 2,147,483,249`. Use a three-level partial NTT on each 256-coefficient ring. With `ZETA16 = 2056890868` and `ζ_s = ZETA16^(2s+1) mod q`, word `32s+i` equals `Σ a[i+32j] ζ_s^j` over `0 ≤ j < 8`. Multiply each slot by convolution modulo `X^32 − ζ_s`. Slots and coefficients are in natural order. Key and challenge-hash words use little-endian `u32`. The wire packs roots at 31 bits.
-- An outer file length, a program account length and a signed transaction length are different limits. The statement and proof are separate files. The ABI proof allocation bound is 65,536 bytes. The v2 frame below is fixed length.
+- An outer file length, a program account length and a signed transaction length are different limits. The statement and proof are separate files. The ABI proof allocation bound is 65,536 bytes. The SPLF frame below is fixed length.
 
 ## Public statement
 
@@ -112,7 +112,7 @@ The [client memo](../../lean/Smashies/Inbox.lean) is a separate 48-byte object w
 
 ## Proof frame
 
-[Smashies.Spliff.Wire](../../lean/Smashies/SpliffOpening.lean) defines the **32,928-byte** SPLF v2 proof (32.15625 KiB). No statement or trailer is embedded. The relay JSON keeps envelope version 1. Both enclosed binary frames carry version 2.
+[Smashies.Spliff.Wire](../../lean/Smashies/SpliffOpening.lean) defines the **32,928-byte** SPLF proof (32.15625 KiB). No statement or trailer is embedded. The relay JSON keeps envelope version 1.
 
 | Start | End | Bytes | Field |
 |---:|---:|---:|---|

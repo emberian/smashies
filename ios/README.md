@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Smashies Native iOS & Apple Silicon Prototype
 
-Native Swift 6 + Apple Silicon Metal (`MSL 3.0+`) implementation of the Smashies post-quantum lattice primitives, `SPLF v2` transcript verifier, blind `EpochPIR + vPIR` sync, withdrawal-disabled `COV1` offline agent covenants, `.smashdrop` NFC/iMessage/AirDrop codec, Secure Enclave vault, and SwiftUI iOS 17.4+ interface.
+Native Swift 6 + Apple Silicon Metal (`MSL 3.0+`) implementation of the Smashies post-quantum lattice primitives, `SPLF` transcript verifier, blind `EpochPIR + vPIR` sync, withdrawal-disabled `COV1` offline agent covenants, `.smashdrop` NFC/iMessage/AirDrop codec, Secure Enclave vault, and SwiftUI iOS 17.4+ interface.
 
 The package mirrors the protocol values it uses from the Lean ABI, opening, layout and keeper definitions. The keeper binding tag is `0x3C`. P-256 is confined to local seed wrapping. Simulator and test software wrapping provides no Secure Enclave protection. See the [review notes](AppStore/APP_STORE_REVIEW_NOTES.md) for the hardware boundary.
 
@@ -31,7 +31,7 @@ ios/
 │   │   ├── Covenant.swift                    # TAG_COVENANT/TAG_COV_SPEC, OfflineAgentMinter, MiniSmashie
 │   │   ├── InboxMemo.swift                   # RFC 8439 ChaCha20-Poly1305 48-B memo (Inbox.lean)
 │   │   ├── SmashdropCodec.swift              # .smashdrop binary, smashies://drop/v1/ URL, NFC NDEF
-│   │   ├── SpliffVerifier.swift              # 32,928-B SPLF v2 verifier + Metal blockCommit wrapper
+│   │   ├── SpliffVerifier.swift              # 32,928-B SPLF verifier + Metal blockCommit wrapper
 │   │   ├── SecureEnclaveVault.swift          # SecureEnclave.P256 ECIES seed wrapper + Simulator fallback
 │   │   ├── PerpHealthModel.swift             # Exact Perps.lean payoff + Live Activity state model
 │   │   └── MemoryMetrics.swift               # Darwin Mach resident_size & phys_footprint sampler
@@ -136,7 +136,7 @@ All GPU kernels are verified **100% bit-for-bit identical** to the Swift CPU ref
 | `16,384` `DiversifiedStealth` trial decrypts (`pls_stealth_scan_batch`) | **7.22 ms** | **20.86 ms** | 374.83 ms | **18.0× / 51.9×** |
 | `64`-block batched `P_LS` `blockCommit` (`128` data + `6` blinder rings) | **5.45 ms** | **13.32 ms** | 817.09 ms | **61.3× / 149.9×** |
 | `704 × 256` `EpochPIR` fused batch (`pls_epoch_pir_batch`) | **0.07 ms** | **0.82 ms** | 0.73 ms | GPU-fused parity |
-| `SPLF v2` Limit fixture verify (`32,928` B, SHA-256 `5ea318a8…cee1ae`) | — | — | **4.25 ms** | Lean/JS bit-exact |
+| `SPLF` Limit fixture verify (`32,928` B, SHA-256 `5ea318a8…cee1ae`) | — | — | **4.25 ms** | Lean/JS bit-exact |
 
 The [extension measurements](AppStore/APP_STORE_REVIEW_NOTES.md#4-extension-memory-measurements) separate the CPU and Metal paths, live buffer use and post-purge footprint.
 

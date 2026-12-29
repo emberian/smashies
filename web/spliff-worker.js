@@ -31,7 +31,7 @@ async function initialize() {
 }
 const ready=initialize().catch(()=>{
   pool?.close();
-  self.postMessage({ready:false,error:'Cannot reproduce Lean’s public SPLF v2 test vector'});
+  self.postMessage({ready:false,error:'Cannot reproduce Lean’s public SPLF test vector'});
   return false;
 });
 

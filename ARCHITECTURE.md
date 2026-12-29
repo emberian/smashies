@@ -13,7 +13,7 @@ wallet openings + inclusion paths + private order + current observation
        relation and public statement (288 bytes)
                   │
                   ▼
-       SPLF v2 research transcript ─────► proof-only relay
+       SPLF research transcript ────────► proof-only relay
                   │
                   ▼
        staged bytes → VerifyStage1 → VerifyStage2
@@ -65,4 +65,4 @@ The [delivery and retrieval code](web/private-sync.js) processes a diversified r
 
 Lean 4.37.1 is the source for [parameters](lean/Smashies/SpliffAbi.lean), [instructions](lean/Smashies/Program.lean), [assembly and decoding](lean/Smashies/SbpfDecode.lean) and [emission](lean/Smashies/Emit.lean). The external [LiteSVM harness](crates/smashies-tests) consumes emitted bytes and offsets. The [static browser](web/README.md) uses [generated constants](lean/Smashies/WebParams.lean). Separate simulation output, transcript tests and on-chain acceptance.
 
-[ProgramProofs](lean/Smashies/ProgramProofs.lean) and [CheckTurn](lean/Smashies/CheckTurn.lean) reason about histories with explicit posting, census, write and host premises. The imported strict profile is separate from the v2 application instance. Lean proves the latter fails the strict predicate. Neither a profile certificate nor a successful ELF parse proves those premises. The [audit ledger](docs/guide/AUDIT_AND_PROOFS.md) gives exact theorem names, residual obligations and reproduction steps.
+[ProgramProofs](lean/Smashies/ProgramProofs.lean) and [CheckTurn](lean/Smashies/CheckTurn.lean) reason about histories with explicit posting, census, write and host premises. The imported strict profile is separate from the Smashies application instance. Lean proves the latter fails the strict predicate. Neither a profile certificate nor a successful ELF parse proves those premises. The [audit ledger](docs/guide/AUDIT_AND_PROOFS.md) gives exact theorem names, residual obligations and reproduction steps.

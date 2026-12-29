@@ -689,7 +689,7 @@ is $O(1)$ in the number of diversifiers. \flag{Open} Sender authentication, unli
 security and constant-time execution require separate evidence.
 
 \subsection*{Compare like objects}
-\flag{Derived} The programmable SPLF v2 research transcript takes
+\flag{Derived} The programmable SPLF research transcript takes
 $32{,}928/1{,}024=32.15625$ KiB across cash, order and venue examples.
 A secondary report on Hinoki gives roughly 68 KiB for a standard hash-based
 payment proof~\cite{hinoki}. These figures exclude different public inputs
@@ -1008,7 +1008,7 @@ carry external amounts, price, confidence, slot and two reserved zero words.
 The private witness is separate. Its stable domain is $H(\mathrm{program}\,\|\,\mathrm{vault})$.
 The statement additionally hashes the action context with those two keys.
 
-\subsection*{SPLF v2 proof, exclusive upper offsets}
+\subsection*{SPLF proof, exclusive upper offsets}
 \begin{tabularx}{\linewidth}{@{}r r r Y@{}}
 \toprule
 Start & End & Bytes & Fields\\ \midrule
@@ -1494,7 +1494,7 @@ proves the \emph{negation} of this predicate and the following per-query result.
 \begin{center}
 \begin{tabular}{@{}lrr@{}}
 \toprule
- & Imported B4 strict K64 & SPLF v2\\ \midrule
+ & Imported B4 strict K64 & SPLF\\ \midrule
 Modulus & $2{,}147{,}483{,}137\cdot2{,}147{,}478{,}017$ & $2{,}147{,}483{,}249$\\
 Rows & $2^{20}$ & $2^{15}$\\
 Rank and degree & $7\cdot256$ & $7\cdot256$\\
@@ -1502,7 +1502,7 @@ Fold width & 17 & 14\\
 \bottomrule
 \end{tabular}
 \end{center}
-The v2 record sets $\beta_0=182$, $b_{\rm proj}=6552$ and $\theta=0$.
+The Smashies record sets $\beta_0=182$, $b_{\rm proj}=6552$ and $\theta=0$.
 \code{spliff_abi_arithmetic_sound} proves specific integer bounds for this record.
 The integer certificate \code{fold_interval} puts the per-query exponent between
 105.87 and 105.88. The imported width-17 error estimate has different hypotheses.
@@ -1590,7 +1590,7 @@ V. Lyubashevsky and G. Seiler.
 {Short, Invertible Elements in Partially Splitting Cyclotomic Rings and Applications
 to Lattice-Based Zero-Knowledge Proofs}. EUROCRYPT 2018, pp.~204--224.
 \bibitem{manual}
-\textit{Smashies v2 research distribution}. Wallet guide, wire specification,
+\textit{Smashies research distribution}. Wallet guide, wire specification,
 keeper manual and audit ledger in \code{docs/guide/}. Lean 4.37.1 sources in
 \code{lean/Smashies/}, static client in \code{web/} and integration harness in
 \code{crates/smashies-tests/}.

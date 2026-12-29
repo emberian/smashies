@@ -207,7 +207,7 @@ export function verifySpliff(statement,proof) {
     return true;
   } catch {return false;}
 }
-// Relay is an independent JSON envelope. The nested SPLF bytes carry v2.
+// Relay is an independent JSON envelope wrapping raw SPLF statement and proof bytes.
 const relayVersion=1;
 export function proofRelay(statement,proof) {
   check(verifySpliff(statement,proof),'Invalid SPLF transcript');

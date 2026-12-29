@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 const prefix='smashies-static-'+self.registration.scope+'-';
-const revision='local-splf-v2-gpu1';
+const revision='local-splf-gpu1';
 const cacheName=prefix+revision;
 const files=['index.html','styles.css','mark.svg','pig.svg','constants.js','app.js','bytes.js',
   'vault.js','markets.js','private-sync.js','studio.js','solana-tx.js','smashies-prover.js','spliff-worker.js','spliff-lane.js','spliff-field.js',

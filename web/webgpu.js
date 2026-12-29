@@ -216,7 +216,7 @@ async function initialize() {
   if (!adapter) return;
   const device=await adapter.requestDevice();
   try {
-    const module=device.createShaderModule({label:'SPLF v2 and private sync',code:computeWGSL});
+    const module=device.createShaderModule({label:'SPLF and private sync',code:computeWGSL});
     if (module.getCompilationInfo) {
       const {messages}=await module.getCompilationInfo();
       const errors=messages.filter(m=>m.type==='error');

@@ -125,7 +125,7 @@ public enum SpliffConstants {
     public static let perpMmBps: UInt64 = 500
     public static let perpMaxFundStep: UInt64 = 100
 
-    // MARK: - SPLF v2 Wire Frame & Statement Offsets
+    // MARK: - SPLF Wire Frame & Statement Offsets
     public static let proofMagic: [UInt8] = [0x53, 0x50, 0x4c, 0x46, 0x02] // "SPLF\x02"
     public static let proofVersion: UInt8 = 2
     public static let statementBytes: Int = 288

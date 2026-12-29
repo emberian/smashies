@@ -1,0 +1,999 @@
+% SPDX-License-Identifier: AGPL-3.0-only
+% Compile twice with pdfLaTeX. No network, generated figures or external bibliography needed.
+\documentclass[11pt,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=1.02in,headheight=15pt,headsep=20pt,footskip=32pt]{geometry}
+\usepackage{amsmath,amsthm,mathtools}
+\usepackage{newtxtext,newtxmath}
+\usepackage[scaled=.92]{inconsolata}
+\usepackage{microtype,booktabs,tabularx,enumitem,xcolor,titlesec,fancyhdr,xurl}
+\usepackage[unicode,colorlinks=true,linkcolor=deep,citecolor=deep,urlcolor=deep]{hyperref}
+\definecolor{deep}{HTML}{005951}
+\definecolor{ink}{HTML}{142D3B}
+\definecolor{muted}{HTML}{425866}
+\definecolor{tint}{HTML}{ECF5F3}
+\definecolor{rulegray}{HTML}{AEC6C3}
+\pdfgentounicode=1
+\hypersetup{pdftitle={Smashies and ZK-SPLIFF. Shielded cash, private orders and venues on Solana},
+ pdfauthor={Smashies},pdfsubject={Protocol design, conditional security arguments and implementation evidence}}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\sffamily\small\bfseries\color{deep} SMASHIES}
+\fancyhead[R]{\sffamily\small\color{muted}\nouppercase{\leftmark}}
+\renewcommand{\sectionmark}[1]{\markboth{\thesection\quad #1}{}}
+\fancyfoot[L]{\sffamily\footnotesize\color{muted}Technical paper\quad / \quad 29 December 2026\quad / \quad GNU AGPL-3.0-only}
+\fancyfoot[R]{\sffamily\bfseries\color{deep}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\titleformat{\section}{\sffamily\LARGE\bfseries\color{ink}}{\color{deep}\thesection}{.65em}{}
+\titleformat{\subsection}{\sffamily\large\bfseries\color{deep}}{\thesubsection}{.65em}{}
+\titlespacing*{\section}{0pt}{0pt}{9pt}
+\titlespacing*{\subsection}{0pt}{10pt}{3pt}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt minus 1pt}
+\setlength{\emergencystretch}{1.2em}
+\setlist{leftmargin=1.6em,itemsep=2pt,topsep=3pt,parsep=1pt}
+\renewcommand{\arraystretch}{1.17}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcommand{\code}[1]{{\normalfont\ttfamily\detokenize{#1}}}
+\newcommand{\src}[2]{{\small\color{muted}\code{#1.lean} $\cdot$ \code{#2}}}
+\newcommand{\flag}[1]{\textsf{\small\bfseries\color{deep} [#1]}}
+\newcommand{\boxnote}[1]{\par\medskip\begingroup\setlength{\fboxsep}{9pt}%
+\noindent\colorbox{tint}{\parbox{\dimexpr\linewidth-2\fboxsep\relax}{#1}}\par\endgroup\medskip}
+\newcommand{\F}{\mathbb{F}}
+\newcommand{\bits}{\{0,1\}}
+\newcommand{\sample}{\mathrel{\gets_{\scriptscriptstyle\$}}}
+\newcommand{\View}{\mathsf{View}}
+\newcommand{\Sim}{\mathsf{Sim}}
+\newcommand{\tr}{\mathsf{tr}}
+\newcommand{\cost}{\mathsf{cost}}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{prop}[theorem]{Proposition}
+\raggedbottom
+\begin{document}
+\color{ink}
+\markboth{Design and evidence}{}
+{\sffamily\bfseries\color{deep} PROTOCOL RESEARCH \quad / \quad SOLANA \quad / \quad LEAN 4.37.1\par}
+\vspace{10pt}
+{\fontsize{31}{35}\selectfont\bfseries\raggedright Smashies and ZK-SPLIFF\par}
+{\fontsize{18}{23}\selectfont\raggedright Shielded cash, Zero-Rug private orders and venues on Solana\par}
+\vspace{12pt}
+{\color{deep}\hrule height 1.2pt}
+\vspace{7pt}
+\textbf{Abstract.}
+How can a trader leave an order with a stranger while retaining control of the proceeds?
+We specify a shielded note ledger in which an order commits an escrow, an execution predicate
+and a beneficiary. A qualifying trade must consume one generation and deliver to that beneficiary.
+An oracle midpoint lets two makers test eligibility independently. A relay can transport the result
+without receiving a policy. We identify what a keeper can infer even in this model.
+
+We study Short-Integer Positive-Cone Lattice Folding (ZK-SPLIFF) for this relation.
+A block holds $64\cdot32{,}768$ bits. We distinguish the integer constraints, the
+$64\to14$ Gram fold, the masked field transcript and a rank-seven ring opening.
+We give the byte and compute budgets for a Lean-emitted sBPFv3 verifier and state the
+hypotheses under which a history preserves backing.
+
+\boxnote{\textbf{Research boundary.} The compact transcript lacks a proved, authenticated
+reduction from its folded evaluations to its leaf commitment. Action 5 updates a funded
+pool, but public acceptance still lacks a proof of the private reserve arithmetic.
+Use test assets only.
+The 128-bit post-quantum target, end-to-end zero knowledge and deployed refinement remain open.}
+
+\subsection*{Reading map}
+\begin{tabularx}{\linewidth}{@{}lY r@{}}
+\toprule
+Question & Where to look & Page\\ \midrule
+What moves? & \hyperref[sec:notes]{Commitments, the frontier and exact conservation} & \pageref{sec:notes}\\
+Who can fill? & \hyperref[sec:orders]{Orders, venues and blind keepers} & \pageref{sec:orders}\\
+What must be proved? & \hyperref[sec:cone]{Cone constraints, folding and field arithmetic} & \pageref{sec:cone}\\
+What is serialized? & \hyperref[sec:wire]{Transcript and terminal opening} & \pageref{sec:wire}\\
+What runs on L1? & \hyperref[sec:guest]{Staging, guest checks and conditional refinement} & \pageref{sec:guest}\\
+What remains? & \hyperref[sec:evidence]{Evidence, audit procedure and source index} & \pageref{sec:evidence}\\
+\bottomrule
+\end{tabularx}
+
+\smallskip
+\flag{Mechanized} identifies a Lean result under its hypotheses.
+\flag{Tested} concerns specific executions. \flag{Derived} marks calculations and design
+arguments. \flag{Assumed} names a dependency of a claim. \flag{Open} marks missing evidence.
+
+\clearpage
+\section{A wallet is a set of openings}\label{sec:notes}
+\subsection*{Ownership and delivery}
+A note carries an asset $a\in\{0,1,2,3,4\}$, an unsigned 64-bit quantity $v$, a recipient
+identifier $pk$ and fresh salt $\rho$. The asset codes denote A, B, YES, NO and LP in that
+order. A vault determines the meaning of the two external mints, the market and the pool.
+Write $H$ for SHA-256, $\|$ for concatenation and $D$ for the note domain.
+The commitment convention is
+\[
+  cm = H(\mathtt{20}\,\|\,D\,\|\,a\,\|\,\mathrm{LE}_{8}(v)\,\|\,pk\,\|\,\rho).
+\]
+Tags in this paper are hexadecimal bytes. The spend relation must authenticate the secret
+behind $pk$, reconstruct $cm$, verify the path to an accepted anchor and derive a unique
+nullifier $nf$ for that note. The nullifier must remain stable as the anchor changes.
+Dummy inputs require separate domain separation. Use $pk=H(\mathtt{21}\,\|\,sk)$, and
+$nf=H(t\,\|\,D\,\|\,sk\,\|\,cm\,\|\,\mathrm{LE}_4(i))$ at index $i$,
+with $t=\mathtt{22}$ for a real note or $\mathtt{23}$ for a zero-value dummy.
+
+A recipient can be offline at append time. To spend later, the wallet needs the opening
+and an updatable membership path. A commitment alone cannot recover either.
+The client memo primitive in \code{Inbox.lean} protects 20 bytes with a separate
+32-byte key, a 12-byte nonce and a 16-byte tag. Its context binds program, vault,
+recipient and origin. A wallet can use a memo as a reference to a separately delivered
+opening. Verify the authentication tag and recompute the exact leaf before recording a credit.
+
+\subsection*{Public evidence and privacy}
+The statement exposes the action, asset and branch bytes, domain, anchor, two nullifiers,
+two output commitments, terms digest and seven scalar words. Deposit and withdrawal amounts
+cross the public SPL boundary. A private transfer sets both external amounts to zero.
+The chain also reveals which accounts were accessed, submission time, packet sizes and fees.
+A witness-free relay omits private fields by construction. Establishing that a proof leaks
+nothing beyond its public statement requires a simulator for the joint distribution.
+
+\subsection*{Single use}
+The intended permanent address derives from the seeds
+$[\texttt{spent},\mathrm{vault},nf]$ under the executing program. Require distinct real
+inputs and check each derived address against the supplied account. Creation of a spent
+marker, delivery and any reserve movement must commit atomically. A failed call must leave
+the note usable. Eviction from the anchor window cannot free the spent address.
+
+\boxnote{\textbf{Two domains.} The witness uses $D=H(\mathrm{program}\,\|\,\mathrm{vault})$ for notes and nullifiers.
+The statement uses $H(\mathrm{program}\,\|\,\mathrm{vault}\,\|\,\mathrm{context})$.
+In particular, a change of action need not change the note preimage.
+The proof must bind the same program and vault in both domains.}
+
+\clearpage
+\section{Four children per node}\label{sec:tree}
+Let $E_0=0^{256}$ and
+$E_{h+1}=H(\mathtt{11}\,\|\,E_h\,\|\,E_h\,\|\,E_h\,\|\,E_h)$.
+The empty root is $E_7$. An authentication path supplies three siblings at each
+level. Its raw siblings occupy $7\cdot3\cdot32=672$ bytes. A position needs
+14 bits. The two bits at level $h$ select the child in base four, least significant first.
+
+\subsection*{One path for two commitments}
+Consider the next pair starting at even leaf count $n$ with $n+2\le 4^7$.
+At the bottom level the pair occupies slots $(0,1)$ or $(2,3)$ of one parent.
+At level $h$ take $d_h=\lfloor n/4^h\rfloor\bmod4$.
+Keep the completed children to the left of $d_h$, write the updated child (two at
+level zero) and fill unused positions to the right with $E_h$. Hash the four ordered
+slots and carry the result to level $h+1$. Stale children from a prior group must
+never replace empty subtrees. A four-slot workspace at each level occupies 896 bytes.
+
+\begin{center}
+\begin{tabular}{@{}rlllll@{}}
+\toprule
+$n$ & Child 0 & Child 1 & Child 2 & Child 3 & Parent updated\\ \midrule
+0 & $cm_0$ & $cm_1$ & $E_0$ & $E_0$ & 0\\
+2 & $cm_0$ & $cm_1$ & $cm_2$ & $cm_3$ & 0\\
+4 & $cm_4$ & $cm_5$ & $E_0$ & $E_0$ & 1\\
+\bottomrule
+\end{tabular}
+\end{center}
+For $n=4$ the completed first parent persists at level one while the second parent
+replaces its previous empty value. By induction each carry is the root of the same
+partially filled subtree as in a full rebuild. There are 8,192 pairs per tree.
+The rolling history holds 64 anchors. A wallet using an expired anchor must update its
+path and reprove. Reaching capacity requires an explicit tree transition preserving
+old spend rights and nullifier uniqueness.
+
+\subsection*{Compute model}
+Each parent consumes $1+4\cdot32=129$ bytes in a native \code{sol_sha256} call.
+The ABI uses integer division. The inequality in
+\code{spliff_abi_arithmetic_sound} evaluates to
+\[
+ \underbrace{531}_{\text{guest allowance}}+
+ 7\left(85+\left\lfloor129/2\right\rfloor\right)
+ =1{,}574 < 2{,}500\ \mathrm{CU}.
+\]
+\flag{Mechanized} applies to this numeric inequality. \flag{Derived} applies to using it
+as a pair-append estimate. Initialization, account checks, PDA derivation, verification,
+token calls and transaction overhead need their own measurements. A SHA-256
+\emph{hash} of 129 bytes also entails several compression blocks inside a circuit.
+Seven syscalls do not imply seven compression gadgets.
+
+\clearpage
+\section{Conservation in the integers}\label{sec:book}
+For each asset $a$, let $I_a,O_a$ be sums of consumed and created notes,
+$D_a,W_a$ external deposits and withdrawals, and $\Delta L_a$ the signed change in
+locked claims, including escrow, reserves allocated to a pool and partition collateral.
+Let $B_a,F_a$ count authorized burns and issues of internal claims. Require
+\begin{equation}\label{eq:flow}
+ I_a+D_a+F_a=O_a+W_a+B_a+\Delta L_a\qquad\text{in }\mathbb Z.
+\end{equation}
+Each unit belongs to exactly one category. In particular, external backing held by the
+vault is distinct from the allocation of a portion of that backing to a venue. No issue
+term is available to mint unbacked A or B. Each internal issue or burn requires its
+own venue relation. Equation~\eqref{eq:flow} is the accounting specification.
+
+\subsection*{A small trace in raw mint units}
+\begin{tabularx}{\linewidth}{@{}Yrrrrr@{}}
+\toprule
+Action on A & $I$ & $D$ & $O$ & $W$ & $\Delta L$\\ \midrule
+Deposit 90 & 0 & 90 & 90 & 0 & 0\\
+Pay 35, retain 55 & 90 & 0 & 90 & 0 & 0\\
+Carve 20 from the change & 55 & 0 & 35 & 0 & $+20$\\
+Cancel and recover 20 & 0 & 0 & 20 & 0 & $-20$\\
+Withdraw 12 with 8 change & 20 & 0 & 8 & 12 & 0\\
+\bottomrule
+\end{tabularx}
+
+The last state has $35+35+8=78$ units of notes and $90-12=78$ units of backing
+if the reserve movements succeeded. A mismatched B credit cannot cancel a missing
+A credit. During a swap, a decrease of the output reserve funds the output note.
+During a split, one locked unit secures two mutually exclusive contingent units.
+
+\subsection*{Lifting to machine arithmetic}
+Write $U=2^{64}-1$. For a side of a bounded cash equation with at most three
+unsigned terms, $3U<2^{66}$. Also $U^2<2^{128}$. These are conjuncts of the
+ABI certificate. Range-check inputs, propagate carries explicitly, and compare
+canonical limbs. A negative change belongs on the opposite side of the equality.
+Wider expressions need their own bounds. For instance, multiplying a full product
+by a basis-point scale can exceed 128 bits. Reducing each side modulo a field
+before establishing the range would lose the integer guarantee.
+
+\boxnote{\flag{Derived} If every accepted step satisfies~\eqref{eq:flow}, and actual
+reserve deltas equal $D_a-W_a$, the initial backing surplus for each external mint
+is invariant under those steps. \flag{Open} Proving the hypotheses for all executions
+requires both witness soundness and a correspondence between machine writes and claims.}
+
+\clearpage
+\section{Full-predicate orders}\label{sec:orders}
+A MiniSmashie commits a policy and escrow. In the intended relation the maker authorizes
+a beneficiary and a maximum spend. Creation consumes shielded inputs and returns change.
+A fill spends only the current generation. A cancellation authenticates the maker and
+returns the residual to the bound destination. Each branch must derive the same spent
+identity for the same economic right. Two successful branches must be mutually exclusive.
+
+\subsection*{Decimal observations and regime selection}
+Let $p>0$ and $c\ge0$ denote price and confidence expressed in millionths, and $s$
+the slot. Reject data from the wrong feed, owner or verification level. Require a fresh
+publication and the correct clock. The private interval
+$[\text{\code{lo_e6}},\text{\code{hi_e6}}]$ is inclusive and uses the full unsigned 64-bit scale.
+For example, a price of $142.375$ is $142{,}375{,}000$ in these units.
+Use exact integer comparisons, including the basis-point check
+$10^4 c\le b_{\max}p$. The regime indices are
+\begin{equation}\label{eq:regime}
+ i=\lfloor s/9000\rfloor\bmod16,\qquad
+ j=\min\{15,\lceil10^4 c/p\rceil\},\qquad k=16i+j.
+\end{equation}
+With $s=18{,}000$, $p=100{,}000{,}000$ and $c=35{,}000$, the result is
+$(i,j,k)=(2,4,36)$. Saturating $j$ never waives the separate confidence cap.
+
+The \code{SecretLut2D} specification uses binary row and column selectors $u,v$ with
+unit sums and weighted indices $i,j$. Thus $u_i=v_j=1$ and all other entries vanish.
+Fetching $t_b=\sum_a u_a T_{ab}$ and selecting $\sum_b t_b v_b$ gives $T_{ij}$.
+\flag{Mechanized} The natural-number equivalence is in \code{secret_2dlut_sound}
+and \code{secret_2dlut_complete}. The cone template uses a multiplexer.
+Proving the complete circuit binds its address and private table is a separate obligation.
+
+\subsection*{Which generation can execute?}
+\begin{description}
+\item[Limit.] Check the selected interval, regime, confidence, slippage, expiry,
+minimum output, authorized quantity and destination together.
+\item[One cancels the other (OCO).] Select one of two intervals and tables. Both
+branches compete for the same escrow. The chosen branch becomes public at execution.
+\item[Dollar-cost averaging (DCA).] Require a due slot and a positive slice $d\le L$.
+If $d<L$, bind $L'=L-d$ and an eligible successor slot strictly after this execution.
+If $d=L$, close. A replay must fail even at an identical price.
+\end{description}
+
+\flag{Derived} Zero-Rug means an authorized fill cannot redirect the output or exceed
+the committed spend. It requires a correct relation, sound verification, authenticated
+market data and atomic execution. It does not ensure liquidity or best execution.
+
+\clearpage
+\section{Private venues}\label{sec:venues}
+\subsection*{Dark midpoint crossing}
+Fix a live Pyth observation shared by two makers. A buyer and seller can check their
+own predicates independently at this midpoint. A common, confidential lot commitment
+$C_{\mathrm{lot}}$ must bind the same asset pair and integer quantities in a canonical
+orientation. Require equal observation, opposite directions, complementary credits and
+two still-live generations. The crossing action is called \code{CrossMiniPair}.
+
+For equal token decimals, let $a$ units of A trade for $b$ units of B at price $p$
+millionths of B per A. An exact lot satisfies
+\[
+             ap=10^6 b .
+\]
+For example, $p=2{,}500{,}000$ permits $(a,b)=(4,10)$. With unequal decimals
+$d_A,d_B$, the corresponding test is $ap\,10^{d_B}=10^6 b\,10^{d_A}$.
+This generalization needs its own range and unit checks. A matching digest alone gives
+neither the ratio nor opposite directions. Two independent random salts for the same lot
+also give different commitments. Private matching needs an agreed commitment context.
+
+\begin{tabularx}{\linewidth}{@{}lY Y@{}}
+\toprule
+Mode & Matching procedure & Cost and disclosure\\ \midrule
+A, delegated & Inspect $M$ orders once per tick. Bucket eligible orders by venue, tick
+and compatible lot, with separate sides. & Expected $O(M)$ with bounded evaluation and
+hash buckets. The prover learns terms and can delay a match.\\
+B, self-proved & Submit independently qualified receipts. Pair opposite queue heads
+for one observation and lot. Expire stale entries. & Target $O(1)$ per ready pair
+after indexing. The matcher receives no policy opening. Arrival, equality and successful
+execution remain visible.\\
+\bottomrule
+\end{tabularx}
+\flag{Open} Mode B's zero-witness-disclosure goal still needs a private rendezvous,
+queue discipline, stale-entry handling, fair selection and a leakage argument.
+A supplied-pair instruction alone implements no order discovery.
+
+\subsection*{Pools and partitions}
+For input reserve $x$, output reserve $y$ and input $d>0$, the fee-free quote is
+$b=\lfloor yd/(x+d)\rfloor$. Since $b(x+d)\le yd$, we obtain
+$(x+d)(y-b)\ge xy$. Check the actual minimum output and committed pre-state.
+LP units represent pool shares. A price rule cannot justify arbitrary share issuance.
+
+A binary partition locks $q$ units of A and issues $q$ YES and $q$ NO.
+Before resolution each supply equals the hoard. Resolution fixes a single winner.
+Burning $q'$ winning units releases $q'$ collateral. The invariant is free collateral
+plus hoard equal to initial supply, with the still-redeemable side backed by the hoard.
+\flag{Mechanized} The local models are \code{amm_swap_product} and
+\code{partition_split_redeem_conservation}. Oracle resolution and private state binding
+require additional checks.
+
+\clearpage
+\section{Which values the producer binds}\label{sec:action}
+\subsection*{Price, direction and timing}
+Write $d$ for the quantity sold, $b$ for the quantity received and $f$ for the
+slippage allowance in basis points, $0\le f\le 10^4$. For a price $p$ in millionths
+of B per A, \code{Witness.predicate} requires the applicable inequality
+\[
+\begin{aligned}
+ \text{selling A:}\quad d p(10^4-f)&\le b\,10^6\,10^4,\\
+ \text{selling B:}\quad d\,10^6(10^4-f)&\le b p\,10^4 .
+\end{aligned}
+\]
+The independent minimum output still applies. Use unbounded integers or sufficiently
+wide products for this comparison. A proof about a single 64-by-64 multiplication
+does not justify a further multiplication by $10^4$ in the same width.
+
+Let $L$ be the original lock, $g$ the generation and $r$ the live escrow.
+For DCA the witness requires $g d_{\rm slice}+r=L$. Generation zero has last
+slot zero. A successor needs an earliest slot at least one interval after the last
+execution. The A sale uses branch 128 for a partial slice and 0 for a final one.
+The B sale requires the entire original lock. Other orders require $g=0$ and $r=L$.
+A cancellation checks the opening, escrow, input ownership and conservation.
+\flag{Open} The current cancellation relation does not require a separate cancellation
+key or fix the refund recipient.
+
+\subsection*{Who pays the output?}
+Action 5 uses the registered \code{ShieldedAmmPool}. For an A sale, reserves
+$(x,y)$ become $(x+d,y-b)$ with positive balances and $(x+d)(y-b)\ge xy$.
+The 176-byte context binds the order, escrow, generation, last slot, pool key
+and both state digests. The private file appends two 64-bit old reserves after it.
+\flag{Mechanized} \code{Spliff.fill_debit} derives the hashes, product inequality
+and directed deltas from \code{checkWitness} and action 5. The guest requires a distinct
+nonzero successor digest. Extracting the witness from acceptance remains \flag{Open}.
+
+\subsection*{Canonical lot and venue messages}
+In this section numerical fields in hashes use eight little-endian bytes, tags
+are single hexadecimal bytes and $H$ is SHA-256. Put
+\[
+ \begin{aligned}
+ C_{\rm lot}&=H(\mathtt{34}\,\|\,a\,\|\,b\,\|\,\eta),\\
+ C_{\rm state}(x,y)&=H(\mathtt{35}\,\|\,x\,\|\,y\,\|\,\mathrm{vault}).
+ \end{aligned}
+\]
+Here $a,b$ are in A,B order on both sides. The two right-hand dummy inputs
+share the same secret 32-byte note salt $\eta$. A venue witness for actions 8--10 uses
+the two words normally called \code{lower} and \code{upper} for $x,y$.
+An all-zero old digest starts from $(0,0)$. First pool funding consumes both
+assets. For example, funding $(100,220)$ and then selling ten A for twenty B
+produces $(110,200)$. For a market the pair counts outstanding YES and NO.
+Issuing ten pairs and redeeming ten YES takes $(0,0)$ to $(10,10)$ to $(0,10)$.
+
+\flag{Derived} The venue digest shown here has a public vault and no secret salt.
+It does not by itself establish hiding of small reserve amounts. The safety and
+privacy arguments require explicit treatment of each public field.
+
+\clearpage
+\section{What a blind keeper can learn}\label{sec:keeper}
+\subsection*{A bound for a reusable predicate}
+Suppose a keeper can evaluate a deterministic eligibility function $f(p,c,s)$ locally
+at arbitrary inputs. Fix $c$ and $s$. In a half-open \$200 price interval at one-cent
+spacing there are $200/0.01=20{,}000$ prices. A single evaluation per price yields the
+eligibility set on that grid. Including both endpoints costs one extra evaluation.
+This argument concerns an interface that gives the evaluator unrestricted predicate
+access. It neither recovers every private field nor applies to a proof of one fixed
+observation. Requiring a live oracle for settlement cannot erase information already
+available to an offline evaluator.
+
+\subsection*{Why scheduled disclosure is difficult}
+A price-tick identity-based encryption design assigns a decryption identity to
+each price. An issuer holding the master secret \code{msk} can derive keys before
+publication. Trusting that issuer creates one observer with early access. Sharing the
+secret across a $(t,N)$ quorum adds precisely the decryption committee excluded by the
+design. A public Pyth update supplies data to a verifier. Asking publishers to operate
+a new application-specific key release service adds software, availability and trust
+requirements outside the assumed feed interface.
+
+A sequential hash time-lock delays access according to a machine's work rate.
+Hardware, scheduling and network delays vary. One fixed iteration count cannot
+reliably coincide with a future price event across those machines. Even perfect clock
+calibration would release by time independently of the price.
+
+\subsection*{Two committee-free operating models}
+\begin{enumerate}
+\item \textbf{Local proving.} Subscribe to the uniform public Pyth stream, evaluate
+privately and deliver a \code{.smashrelay} only when eligible. The maker stays
+online. A relayer sees submission timing and the public statement. It can withhold
+the file. A selective polling pattern may disclose the condition to the data provider.
+\item \textbf{Remote proving.} A maker may provision a personal host or an attested
+SEV-SNP or Nitro environment. The design would authenticate the endpoint and bind
+an ML-KEM encapsulation to that identity, then protect an order-specific witness with
+authenticated encryption. Keep wallet and cancellation secrets off the host.
+\flag{Assumed} Confidentiality and availability now depend on the host, software,
+attestation and operational controls. \flag{Open} This is an optional architecture.
+\end{enumerate}
+
+\boxnote{A keeper requires no independent authority over reserves. This design goal
+depends on complete L1 checks of ZK-SPLIFF, Pyth, spend, beneficiary and replay.
+A proof-only transport format cannot justify an unconditional zero-custody-risk claim.}
+
+\clearpage
+\section{Positive-Cone compilation}\label{sec:cone}
+The integer function $\delta(x)=x(x-1)$ is nonnegative on $\mathbb Z$ and vanishes
+exactly at zero and one. For a vector of integer wires $v$, define
+\[
+                  E(v)=\sum_i \delta(v_i)=v^\top v-\mathbf1^\top v .
+\]
+If $E(v)=0$, every wire is binary. This argument needs integers. It uses both
+nonnegativity and the absence of cancellation by modular reduction.
+\flag{Mechanized} \code{Spliff.Cone.diagonal_iff} proves this equivalence for
+the integer vector returned by the local evaluator.
+
+\subsection*{Local gates and whole circuits}
+For binary $x,y$, constrain $x+y-2z$ to be a bit. Then $z=\lfloor(x+y)/2\rfloor$
+is AND and the residual is parity. The two-carry rule uses
+$s-2l-4h$ and $l$ for $0\le s\le7$.
+\flag{Mechanized} \code{Smashies.Spliff.Cone.carry_sound} recovers
+$l=\lfloor s/2\rfloor\bmod2$, $h=\lfloor s/4\rfloor$ and parity from the two
+defects summing to zero. Earlier wires supply the input range.
+The imported \code{TopLevel.compileDag_sat_iff} gives existential equivalence
+of Boolean satisfaction and binary affine rows under \code{WfDag} and
+\code{DistinctInputs}~\cite{pcg}. Application to a specific byte stream needs a
+mapping to that DAG and a proof of both premises.
+
+\subsection*{One column of the shared template}
+\begin{tabularx}{\linewidth}{@{}r r Y@{}}
+\toprule
+First row & Count & Purpose\\ \midrule
+0 & 27,648 & SHA-256 compression, including chaining state and message inputs\\
+27,648 & 2,192 & Sixteen schoolbook steps against a 64-bit operand\\
+29,840 & 1,029 & Eight address bits, 256 private cells and 255 multiplexers\\
+30,869 & 1,782 & Nine 66-bit additions including their input rows\\
+32,651 & 117 & Remaining inputs up to $M=32{,}768$\\
+\bottomrule
+\end{tabularx}
+
+\flag{Tested} The emitted \code{CONE} file has 8,113 identity rows and 117,310
+signed terms. Its length is $8+32{,}768+3\cdot117{,}310=384{,}706$ bytes.
+A zero-term row copies a stored coordinate. Other rows sum signed references
+to stored coordinates, earlier virtual wires or the constant one. Traversing these
+rows backwards accumulates the transpose action and a separate affine constant.
+
+\subsection*{Routing is part of the relation}
+The $K=64$ columns give $2{,}097{,}152$ stored bits. One compression column does
+not cover a variable-length message. Bind the initial state, padding, inter-block
+digests and final digest. Likewise connect four multiplication tiles to form a
+complete 64-by-64 product, authenticate carries, and bind the table and address
+in~\eqref{eq:regime}. \flag{Open} A row count alone gives no proof that all
+cross-column routes, input pins and application outputs are enforced.
+
+For a crossing, both input paths and the four notes, owner keys and nullifiers use
+56 compressions. The policy uses four, the 49-byte lot uses one and the execution
+domain uses three. This exactly fills the 64 columns.
+For action 5 omit seven right-dummy path hashes. Include both reserve messages
+and the four-block execution domain. The result uses 45 columns.
+
+\clearpage
+\section{Gram folding and the integer lift}\label{sec:gram}
+Write $W$ for stored columns and $V$ for the expanded affine wires.
+For a fixed linear expansion $L$ with offset $d$,
+$V=LW+d\,e^\top$ for the public active-column indicator $e$. Let $G=V^\top V$ and sample
+$\mathcal{A}\in[-127,127]^{64\times14}$, where $\mathcal{A}$ denotes the matrix of fold weights.
+The folded expansion is
+\[
+ Z=W\mathcal{A},\qquad V'=V\mathcal{A}=LZ+d(e^\top\mathcal{A}).
+\]
+Even the constant term must fold. A literal one in each output lane would implement
+a different affine circuit.
+
+\subsection*{Obligations in the full design}
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Check & Meaning\\ \midrule
+V1--V3 & Bound the pre-fold projection norms, require a symmetric Gram matrix
+and bound folded column norms. The projection has 256 rows.\\
+V4--V5 & Bind $Z$ to the commitments and projections of the original columns
+through their respective linear maps and the same challenge matrix.\\
+V6 & $\mathbf1^\top V'=\operatorname{diag}(G)^\top\mathcal{A}$. This ties the
+linear term of $E$ to the diagonal of the claimed Gram matrix.\\
+V7 & $(V')^\top V'=\mathcal{A}^\top G\mathcal{A}$. This ties folded pairwise products
+to the quadratic term.\\
+V8 & Pin public ports and routing equalities. For a linear port map $P$ and
+claimed outputs $U$, require the corresponding $PV'=U\mathcal{A}$ or prove an
+equivalent constraint inside the relation.\\
+\bottomrule
+\end{tabularx}
+
+The imported \code{Extraction.AcceptGram} covers V1 through V7 for its specified
+linear and quadratic forms. The affine presentation here describes the desired
+expanded-wire interpretation. V8 requires separate evidence. A fixed discrepancy
+bound under a random draw also requires that the discrepancy was fixed in time.
+
+\subsection*{Field budget}
+The ABI uses $p=2^{61}-1$ and $\F_p[X]/(X^3-5)$ for the cubic arithmetic.
+A binary column combination has magnitude at most $z_{\max}=64\cdot127=8{,}128$.
+For the stated row bound of 14, the certificate checks
+\[
+ 2M\big((14z_{\max})^2+z_{\max}^2\big)
+   =852{,}930{,}307{,}555{,}328 < p .
+\]
+\flag{Mechanized} This is a numeric no-wrap inequality. \flag{Open} The application
+must justify the operand bounds on every relevant path, including the treatment of
+intermediate virtual wires. Balanced base 15 digits in $[-7,7]$ cover $[-25{,}312,25{,}312]$
+with four digits. Eight digits cover all centered commitment residues. These bounds
+also appear in \code{SpliffAbi.spliff_abi_arithmetic_sound}.
+
+\clearpage
+\section{Computing the masked claim}\label{sec:producer}
+\subsection*{Commitments before the challenge}
+The producer packs three successive bits of $W$ into each data coefficient,
+leaving the last group short. Its 699,051 coefficients enter eleven blocks
+of up to 64,000. Repack each child residue in eight centered base-15 digits.
+Three intermediate blocks produce 43,008 child digits. Append the mask bank
+of $32\cdot3\cdot16=1{,}536$ digits and commit once to form $u_1$.
+
+After hashing this commitment with the statement, the producer forms
+$Y=JW$. Each entry of $J$ is sampled as the difference of two bits.
+It checks a coordinate cap of 1,687 and a column norm cap of 6,552 on $Y$.
+The second data commitment $u_2$ takes the following metadata.
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Source & Entries & Digits per entry & Total\\ \midrule
+Upper triangle of $G$ & 2,080 & 5 & 10,400\\
+Projection $Y$ & 16,384 & 3 & 49,152\\
+Digest routes & 64 & 48 & 3,072\\ \midrule
+Total & & & 62,624\\
+\bottomrule
+\end{tabular}
+\end{center}
+A route evaluates the output bits of a compression against its successor state
+or final digest at a common cubic challenge. Unused route positions are zero.
+
+\subsection*{One quadratic batch}
+Use signed challenge vectors $\rho,\sigma$ of length 14 and a signed scalar
+$\lambda$ from the same alphabet as the fold weights. Set $u=\mathcal A\rho$,
+$v=\mathcal A\sigma$. The producer checks $JZ\rho=Yu$ in all 256 rows.
+For $x=Vu$ and $y=Vv+\lambda\mathbf1$, V6 and V7 motivate the identity
+\[
+ x^\top y=u^\top Gv+\lambda\operatorname{diag}(G)^\top u=:C .
+\]
+Use $c_0=-C$. At round $i$, interpolate every adjacent pair in each vector
+linearly at $X$ and let $f_i(X)$ be the sum of the products of these interpolants.
+With fresh mask coordinates $m_i,n_i$ put
+\[
+ b_i(X)=c_i/2+m_i(2X-1)+n_i(X^2-X),\quad
+ g_i=f_i+b_i,\quad c_{i+1}=b_i(r_i).
+\]
+The two mask terms have zero endpoint sum. Thus the first endpoint sum is
+$C+c_0=0$. Evaluate at $r_i$ and repeat on half as many entries.
+After 15 rounds the producer recomputes the final $x_*,y_*$ by the affine adjoint.
+For the last two masks $\ell,r$ send $x_*+\ell$, $y_*+r$ and
+$c_{15}-\ell y_*-r x_*-\ell r$. Their product plus correction gives the required
+last claim. The receiver checks the recurrence in Section~\ref{sec:wire}.
+
+\clearpage
+\section{The masked transcript}\label{sec:wire}
+The public \code{SpliffStatement} is 288 bytes. Eight prefix bytes contain
+\code{SPLF}, version 2, action, asset and branch. Seven digests bind context, anchor,
+two nullifiers, two output commitments and terms. Seven little-endian 64-bit words
+carry external amounts, price, confidence, slot and two reserved zero words.
+The private witness is separate. Its stable domain is $H(\mathrm{program}\,\|\,\mathrm{vault})$.
+The statement additionally hashes the action context with those two keys.
+
+\subsection*{SPLF v2 proof, exclusive upper offsets}
+\begin{tabularx}{\linewidth}{@{}r r r Y@{}}
+\toprule
+Start & End & Bytes & Fields\\ \midrule
+0 & 8 & 8 & Magic, version 2 and three zero bytes\\
+8 & 6,952 & 6,944 & Merged witness and mask commitment $u_1$\\
+6,952 & 13,896 & 6,944 & Metadata commitment $u_2$\\
+13,896 & 14,616 & 720 & Fifteen pairs of cubic elements\\
+14,616 & 14,664 & 48 & Masked terminal pair $x_{\rm end},y_{\rm end}$\\
+14,664 & 14,688 & 24 & Mask correction $m_{\rm end}$\\
+14,688 & 21,632 & 6,944 & One leaf commitment $L$\\
+21,632 & 21,664 & 32 & Challenge seed\\
+21,664 & 32,928 & 11,264 & 4,096 signed two's-complement 22-bit responses\\
+\bottomrule
+\end{tabularx}
+The frame occupies 32,928 bytes. Each root packs 1,792 canonical 31-bit residues.
+Within a packed field of width $w$, bit $j$ of word $i$ occupies bit $wi+j$,
+least significant bit first. There are no spare bits or trailing bytes.
+
+\subsection*{Round consistency}
+Start at claim $a_0=0$. For $g_i(X)=A+BX+CX^2$, transmit only $A,C$.
+Recover $B=a_i-2A-C$, so $g_i(1)=a_i-A$. Require
+\[
+ a_{i+1}=g_i(r_i),\qquad a_{15}=x_{\rm end}y_{\rm end}+m_{\rm end}.
+\]
+Hash the statement and proof through $u_1$ with tag $\mathtt{41}$.
+Absorb $u_2$ with $\mathtt{42}$. Fold expansion uses $\mathtt{43}$ and rejects
+byte 255 before subtracting 127. Each round hashes tag $\mathtt{44}$, the prior
+digest and 48 round bytes. The first three little-endian 64-bit words, masked
+to 61 bits and reduced modulo $p$, define $r_i$.
+
+\subsection*{What Libra must hide}
+The intended mask contributes zero total on the Boolean cube and a committed
+evaluation at the terminal point. An endpoint equation checks the supplied numbers.
+A proof of zero knowledge must also explain the joint distribution of messages,
+mask commitments, folded projections, final evaluations and rejected samples.
+\flag{Open} It must justify the actual challenge distribution and bind the
+terminal point to the committed polynomials.
+
+\clearpage
+\section{The terminal ring opening}\label{sec:terminal}
+Put $q=P_{\rm LS}=2^{31}-399=2{,}147{,}483{,}249$ and
+$R_{256}=\F_q[X]/(X^{256}+1)$. Let $\omega=2{,}056{,}890{,}868$ and
+$\zeta_s=\omega^{2s+1}$. Since $q\equiv17\bmod32$, three radix-two layers
+give eight degree-32 field factors. In slot $s$, coefficient $i$ is
+$\sum_{j=0}^7 a_{i+32j}\zeta_s^j$. Multiply there by convolution modulo
+$X^{32}-\zeta_s$. The block and leaf matrices have seven rows and respectively
+256 and 16 columns, including six blinders each. Sampling in slot order gives
+$7(256+16)\cdot256\cdot4=1{,}949{,}696$ key bytes.
+
+\flag{Derived} For distinct ternary challenges, $\|c-c'\|_\infty\le2<
+q^{1/8}/\sqrt8\approx5.1874$. Theorem 1.1 and Corollary 1.2 of~\cite{ls}
+give invertibility of the difference in this partially split ring.
+\flag{Mechanized} \code{ls_parameters} checks $2^8\cdot8^4<q$, the order
+of $q$ modulo 512, coverage by eight base-15 digits in $[-7,7]$ and the
+four-product bound $(q-1)+4(q-1)^2<2^{64}$. The external theorem is a separate dependency.
+
+\subsection*{Integer Level-9 sampling}
+\code{SpliffField.lean} tabulates integer weights for $k=-112,\ldots,112$
+approximating $\exp(-k^2/128)$ in Q192. It divides the argument by 256, uses
+48 alternating Taylor updates and squares eight times. It rounds down at the
+integer divisions. Normalize cumulative weights by the total and scale by $2^{128}$.
+For a uniform 128-bit draw take the first threshold strictly above the draw.
+Ten base draws, accumulated by $x\gets3x+k$, give one response-mask coordinate.
+The nominal variance and response caps are
+\[
+ \begin{aligned}
+ v_0&=64,& v_{j+1}&=9v_j+64,& v_9&=27{,}894{,}275{,}200,\\
+ \|z\|_\infty&\le1{,}670{,}160,&
+ \|z\|_2^2&\le\lfloor1.35\cdot4096v_9\rfloor
+ &&=154{,}244{,}184{,}145{,}920 .
+ \end{aligned}
+\]
+The rejection test uses the fixed-point exponential of
+$-\max(0,1+(\|z\|^2-\|y\|^2)/(2v_9))$ with an independent 128-bit draw.
+Rejection requires a new mask and challenge. The producer tries up to 128 times. \flag{Mechanized} The recurrence
+and response predicates have Lean lemmas. \flag{Open} The actual sampler's
+statistical distance, rejection distribution and side channels need separate analysis.
+
+\subsection*{One sparse challenge}
+For secret $s$, leaf commitment $L=A_{\rm leaf}s$ and mask $y$, set
+$z=y+cs$. The ternary challenge has 23 distinct signed positions. The verifier
+checks signed norms and recovers the Schnorr commitment
+\begin{equation}\label{eq:leaf}
+             T=A_{\rm leaf}z-cL\quad\text{in }R_{256}^7 .
+\end{equation}
+\flag{Mechanized} \code{Spliff.accepted_opening} derives frame size, canonical
+roots, transformed challenge length, both norm bounds and the seed equality
+from acceptance by the Lean file verifier.
+
+\clearpage
+\section{Recovering the four slot projections}\label{sec:bridge}
+Let $P$ be the proof, $S$ the statement and $h=H(\mathtt{45}\,\|\,S\,\|\,P[0:14688])$.
+Slices exclude their upper offset. Write $h_i$ for byte $i$ and $w(h,k)$ for
+the little-endian 32-bit word beginning at byte $k$. Let $e_0,e_1$ denote
+the terminal triples. For $0\le j<4$ define
+\[
+ b_j=u_1[h_j]+u_2[h_{4+j}]+w(h,8+4j)+
+                    \sum_{i=0}^2 15^i e_{j\bmod 2,i}\pmod q .
+\]
+Indices address unpacked words. The recipe uses the integer encodings of
+the cubic coordinates and requires no homomorphism between the fields.
+
+\subsection*{Linear evaluation}
+For a sixteen-ring vector $v$ put $B(v)=\sum_{i=0}^9 15^i\widehat v_i$,
+where the hat denotes the partial transform. Impose $B(s)_j=b_j$ as a
+constant polynomial in each of the first four slots. With brackets denoting
+a coefficient in flattened slot order, recover
+\begin{equation}\label{eq:scalar}
+            D_4[j]=B(z)[32j]-\widehat c[32j]\,b_j\pmod q .
+\end{equation}
+\flag{Derived} For an honest opening, $B(z)=B(y)+\widehat c B(s)$.
+As the selected slots are constant, equation~\eqref{eq:scalar} gives exactly
+the four constant coefficients of $B(y)$ there. The challenge seed must equal
+\[
+ H(\mathtt{46}\,\|\,S\,\|\,P[0:21632]\,\|\,\mathrm{LE32}(T)\,\|\,\mathrm{LE32}(D_4)).
+\]
+These reconstructed arrays use 7,168 and 16 bytes in the hash. Neither is
+transmitted. Expand the seed with column byte zero and a little-endian 32-bit
+counter starting at zero. Scan pairs of digest bytes in order. Keep the first
+occurrence of each index, using the second byte's parity for the sign.
+
+\subsection*{Where the proof must continue}
+The 14 folded columns take $14\cdot32{,}768\cdot4=1{,}835{,}008$ digits.
+Adding 62,624 metadata digits and 1,536 mask digits gives 1,899,168 in all.
+The producer combines stripes of 2,560 digits with ternary weights. It applies
+the inverse transform to the four desired slot differences, zero elsewhere,
+adds eight centered digits per coefficient and appends blinding rings.
+
+\boxnote{\flag{Open} Recovering the hash inputs establishes consistency at the
+selected projections. A complete reduction must authenticate the stripe construction,
+sumcheck evaluations, Gram constraints and public ports against the original commitments.
+It must also link the resulting witness to the specified private action.}
+
+\clearpage
+\section{A Lean-emitted sBPFv3 guest}\label{sec:guest}
+The program is a list of Lean statement handlers and assembly routines.
+\code{Program.build} uses checked assembly, with empty roots and artifact digests in
+the read-only data. The emitter writes the ELF and a separate table of offsets for
+the external Rust integration harness. The guest contains no Rust program.
+The target is less than 1.4 million compute units per verification transaction.
+An entire verification can require multiple transactions.
+
+\subsection*{Transport before computation}
+A proof page is bound to an uploader. Writes supply kind, offset, total and a
+payload. A cursor enforces order. A full-size System Program allocation precedes all proof writes. Sealing hashes the completed payload.
+Shared verification-key and cone pages must match the digests in the image.
+The signed SIMD-0296 budget is 4,096 bytes. For the web serializer, with $n$
+keys, $m$ instruction account indices, $b$ bytes of data and $s$ signatures,
+\[
+           \mathrm{bytes}=42+32n+8+4+m+b+64s .
+\]
+A write with $n=4,m=3$ adds ten instruction bytes to the payload.
+The first write needs both the scratch and payer signatures. A 3,700-byte
+chunk then occupies 4,023 bytes. Seven more full packets with one signer and
+a final payload of 3,328 bytes complete the upload.
+
+\subsection*{Two logical stages}
+\begin{enumerate}
+\item \code{VerifyStage1} checks the proof prefix, public statement shape,
+Fiat--Shamir updates and the masked recurrence. A receipt binds the scratch
+key, proof hash, statement and its digest, transcript and claim. Continuations
+walk the sealed cone in descending order. Cursor zero advances the status to 1.
+\item \code{VerifyStage2} checks the linked receipt and sealed verification key.
+It hashes the affine constant and stored-wire adjoint, checks canonical roots and
+response norms, and prepares sixteen response rings and one challenge. It recovers
+equations~\eqref{eq:leaf} and~\eqref{eq:scalar} across four transactions.
+Only the final hash check advances the receipt to status 2. The stored adjoint
+digest alone cannot prove an authenticated witness evaluation.
+\end{enumerate}
+A stage transition is internal evidence. The guest must still check a live root and
+action context. The scratch and receipt are closed on settlement. Nullifier records
+persist. Failure of a later transaction does not undo earlier successful uploads.
+
+\subsection*{Settlement is time-sensitive}
+For fills the guest checks Pyth owner, verification level, feed, timestamp, exponent,
+confidence, price and Clock slot. A statement with the wrong observation must be
+rebuilt. Private terms require witness-level checks. For custody, the guest verifies
+mint and reserve identity and measures the token debit and credit around the CPI.
+\flag{Open} End-to-end liveness depends on staging latency, oracle movement and slot
+matching. A successful synthetic run supplies no throughput guarantee.
+
+\clearpage
+\section{Cost of a staged verification}\label{sec:measurement}
+\subsection*{A single-uploader packet plan}
+\flag{Tested} Under Node, the browser serializer produced the following v1
+templates for the Limit fixture. They include signature slots. The payer supplies live
+addresses and distinct signed transactions before submission. The two parameter
+pages are already available in this calculation.
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Operation & Calls & Bytes each & Total bytes\\ \midrule
+System Program creation & 1 & 332 & 332\\
+First proof upload & 1 & 4,023 & 4,023\\
+Remaining full uploads & 7 & 3,959 & 27,713\\
+Final upload & 1 & 3,587 & 3,587\\
+Seal & 1 & 217 & 217\\
+Stage 1, start & 1 & 604 & 604\\
+Stage 1, continue & 8 & 283 & 2,264\\
+Stage 2 & 4 & 283 & 1,132\\
+Funded fill & 1 & 513 & 513\\ \midrule
+Total & 25 & & 40,385\\
+\bottomrule
+\end{tabular}
+\end{center}
+\flag{Derived} Scratch occupies $96+32{,}928+1{,}605{,}656=1{,}638{,}680$
+bytes. The payer and a fresh scratch key sign \code{CreateAccount} for that
+space with the guest program as owner. Each Stage 1 continuation visits 4,096
+rows. The 496-byte receipt records the cursor at byte 456 and adjoint digest at
+464. Stage 2 advances the cursor through 1, 3, 5 and 7 completed rank rows.
+
+\subsection*{Metered execution}
+\flag{Tested} Agave 4.3.2 LiteSVM with the JavaScript prover recorded these
+ranges across successful transactions on the 368,120-byte guest~\cite{manual}.
+
+{\small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
+\toprule
+Operation & Samples & Signed bytes & CU per transaction\\ \midrule
+Stage 1 start & 36 & 604--700 & 253,752--260,793\\
+Stage 1 continuation & 288 & 283--379 & 1,074,249--1,241,485\\
+Stage 2 part & 139 & 283--379 & 1,237,916--1,270,181\\
+Funded fill & 4 & 513 & 16,481--25,509\\
+\bottomrule
+\end{tabular*}}
+
+The observed peak is below the per-transaction budget of 1.4 million CU.
+Worst-case compute and live inclusion in the observed slot remain open.
+
+\subsection*{Timing discipline}
+The browser uses BitShuffle to transpose 64 bit planes into contiguous column
+words. For each Bin1 word it computes
+$\mathrm{popcount}(X\mathbin{\&}v)-\mathrm{popcount}(D\mathbin{\&}v)$.
+Only public padding can be elided. Active note amounts and threshold bits use
+fixed loops and masked fold weights. The wire uses fixed-width packing without
+LZ4 or Golomb--Rice coding. \flag{Open} These choices cannot guarantee constant
+time under a JavaScript JIT, BigInt arithmetic or rejection sampling.
+
+\clearpage
+\section{Solvency and replay in a history}\label{sec:life}
+\subsection*{The private and public books}
+For an external asset identified by vault and side, \code{ProgramProofs.ShieldedBook}
+has four natural-valued components. Write
+\[
+       L(X)=X.\mathrm{notes}+X.\mathrm{escrow}+X.\mathrm{amm}+X.\mathrm{partition}.
+\]
+The public \code{readBook} extracts the aggregate liability for the specified vault
+and side from a census. A census must contain every live program record without
+duplicates. Theorems \code{census_value} and \code{census_book} make the result
+independent of which complete enumeration was supplied.
+
+\begin{prop}[One posting]\label{prop:posting}
+Let $x,y$ be prior and subsequent liability and $r,s$ the corresponding reserves.
+Suppose $x\le r$ and
+\[
+       \mathrm{Posting}(x,r,y,s) \equiv
+       (x+s=y+r)\ \lor\ (x=y\land r\le s).
+\]
+Then $y\le s$.
+\end{prop}
+\begin{proof}
+The equality case gives $y-s=x-r\le0$ over the integers. The other case
+permits a donation without increasing liability, so $y=x\le r\le s$.
+\end{proof}
+\flag{Mechanized} \code{Posting.backed} proves Proposition~\ref{prop:posting}.
+The theorem \code{shielded_backing} uses $x=L(X)$ and the post-state public
+liability $y$. It requires the additional opening equality $L(Y)=y$ to conclude
+that the four new private components together remain covered.
+The theorem does not supply this equality from a proof transcript.
+
+\subsection*{From a pair of snapshots to a history}
+\code{World.Life} starts at a clean deployment, records successful invocations
+and permits external steps subject to \code{Foreign}. Fix the executable,
+PDA derivation and protected-token profile. External steps preserve the relevant
+records and cannot reduce protected reserves. Under \code{Posts}, induction over
+these steps proves \code{life_per_mint_solvency}. With \code{WritesOnly}, a spent
+tag cannot be overwritten. Theorems \code{nullifier_spent_irreversible} and
+\code{nullifier_once} establish persistence and at most one burn per key.
+The semantic identification of each spend with its unique canonical key remains
+a separate obligation.
+
+\boxnote{\flag{Mechanized} \code{CheckTurn.checked_refines} derives both
+history premises from \code{Checked}. That predicate requires a common complete
+census, the write check and successful posting checks for every asset on every
+recorded pair. A supplied snapshot for one vault cannot establish this universal
+premise for all deployed executions.}
+
+\clearpage
+\section{Security and refinement boundaries}\label{sec:evidence}
+\subsection*{Two parameter records}
+The dependency is pinned at the revision in~\cite{pcg}. Its
+\code{SecurityReduction.CertifiedStrictProfile} is a proposition.
+The imported \code{profileB4_strict_certified} concerns its own records.
+\flag{Mechanized} For the application, \code{Smashies.SpliffAbi.fold_error}
+proves the \emph{negation} of this predicate and the following per-query result.
+\[
+       \mathrm{romPerQueryGramError}(64,255,14)<2^{-105}.
+\]
+\begin{center}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+ & Imported B4 strict K64 & SPLF v2\\ \midrule
+Modulus & $2{,}147{,}483{,}137\cdot2{,}147{,}478{,}017$ & $2{,}147{,}483{,}249$\\
+Rows & $2^{20}$ & $2^{15}$\\
+Rank and degree & $7\cdot256$ & $7\cdot256$\\
+Fold width & 17 & 14\\
+\bottomrule
+\end{tabular}
+\end{center}
+The v2 record sets $\beta_0=182$, $b_{\rm proj}=6552$ and $\theta=0$.
+\code{spliff_abi_arithmetic_sound} proves specific integer bounds for this record.
+The integer certificate \code{fold_interval} puts the per-query exponent between
+105.87 and 105.88. The imported width-17 error estimate has different hypotheses.
+
+\flag{Assumed} Chen--GSA and quantum sieving cost estimates are heuristic.
+Exact integer comparisons cannot certify those models. A classical random-oracle
+forking argument would require transcript-specific premises and separate quantum
+justification. \flag{Open} A composed bound must account for projection, folding,
+sumcheck, binding, hiding, hash properties and query budgets across calls.
+
+\subsection*{The refinement claim}
+The module \code{SbpfDecode} defines \code{Smashies.Sbpf.assemble_checked_sound}.
+Successful assembly implies exact serialized slots, a successful static check,
+entry slot zero and a decoded image with the expected read-only segment.
+\code{CheckTurn.checked_elf_life} combines checked assembly with \code{Life} and
+\code{Checked} to give backing for every complete final census, irreversible spent keys
+and at most one burn per key. \code{checked_program_life} specializes the result to
+\code{Program.build}. The unconditional example \code{checked_elf_life_example}
+executes a single exit on an empty world with padded read-only data.
+
+\flag{Assumed} The model relies on justified loader, syscall, token-program,
+oracle and commit semantics. The cryptographic design needs appropriate hashing,
+entropy, Module-SIS binding and hiding assumptions. \flag{Open} Full machine
+refinement requires proving the history premises for every successful call of the
+installed image under those host contracts. Replaying kernel terms and checking a
+file digest address different parts of this obligation.
+
+\subsection*{Audit procedure}
+Run \code{lake build} and \code{./.lake/build/bin/smashies-audit} from
+\code{lean/}. Use the matching \code{lean-audit} binary with
+\code{--compiled --kernel} and separately with \code{--mutate}.
+The repository guide~\cite{manual} distinguishes theorem replay, surviving mutations,
+transport tests, measured resource use and unresolved guarantees.
+
+\clearpage
+\section{Reproducibility notes}\label{sec:refs}
+\subsection*{Evidence to retain}
+\begin{tabularx}{\linewidth}{@{}lY@{}}
+\toprule
+Artifact & What an independent reader can check\\ \midrule
+Lean sources & Pin the toolchain and dependency. Inspect theorem types, namespace,
+axiom closure and all premises before interpreting a result.\\
+Cone and key & Regenerate with \code{emit-spliff-artifacts}. Compare their lengths
+and SHA-256 digests to both the browser constants and the guest references.\\
+Statement and proof & Verify the same bytes in Lean and JavaScript. Record whether
+the producer used a real membership path or a transport fixture.\\
+Guest & Emit twice. Compare the executable and harness offsets. Check the
+installed loader, slot, hash, program identity and upgrade authority separately.\\
+Execution & Record each packet length, compute meter, feature set, per-mint
+reserve delta, consumed identifiers and before/after snapshots.\\
+\bottomrule
+\end{tabularx}
+
+\subsection*{Checking imported statements}
+\code{TopLevel.closed_affine_gram_soundness} assumes a well-formed DAG,
+an affine rewind family, bounded openings, an accepted anchor and further
+arithmetic conditions including positive $\theta$.
+The record in Section~\ref{sec:evidence} uses $\theta=0$.
+
+\code{per_column_public_io_gram_soundness_or_msis} is absent from the pinned
+Lean library. The per-query numerical bound alone cannot supply the missing
+public-port argument.
+
+\subsection*{Source map}
+The protocol constants are in \code{SpliffAbi.lean}. Field operations and sampling
+are in \code{SpliffField.lean}. The executable cone, note logic, witness checks and
+terminal equation are in \code{SpliffCone.lean}, \code{SpliffCircuit.lean},
+\code{SpliffWitness.lean} and \code{SpliffOpening.lean}. The dispatcher in
+\code{Program.lean} combines transport, verification, custody and venues.
+The proof ledger identifies which names are declarations and which descriptions
+refer to design requirements.
+
+\renewcommand{\refname}{Sources}
+\begin{thebibliography}{9}
+\bibitem{pcg}
+\textit{PositiveConeGram}. Lean library and companion paper, especially
+\code{TopLevel}, \code{Extraction}, \code{SchwartzZippel} and \code{Reduction}.
+Pinned source revision
+\href{https://github.com/emberian/spliff/tree/e86440e7a2f39af1ff92fcd15daa7b6b587eff46/lean}
+{\code{e86440e7a2f39af1ff92fcd15daa7b6b587eff46}}.
+\bibitem{ls}
+V. Lyubashevsky and G. Seiler.
+\href{https://crypto.ethz.ch/publications/files/LyuSei17.pdf}
+{Short, Invertible Elements in Partially Splitting Cyclotomic Rings and Applications
+to Lattice-Based Zero-Knowledge Proofs}. EUROCRYPT 2018, pp.~204--224.
+\bibitem{manual}
+\textit{Smashies v2 research distribution}. Wallet guide, wire specification,
+keeper manual and audit ledger in \code{docs/guide/}. Lean 4.37.1 sources in
+\code{lean/Smashies/}, static client in \code{web/} and integration harness in
+\code{crates/smashies-tests/}.
+\end{thebibliography}
+\end{document}

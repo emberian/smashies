@@ -1,0 +1,47 @@
+# Smashies
+
+Smashies is a Solana research project for shielded cash, private orders and trading venues. A wallet keeps the openings to its notes. An order, called a **MiniSmashie**, commits a bounded spend and its destination. A keeper can submit a qualifying fill without receiving the maker’s wallet signing key.
+
+[Wallet guide](docs/guide/README.md) · [Keeper and venue manual](docs/guide/KEEPER_AND_VENUES.md) · [Wire format](docs/guide/WIRE_SPEC.md) · [Proof ledger](docs/guide/AUDIT_AND_PROOFS.md) · [Architecture](ARCHITECTURE.md) · [Paper](docs/paper/smashies.pdf) · [LaTeX](docs/paper/smashies.tex)
+
+**Use test assets only.** The protocol below describes the intended settlement contract. The complete link from a private witness to an accepted on-chain transaction remains **[Open]**. In particular, a well-formed proof and a valid terminal opening alone cannot authorize a spend. Action 5 now updates a funded AMM commitment. The public checker still cannot establish every private reserve calculation. End-to-end zero knowledge, the `common128` security target and refinement of the deployed machine remain unestablished.
+
+## What a valid action requires
+
+| Action | Required relation |
+|---|---|
+| Deposit, transfer or withdraw | Conserve integer amounts independently for A, B, YES, NO and LP. Match external flows to actual SPL reserve changes. A private transfer has zero external delta. |
+| Carve, fill or cancel | Bind the current escrow, generation, beneficiary, spend limit and cancellation authority. Check the full Limit, one-cancels-the-other (OCO) or scheduled dollar-cost averaging (DCA) predicate. |
+| Cross or trade at a venue | Agree on one confidential lot at a live Pyth price, respect pool reserves or account for mutually exclusive outcome claims. |
+
+Only commitments `cm` enter the note tree. Seven levels of four-way SHA-256 nodes hold 16,384 notes per tree. A rolling window retains 64 roots. Permanent spent-address records keyed by `nf` prevent reuse even after a root ages out. The pair-append cost model gives 1,574 CU using seven `sol_sha256` calls, below 2,500 CU **[Derived]**. The model covers the append alone.
+
+The order design compares full 64-bit Pyth prices in millionths against `lo_e6` and `hi_e6`, checks confidence and slippage, and combines those tests with a 16 × 16 `SecretLut2D` regime. Zero-Rug means the successful transition must respect the committed spend and payee. Execution, inclusion, secrecy from a delegated prover and recovery of lost openings are separate concerns.
+
+## ZK-SPLIFF
+
+Short-Integer Positive-Cone Lattice Folding uses the [PositiveConeGram](https://github.com/emberian/spliff.git) Lean dependency. [Smashies.SpliffAbi](lean/Smashies/SpliffAbi.lean) fixes 64 columns of 32,768 bits each. The v2 producer commits to the witness and mask bank before the Bin1 projection. It folds 64 columns to 14 and runs 15 masked quadratic rounds over `Fp3` above `2^61 − 1`. The rank-seven terminal commitment uses eight degree-32 slots over `P_LS = 2^31 − 399`. One weight-23 challenge binds a 4,096-coordinate opening.
+
+The [SPLF v2 proof](docs/guide/WIRE_SPEC.md#proof-frame) is 32,928 bytes. The [browser](web/README.md) builds 25 unsigned Solana v1 templates for a funded Limit fill. They cover one full scratch allocation, nine proof uploads, sealing, both verification stages and settlement. Reusable parameter pages are separate. The proof format and transaction version are independent. The [measurement ledger](docs/guide/AUDIT_AND_PROOFS.md#guest-measurements) lists signed transaction sizes and compute units by stage.
+
+## Running a keeper
+
+Smashies has no protocol token. Users still need SOL for fees and account funding. For local proving, watch the public Pyth stream and relay only a qualifying `.smashrelay`. Sharing a `.minismash` gives the recipient private information. A maker-owned or attested remote prover is an optional design with additional trust assumptions. See [blind keepers](docs/guide/KEEPER_AND_VENUES.md#blind-keepers) and [dark crossing](docs/guide/KEEPER_AND_VENUES.md#dark-midpoint-crossing).
+
+## Build and check
+
+Use Lean 4.37.1, the pinned Lake dependency, Rust and Cargo, Node, Playwright and Chromium. From the repository root run the following gates.
+
+```sh
+set -eu
+./.github/scripts/check-lean.sh
+shasum -a 256 target/deploy/smashies.so
+cargo test --locked --release -p smashies-tests -- --nocapture
+SMASHIES_JS_PROVER=1 cargo test --locked --release -p smashies-tests -- --nocapture
+node --test web/verify_node.mjs
+node web/verify_playwright.mjs
+```
+
+Try the [CLI rehearsal](docs/guide/KEEPER_AND_VENUES.md#local-cli-rehearsal), inspect the [static browser](web/README.md) or [compare ELF bytes](docs/guide/WIRE_SPEC.md#reproduce-and-compare). No Mainnet deployment is asserted. Rebuild the paper by running `pdflatex -halt-on-error smashies.tex` twice from `docs/paper/`.
+
+[GNU AGPL-3.0-only](LICENSE)

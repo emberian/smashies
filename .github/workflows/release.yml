@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+concurrency: release-${{ github.ref }}
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x86_64
+          - runner: ubuntu-24.04-arm
+            target: linux-arm64
+          - runner: macos-15
+            target: macos-arm64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native Lean 4.37.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/install-lean.sh
+      - name: Build pinned PositiveConeGram and audit native tools
+        run: |
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"
+          export SOURCE_DATE_EPOCH
+          bash .github/scripts/check-lean.sh
+          mkdir dist
+          cp lean/.lake/build/bin/smashies-cli dist/smashies-cli-${{ matrix.target }}
+          cp target/deploy/smashies.so dist/smashies-${{ matrix.target }}.so
+      - name: Verify settlement in LiteSVM
+        if: matrix.target == 'linux-x86_64'
+        run: cargo test --locked --release -p smashies-tests
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check SPLF browser interoperability on each architecture
+        run: node --test web/verify_node.mjs
+      - name: Verify browser proofs in the sBPF guest
+        if: matrix.target == 'linux-x86_64'
+        env:
+          SMASHIES_JS_PROVER: '1'
+        run: cargo test --locked --release -p smashies-tests -- --nocapture
+      - name: Verify the offline worker and browser exports
+        if: matrix.target == 'linux-x86_64'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          PLAYWRIGHT_PATH="$RUNNER_TEMP/pw/node_modules/playwright" node web/verify_playwright.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+  publish:
+    needs: native
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: native-*
+          merge-multiple: true
+          path: dist
+      - name: Require identical sBPF bytes from three native builds
+        working-directory: dist
+        run: |
+          cmp smashies-linux-x86_64.so smashies-linux-arm64.so
+          cmp smashies-linux-x86_64.so smashies-macos-arm64.so
+          cp smashies-linux-x86_64.so smashies.so
+          chmod +x smashies-cli-*
+          sha256sum smashies-cli-{linux-x86_64,linux-arm64,macos-arm64} smashies.so > SHA256SUMS
+          sha256sum -c SHA256SUMS
+      - name: Publish verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --generate-notes --title "Smashies $GITHUB_REF_NAME" \
+            dist/smashies-cli-* dist/smashies.so dist/SHA256SUMS

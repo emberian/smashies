@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+name: Pages
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install native Lean 4.37.1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/install-lean.sh
+      - name: Build pinned PositiveConeGram, audit Lean and verify the ELF
+        run: bash .github/scripts/check-lean.sh
+      - name: Verify settlement in LiteSVM
+        run: cargo test --locked --release -p smashies-tests -- --nocapture
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Cross-check SPLF, relay and v1 packets against Lean
+        run: node --test web/verify_node.mjs
+      - name: Verify browser proofs in the sBPF guest
+        env:
+          SMASHIES_JS_PROVER: '1'
+        run: cargo test --locked --release -p smashies-tests -- --nocapture
+      - name: Run Chromium on loopback
+        env:
+          SCREENSHOT_DIR: ${{ runner.temp }}/screenshots
+        run: |
+          npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          PLAYWRIGHT_PATH="$RUNNER_TEMP/pw/node_modules/playwright" node web/verify_playwright.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chromium-screenshots
+          path: ${{ runner.temp }}/screenshots
+          if-no-files-found: ignore
+      - name: Stage only the static application
+        run: |
+          mkdir _site
+          cp web/*.html web/*.css web/*.js web/*.svg web/README.md LICENSE _site/
+          # Install each revision in a fresh cache before retiring its predecessor.
+          sed -i "s/local-splf-v2/$GITHUB_SHA/" _site/sw.js
+      - uses: actions/upload-pages-artifact@v4
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        with:
+          path: _site
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    permissions:
+      pages: write
+      id-token: write
+    needs: check
+    runs-on: ubuntu-24.04
+    concurrency: pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

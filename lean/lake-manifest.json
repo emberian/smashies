@@ -1,0 +1,16 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"url": "https://github.com/emberian/spliff.git",
+   "type": "git",
+   "subDir": "lean",
+   "scope": "",
+   "rev": "e86440e7a2f39af1ff92fcd15daa7b6b587eff46",
+   "name": "PositiveConeGram",
+   "manifestFile": "lake-manifest.json",
+   "inputRev": "e86440e7a2f39af1ff92fcd15daa7b6b587eff46",
+   "inherited": false,
+   "configFile": "lakefile.toml"}],
+ "name": "smashies",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}

@@ -73,14 +73,14 @@ Expect `eligible branch=0 index=193 remaining=0 next_slot=0`. The CLI tries `Ter
 
 The CLI derives `opening = H(0x31 ‖ walletKey ‖ salt ‖ H(Terms.encode))` from 32-byte key and salt values. `export-minismash` checks this derivation. The CLI relay decoder requires lowercase hexadecimal and rejects unexpected JSON fields.
 
-A recipient of a relay can read action, branch, asset, anchor, commitments, nullifiers, market observation and any public flow. Absence of a witness field is a serialization fact. A proof of zero knowledge is **[Open]**.
+A recipient of a relay can read action, branch, asset, anchor, commitments, nullifiers, market observation and any public flow. Absence of a witness field is a serialization fact. The [simulator](AUDIT_AND_PROOFS.md#imported-results) concerns a specified distribution and public view. A short file alone supplies no privacy guarantee.
 
 ## Evaluate an order
 
 Use raw mint units and integer arithmetic throughout. The [witness predicate](../../lean/Smashies/SpliffWitness.lean) separates `Terms.valid`, `Terms.permits`, `Terms.eligible` and the action-specific `Witness.predicate`. A keeper checking only the trigger cannot infer that the actual output or escrow is valid.
 
 1. Validate the order ID, vault, live status, policy digest, escrow and generation. Check the payer and program identity independently. For a live order the domain includes order ID, escrow, generation and last slot. A cross also binds the common lot. Reject any disagreement.
-2. Read Clock and a verified update for the configured feed. Apply the [Pyth normalization](WIRE_SPEC.md#pyth-and-clock). Require a positive price `p`, confidence `c`, age at most 30 seconds, and `earliest ≤ slot ≤ expiry`. The guest uses exact equality of price, confidence and slot for the observation. A long upload can outlive that observation.
+2. Read Clock and a verified update for the configured feed. Apply the [Pyth normalization](WIRE_SPEC.md#pyth-and-clock). Require a positive price `p`, confidence `c`, age at most 30 seconds, and `earliest ≤ slot ≤ expiry`. The guest uses exact equality of price, confidence and slot for the observation. A long upload can outlive that observation. The [external router model](#netting-and-external-settlement) has a separate 20-slot rule.
 3. Check the inclusive 64-bit `lo_e6` and `hi_e6` values (`lower` and `upper` in the policy) or the alternate band. Require `10000c ≤ p × maxConfBps`. The regime must also be enabled. The row cycles every 16 buckets of 9,000 slots. A bucket is measured in slots, with no fixed wall time.
 
    ```text
@@ -95,6 +95,14 @@ Use raw mint units and integer arithmetic throughout. The [witness predicate](..
 5. **Limit** uses the primary table and band. **OCO** selects branch 0 or 1 and shares one live generation, so the sibling cannot also fill. **DCA** uses a positive interval and a strict positive divisor of the locked quantity as its slice. On the forward path, branch 128 indicates a partial fill and a successor escrow, branch 0 the final slice. Check `generation × slice + remaining = locked` and a representable next slot. At generation zero the last slot is zero. Subsequently require `earliest ≥ lastSlot + interval`. The reverse-asset witness branch requires a full spend. Do not assume symmetric support for partial DCA.
 6. Verify both input openings, membership, output commitments, private conservation and the intended action before proving. A dummy note must have zero value. The maker must retain the new opening to continue a DCA sequence. A cancellation consumes the current generation and competes with a fill. Recheck the latest state after a failed or uncertain submission.
 
+### Refund-locked cancellation
+
+Keep the spend secret separate from a delegated cancellation capability. In [CancelAndUnwind](../../lean/Smashies/CancelAndUnwind.lean), define `h(x,y) = SHA256(0x32 ‖ x ‖ y)` with `TAG_CANCEL_PK = 0x32`. Derive the capability as `h(cancelSecret, terms.inbox)`. Bind it to the order with `h(capability, orderId)` and hash that result with the escrow randomness under the same tag. Retain the binding across partial fills.
+
+**[Mechanized]** `delegated_cancel_fixes_refund_to_maker_inbox` requires `checkDelegatedCancel`. The first output refunds 100% of the remaining escrow in the original asset to `terms.inbox`. The second has zero value. `delegated_cancel_and_fill_mutually_exclusive_on_order_status` excludes competing successful status updates on the same generation. The basic action-6 witness in `ccc69af` checks a different predicate. Do not hand over a general spending key to emulate the capability.
+
+For an A-side DCA that fills to completion, [ChainedProtocolLife](../../lean/Smashies/ChainedProtocolLife.lean) `chained_dca_history_exact_slices` gives the count `locked / slice`, total sold equal to the lock and aggregate payment at least `count × minOut`. It assumes checked creation, a valid chain and no collision among the named preimages.
+
 ## From a file to settlement
 
 The uploader derives the program addresses and supplies rent. Prepare sealed key and cone pages once for the selected deployment. Check their hashes against the compiled references. Create a full-size program-owned scratch account with a fresh signer. Send nine consecutive proof writes and seal. The scratch key signs creation and the first write. Begin `VerifyStage1` with the statement. Check the receipt after each of eight 4,096-row continuations. At status 1, send four `VerifyStage2` calls and check that the completed row count advances through 1, 3, 5 and 7. Status 2 is the guest’s research receipt state. With one settlement this takes 25 transactions after shared setup.
@@ -103,7 +111,9 @@ Use [the account lists and packet sizes](WIRE_SPEC.md#instructions) to build the
 
 **Funded fills.** Action 5 uses the vault’s registered `ShieldedAmmPool`. Include its writable account after Pyth and append the 32-byte successor commitment after opcode 11. Check the order ID, escrow, generation, previous slot, pool key and both state commitments against the [execution domain](WIRE_SPEC.md#settlement-payloads-and-account-order). Public input and output amounts stay zero. A changed pool state invalidates this route. Fetch a new opening and rebuild the proof instead of patching its payload.
 
-For example, selling 10 A into (100 A, 220 B) permits at most 20 B from the pool. At that output the successor is (110 A, 200 B). A smaller positive output can also satisfy the pool inequality, subject to the maker’s limits. The private witness supplies both previous balances after its 176-byte context. Keep these openings off the relay. The CLI eligibility check alone has no authenticated reserve input. **[Open]** The public verification path still needs a complete link to the private checks. Treat this as research settlement.
+For example, selling 10 A into (100 A, 220 B) permits at most 20 B from the pool. At that output the successor is (110 A, 200 B). A smaller positive output can also satisfy the pool inequality, subject to the maker’s limits. The private witness supplies both previous balances after its 176-byte context. Keep these openings off the relay. The CLI eligibility check alone has no authenticated reserve input. **[Mechanized]** `Spliff.fill_debit` and `PlsUnitsAndDerived.zero_rug_order_fill_guarantees` assume a checked action-5 witness. They link the pool debit, order cap, slippage, minimum output and inbox. Treat the public path as research settlement.
+
+**Sponsor a withdrawal.** Use the [nine-byte form of opcode 9](WIRE_SPEC.md#sponsored-withdrawal). Negotiate the fee in raw units of the chosen mint. Verify both token accounts and the payer’s control of the fee account. Bind the fee and addresses before proving. Compare the debit to the gross amount and both credits to the quote. Budget for the full account size in `SpliffPages.scratchLen`. The compact rent estimate applies to a separate design. A zero-SOL recipient still needs a ready token account.
 
 The settlement slot must match exactly. A controlled test clock cannot establish that live upload and verification will finish in the required slot.
 
@@ -111,14 +121,32 @@ The settlement slot must match exactly. A controlled test clock cannot establish
 
 `CrossMiniPair` uses two independently qualified receipts at a single Pyth price. Both contexts include the same nonzero confidential lot commitment `C_lot`. Each side binds its own order ID, escrow, generation and last slot. The [guest](../../lean/Smashies/Mini.lean) receives the digest as 32 instruction bytes, checks opposite assets, order state and the common observation, then consumes both legs atomically. The execution uses distinct uploaders, two receipts, two scratch accounts and four spent addresses.
 
-With equal mint decimals and price `p` in B per A millionths, a lot of `a` A for `b` B satisfies `a × p = b × 1000000`. At `p = 2500000`, four A units exchange for ten B units. The B seller uses the reverse orientation. Each side must pass its independent output floor. The two makers must privately agree on the [lot opening](WIRE_SPEC.md#private-witness-file) including a common secret 32-byte salt from each right dummy note. Hashing identical lots with independent random salts gives unrelated digests. A shared digest alone cannot establish complementary private quantities. The proof that both openings enforce those quantities and their own delivery terms remains **[Open]**.
+With equal mint decimals and price `p` in B per A millionths, a lot of `a` A for `b` B satisfies `a × p = b × 1000000`. At `p = 2500000`, four A units exchange for ten B units. The B seller uses the reverse orientation. Each side must pass its independent output floor. The two makers must privately agree on the [lot opening](WIRE_SPEC.md#private-witness-file) including a common secret 32-byte salt from each right dummy note. Hashing identical lots with independent random salts gives unrelated digests. A shared digest alone cannot establish complementary private quantities. Check opposite sides, complementary flows and both beneficiaries. `ProgramProofs.cow_cross_zero_rug_conservation` assumes the two-leg `Cross` relation.
 
 | Mode | Matching algorithm | Disclosure and cost |
 |---|---|---|
 | A, delegated | Evaluate each of M private policies once per tick. Bucket candidates by venue, observation and compatible lot with a queue per direction. | Expected `O(M)` with bounded evaluation and hash grouping. The delegate can see the terms. Proving, page writes and posting have separate costs. |
-| B, self-proved | Makers submit receipt references after local qualification. Pair two opposite ready queue heads for the same observation and lot. | Target `O(1)` selection per ready pair after indexing. Zero disclosure of the policy opening to the matcher is the aim. Equality, eligibility, side and timing still leak. |
+| B, self-proved | Makers submit receipt references after local qualification. Pair two opposite ready queue heads for the same observation and lot. | Target `O(1)` selection per ready pair after indexing. The ticket omits the policy opening. Equality, eligibility, side and timing still leak. |
 
-**[Derived]** Fixing the midpoint avoids searching all pairs of private price curves. **[Open]** Mode B needs rendezvous, queue maintenance, fair ordering, expiry, duplicate handling and a leakage argument. A supplied-pair handler provides no general FIFO service or unconditional zero-leakage guarantee.
+**Mode B discovery.** Share the canonical lot and its secret privately. Build the [113-byte ticket](WIRE_SPEC.md#additional-model-encodings) only after qualification. Tag `0x3D` covers vault, price, slot, ordered quantities and secret. Tag `0x34` in the settlement lot has a different preimage. Reject repeated submissions under the registry’s admission checks, prune expired heads and take the oldest remaining ticket per side.
+
+**[Mechanized]** In [CrossVenueAndDiscovery](../../lean/Smashies/CrossVenueAndDiscovery.lean), `modeB_matcher_zero_policy_leakage_bijection` proves equal ticket bytes for two qualifying policies given identical public ticket inputs and lot. `rendezvous_tag_binds_canonical_lot_or_located_collision` covers tag binding. `rendezvous_fifo_fair_and_no_stale_match` assumes an ordered registry. These are matcher properties. The supplied-pair handler provides no queue service.
+
+## Netting and external settlement
+
+For eligible common midpoint lots with demand `B` and supply `S` in A atoms, match `min(B,S)` internally. This saves `2 × min(B,S)` of two-sided volume. Route only the residual `|B − S|`. For demand 90 and supply 55 the residual is 35. This minimizes external volume for those eligible lots, independent of fees or route quality.
+
+**[Mechanized]** [ExternalDexAndDecimals](../../lean/Smashies/ExternalDexAndDecimals.lean) proves `batch_net_residual_crossing_minimizes_external_dex_volume`. Its router model permits an untrusted CPI with protected-account restrictions. Snapshot both mint reserves, release at most the sale, check balances on return, then account for any refund and solver payment. Require the exact sold debit and promised bought credit. Only bought surplus can fund the solver. `external_dex_cpi_preserves_posting_both_mints` and `external_dex_cpi_zero_rug_and_book_backed` use these settlement premises.
+
+| Check | Pool handler at `ccc69af` | External router model |
+|---|---|---|
+| Decimal scale | Equal at initialization | Cancel the common decimal power with a gap of at most 12 |
+| Clock | Exact observation slot | `s ≤ clock ≤ s + 20` and publication age in `[0,30]` seconds |
+| State change | Registered pool commitment | Measured reserve deltas and order update at actual settlement slot |
+
+For wSOL(9) and USDC(6), the normalized equality is `a × priceE6 = b × 10⁹`. At 165,000,000 one billion wSOL atoms exchange for 165 million USDC atoms. `decimal_scale_coprime_and_exact_ratio` and `wsol_usdc_9_6_canonical_lots_and_slippage_no_overflow` justify the normalization and bounded products. `staging_window_blocks_stale_replay_and_preserves_dca_cadence` uses the actual clock as the previous execution time. A model admitting the whole 25-transaction sequence within both clocks does not guarantee inclusion.
+
+**MiniSmashie against PropVault.** The atomic model checks the order, quote and vault risk conditions together. `CrossVenue.fill_eight_asset_conservation` preserves each of the eight totals. `partial_fill_preserves_escrow_owner_and_capability` preserves the successor authority. `atomic_cross_venue_always_safe` starts with an empty payment list and safe vault. This model and the external router are separate from opcode 11.
 
 ## Pools and binary outcomes
 
@@ -138,7 +166,7 @@ Follow the [market examples](MARKETS_AND_PRIVATE_SYNC.md) and [settlement layout
 
 ### What a reusable trigger reveals
 
-**[Derived]** Suppose a delegated program can evaluate the predicate for arbitrary hypothetical prices at a fixed confidence and slot. A half-open $200 band at one-cent spacing has `200 / 0.01 = 20000` ticks. One evaluation per tick reveals the eligibility set on that grid. Including both endpoints adds one test. This is an interface-disclosure bound. It does not recover all hidden fields or apply to a relay restricted to one fixed proof. Live Pyth checks for settlement do not erase the delegate’s offline observations.
+Suppose a delegated program can evaluate the predicate for arbitrary hypothetical prices at a fixed confidence and slot. A half-open $200 band at one-cent spacing has `200 / 0.01 = 20000` ticks. One evaluation per tick reveals the eligibility set on that grid. Including both endpoints adds one test. This is an interface-disclosure bound. It does not recover all hidden fields or apply to a relay restricted to one fixed proof. Live Pyth checks for settlement do not erase the delegate’s offline observations.
 
 **Price-tick IBE.** A master secret `msk` permits deriving the key for a tick before the price occurs. A single issuer can peek. Splitting issuance among `(t, N)` holders introduces the rejected threshold committee. A standard public price update is data for a verifier. Asking independent Pyth publishers to operate a custom key-release service would add new software, key management, availability and trust obligations outside the price feed. This design does not depend on their participation.
 
@@ -147,13 +175,13 @@ Follow the [market examples](MARKETS_AND_PRIVATE_SYNC.md) and [settlement layout
 ### Two committee-free paths
 
 1. **Local proving.** Follow the same uniform public Pyth stream regardless of private policy, evaluate privately and send a witness-free `.smashrelay` only on a qualifying observation. Keep the maker online. A relayer can observe timing, delay or withhold the transaction. Selective RPC polling may itself disclose the policy.
-2. **Maker-controlled remote proving [Open].** Authenticate the maker’s own remote box or verify the identity, measurement, freshness and key binding of an attested SEV-SNP, Nitro or TDX keeper. The registered job path uses DiversifiedStealth delivery and authenticated encryption for one job. Withhold general spending, reserve and cancellation secrets. **[Assumed]** The host must protect the delegated material, erase it as intended and remain available. The current full witness format contains input secrets. Keep that file local until a restricted delegation design is established.
+2. **Maker-controlled remote proving.** Authenticate the maker’s own remote box or verify the identity, measurement, freshness and key binding of an attested SEV-SNP, Nitro or TDX keeper. The registered job path uses DiversifiedStealth delivery and authenticated encryption for one job. Withhold general spending, reserve and cancellation secrets. **[Assumed]** The host must protect the delegated material, erase it as intended and remain available. The current full witness format contains input secrets. Keep that file local until a restricted delegation design is established.
 
-**Custody boundary.** The design aims to give a keeper zero discretionary custody authority. That requires `smashies.so` to enforce the entire ZK-SPLIFF relation, live Pyth and Zero-Rug conditions on L1. The current evidence does not establish zero custody risk. A keeper can still learn private data or fail to execute.
+**Custody boundary.** **[Mechanized]** `Coalgebra.compromised_tee_cannot_break_covenant_or_zero_rug` applies to proposals passing `delegatedAccept`. It checks the whole note against the cap and requires the action bit. Clear bit 3 to prohibit withdrawal. Keep unrestricted keys off the remote system. This model relies on authentic inputs and enforcement of the predicate. A keeper can still learn private data or fail to execute.
 
 ## Base assets and fees
 
-Base cash, venues and local proving require zero `$DREGG`. No governance token or keeper bond is required for those paths. A and B are supported user mints. YES and NO represent mutually exclusive claims. LP represents a specific pool interest. SOL still funds fees and rent. **[Derived]** A new compulsory token would add acquisition, pricing and inventory costs without authenticating Pyth, fixing a beneficiary or proving an escrow bound. Budget for submission, retries and monitoring separately. The SPLF action list defines no automatic keeper reward.
+Base cash, venues and local proving require zero `$DREGG`. No governance token or keeper bond is required for those paths. A and B are supported user mints. YES and NO represent mutually exclusive claims. LP represents a specific pool interest. SOL still funds fees and rent. A new compulsory token would add acquisition, pricing and inventory costs without authenticating Pyth, fixing a beneficiary or proving an escrow bound. Budget for submission, retries and monitoring separately. The SPLF action list defines no automatic keeper reward.
 
 ## Park-to-rent keeper leases
 
@@ -177,4 +205,4 @@ The [Rust builders](../../crates/smashies-keeper/src/dregg.rs) return steps for 
 
 An order pays for the increase in generation while active or filled. A cancelled order pays nothing even if cancellation advanced the generation. Claim before cancellation to collect an earlier fill. A perpetual lease starts at maturity. An increased maturity earns one step regardless of the slot difference. Settlement uses maturity plus one. Overflow rejects the claim. Progress proves a target state change. It does not identify who caused it. Retirement prevents new leases. Existing leases retain the bound operator for claims until owner close.
 
-**[Mechanized]** `DreggLease.history_balance` and `owner_close_recovers_full_principal_and_unspent_bounty` cover successful transfers from an initially empty escrow with no outside deposits. Token units are conserved. Market value, execution and transaction inclusion are outside that guarantee. The guest tolerates a surplus and refunds only recorded balances. **[Tested]** Run `cargo test --locked --release -p smashies-tests dregg_keeper_lease -- --nocapture` for a two-slice DCA order and a funded perp heartbeat and settlement. Separate synthetic inputs exercise arithmetic and token-account refusal cases. **[Open]** Full guest refinement and the private settlement relation remain research obligations.
+**[Mechanized]** `DreggLease.history_balance` and `owner_close_recovers_full_principal_and_unspent_bounty` cover successful transfers from an initially empty escrow with no outside deposits. Token units are conserved. Market value, execution and transaction inclusion are outside that guarantee. The guest tolerates a surplus and refunds only recorded balances. Run `cargo test --locked --release -p smashies-tests dregg_keeper_lease -- --nocapture` for a two-slice DCA order and a funded perp heartbeat and settlement. Separate synthetic inputs exercise arithmetic and token-account refusal cases. The `GuestRefinement` declarations `dregg_claim_stm_refines_book_step` and `dregg_close_stm_refines_ownerClose` require the corresponding host consistency predicates.

@@ -2,16 +2,24 @@
 
 [Home](../../README.md) · [Wire reference](WIRE_SPEC.md) · [Keepers and venues](KEEPER_AND_VENUES.md) · [Audit and proofs](AUDIT_AND_PROOFS.md) · [Paper](../paper/smashies.pdf)
 
-**Use synthetic data only.** This guide walks through the ZK-SPLIFF settlement design. The [local rehearsal](KEEPER_AND_VENUES.md#local-cli-rehearsal) exercises research artifacts. A passing transcript check cannot establish ownership, solvency or authorization to spend. Do not send funds to a test vault.
+Use synthetic notes for the [local rehearsal](KEEPER_AND_VENUES.md#local-cli-rehearsal). A verified file is one step toward settlement. Check the finalized vault, recipient credits and spent records before updating a balance.
+
+| Wallet question | What to check |
+|---|---|
+| Can the keeper redirect my payment? | Check the inbox, input cap, output floor and generation in the [order terms](#set-an-order). Keep the unrestricted key local. |
+| Can I leave without SOL or a keeper? | A sponsor can front SOL for a [withdrawal](#withdraw-without-sol). Keep the openings and [epoch path](#refresh-a-path-or-roll-over) needed to prove it. |
+| What will the matcher learn? | The [Mode B ticket](KEEPER_AND_VENUES.md#dark-midpoint-crossing) omits the policy. It still shows eligibility, side and timing. |
+
+The [paper](../paper/smashies.pdf) begins with the three system specifications. The [proof guide](AUDIT_AND_PROOFS.md#three-master-system-theorems) distinguishes their premises from the available implementation. Check the [wire profile](WIRE_SPEC.md#choose-the-matching-parameters) before importing a backup. The depth-16 specification holds 4,294,967,296 leaves per epoch with 128 columns. The examples here use the depth-seven, 64-column build at `ccc69af`.
 
 ## What to back up
 
-A wallet computes its balance by summing its unspent notes for each asset. Keep the vault and tree identity, asset, raw quantity, owner secret, salt, leaf index, path and transaction reference together. Back up the delivery key separately. For a live order also retain the policy opening, cancellation material, beneficiary, escrow and current generation. Never give a relay these backups.
+A wallet computes its balance by summing its unspent notes for each asset. Keep the vault, epoch and tree identity, asset, raw quantity, owner secret, salt, leaf index, path and transaction reference together. Back up the delivery key separately. For a live order also retain the policy opening, cancellation material, beneficiary, escrow and current generation. Never give a relay these backups.
 
 | Object | Wallet use | Public consequence |
 |---|---|---|
 | Note commitment `cm` | Recompute from an opening before counting it | A 32-byte leaf enters a tree of up to 16,384 notes |
-| Anchor | Prove membership against an accepted root | The statement selects one of the last 64 roots |
+| Anchor | Prove membership against an accepted root | Use one of the last 64 active roots or a sealed earlier epoch root |
 | Nullifier `nf` | Identify the single consumption of a real input | A permanent `["spent", vault, nf]` program-derived address (PDA) records it |
 | Terms commitment | Check the maker’s exact execution policy | A digest identifies the policy across its uses |
 | Proof relay | Transport a statement and candidate proof | Timing, action, branch, public fields, account access and fees remain observable |
@@ -25,16 +33,32 @@ The following trace uses one vault and raw units of A. Ignore network fees, whic
 1. **Shield 90.** Check the program, mint, vault and reserve account. Generate fresh note randomness. A deposit exposes 90 as `amountIn`. Require a matching SPL debit and reserve increase before crediting the new opening. Reconcile the committed output against the finalized leaf.
 2. **Pay 35 privately.** Recover the 90-unit note, authenticate its current path and derive its nullifier. Create a 35-unit recipient note and 55-unit change. Both external amounts are zero. Check `90 = 35 + 55` in A and zero net flow in every other asset. Deliver the opening securely. Keep the prior note pending until the spend finalizes.
 3. **Carve 20.** Lock 20 of the 55 in a MiniSmashie and keep 35 as change. Record the order ID, generation and escrow digest. Do not count locked value as spendable cash.
-4. **Cancel before a fill.** Spend the current escrow and check that the unfilled 20 returns to the intended wallet. The current cancellation predicate checks ownership, policy, escrow, positive value and conservation. Separate cancellation authority and a fixed refund destination remain **[Open]**. A competing fill can consume that generation first. Refresh state before retrying.
+4. **Cancel before a fill.** Spend the current escrow and check that the unfilled 20 returns to the intended wallet. The [delegated cancellation model](KEEPER_AND_VENUES.md#refund-locked-cancellation) fixes the entire refund to `terms.inbox`. The basic action-6 check alone gives no such destination guarantee. A competing fill can consume that generation first. Refresh state before retrying.
 5. **Withdraw 12.** Consume the recovered 20 and keep 8 in a fresh note. The statement exposes 12 as `amountOut`. Check the destination mint, recipient credit and reserve debit. The two wallets now hold `35 + 35 + 8 = 78` internally and the vault has `90 − 12 = 78` in backing.
 
-A receipt, uploaded page or locally accepted file is never a payment confirmation. Recheck the account state after finality. If a root falls outside the window, update the path and rebuild the proof. A lagging wallet needs authenticated leaf history to do this. A spent nullifier remains spent when its original root expires. A full tree needs a migration path before accepting more notes.
+A receipt, uploaded page or locally accepted file is never a payment confirmation. Recheck the account state after finality. If a root falls outside the window, update the path and rebuild the proof. A lagging wallet needs authenticated leaf history to do this. A spent nullifier remains spent when its original root expires. A full tree needs rollover even for a withdrawal, since every exit still appends two leaves.
+
+## Refresh a path or roll over
+
+1. Read the current epoch, count and root for your vault. If the note is in the active epoch and its root was evicted, rebuild the path against the latest authenticated leaves. Verify the resulting root locally. Keep the original note index.
+2. When the active tree fills, any payer can use [opcode 26](WIRE_SPEC.md#epoch-rollover-and-lookup) to seal the final root into an 80-byte `SPLFEPC1` PDA. Verify the previous epoch, vault, final root and new empty root before continuing.
+3. For an archived note, rebuild against the sealed root and include the matching read-only record last at settlement. A path saved before the final append may need refreshing. Neither a new path nor rollover resets the spent set.
+
+**[Mechanized]** [ProtocolProgress](../../lean/Smashies/ProtocolProgress.lean) gives `latest_root_path_always_exists` with the leaf array. `historical_note_two_step_withdraw_progress` permits direct withdrawal or rollover followed by withdrawal. `drain_trace` needs at most two abstract steps per live note. Each proof and settlement can cost many transactions. Preserve an authenticated history source and allow for a final representable epoch.
+
+## Withdraw without SOL
+
+A recipient with zero lamports can receive tokens without signing. Arrange for an initialized classic SPL token account first. Check its mint, address and owner yourself. The sponsor signs, fronts fees and rent, and receives the agreed fee in the withdrawal mint.
+
+For example, withdraw 1,000 units for a fee of 15. The reserve and liability each fall by 1,000. Confirm a credit of 985 at the recipient and 15 at the sponsor. Require a positive net payout. Refuse a quote with the wrong address or a fee at least as large as the withdrawal.
+
+Use the [sponsored payload](WIRE_SPEC.md#sponsored-withdrawal) with a 72-byte context and a nine-byte instruction. Changing either token account or the fee changes the domain preimage. Build a fresh proof for a new quote. The [Paymaster](../../lean/Smashies/Paymaster.lean) result `virgin_wallet_zero_sol_unboarding_sound` assumes the measured split, coverage, sponsor funding, ownership and signer conditions. It supplies no sponsor or price guarantee.
 
 ## Deliver while the recipient is offline
 
 Exchange an authenticated delivery key independently of the spending key. The client [Inbox](../../lean/Smashies/Inbox.lean) helper accepts a 32-byte key, a fresh 12-byte nonce, a 128-byte context and exactly 20 bytes of memo. Its 48-byte ChaCha20-Poly1305 envelope can carry a reference to a longer encrypted opening. The context includes the program, vault, recipient hash and origin. Never reuse a nonce under one key.
 
-Send the complete opening over an authenticated confidential channel. On reconnection the recipient authenticates the memo, retrieves the opening, checks the asset, amount, owner and salt against `cm`, then confirms its leaf and path. The memo alone lacks the space and data to recover a note. Automatic publication, indexing, key exchange and durable delivery are **[Open]**. Preserve an independent recovery copy.
+Send the complete opening over an authenticated confidential channel. On reconnection the recipient authenticates the memo, retrieves the opening, checks the asset, amount, owner and salt against `cm`, then confirms its leaf and path. The memo alone lacks the space and data to recover a note. Arrange publication, indexing, key exchange and durable delivery separately. Preserve an independent recovery copy.
 
 Rehearse authenticated delivery offline from the repository root after building the CLI. The four repeated-byte context fields below are public test values.
 
@@ -64,7 +88,7 @@ Choose the vault and direction, an input cap, the output floor, a beneficiary an
 
 The 16 × 16 regime is one test inside the full predicate. For the [keeper calculation](KEEPER_AND_VENUES.md#evaluate-an-order), both the slot and confidence matter. An eligible observation may become stale, the floor may fail or the order may have advanced before inclusion. **Zero-Rug** is the requirement that a successful fill obey the cap and pay the fixed beneficiary. It gives no inclusion guarantee.
 
-A standalone fill (action 5) must use an existing funded pool. Before proving, check the registered pool key and obtain the current reserve opening privately. A sale adds the sold quantity to one reserve and removes the payment from the other. Rebuild the proof if the pool commitment, order generation or observation changes. The browser previews the debit on a local copy. The guest updates a commitment, while full public verification of the private arithmetic remains **[Open]**.
+A standalone fill (action 5) must use an existing funded pool. Before proving, check the registered pool key and obtain the current reserve opening privately. A sale adds the sold quantity to one reserve and removes the payment from the other. Rebuild the proof if the pool commitment, order generation or observation changes. The browser previews the debit on a local copy. The guest updates a commitment. The proof of the private debit starts from a checked witness.
 
 A proof-only relay wraps a 288-byte statement and a 32,928-byte SPLF proof. Keep the 2,653-byte fill witness private, including its last 16 bytes of reserve openings. A relayer needs [nine proof uploads](WIRE_SPEC.md#transaction-size) plus allocation, sealing, verification and settlement. A successful upload alone has no effect on your balance.
 
@@ -79,8 +103,7 @@ In the [market and wallet laboratory](MARKETS_AND_PRIVATE_SYNC.md), bind a priva
 - **Dark crossing.** Two opposite makers agree on the same lot commitment at one live Pyth observation. Check both sides, both floors and both generations atomically. An unmatched order stays open.
 - **AMM.** Quote using the current reserves, enforce a minimum output and bind the old and new state commitments. LP units represent a specific pool claim. Asset code 4 alone supplies no deposit or withdrawal operation.
 - **Binary partition.** Lock one unit of A for a YES and a NO. Once the market resolves, only a winning unit releases one collateral unit. Counting the two outcomes as two redeemable deposits overstates backing.
-
-- **Cross-margin perps.** Reserve the entire claim and compare live maintenance with expiry. Back up the position and market openings so the keeper can settle the lease.
-- **PropVault.** Check the pinned program, age surcharge and peak NAV floor. A second fill in the same direction and slot inherits earlier flow.
+- **Cross-margin perps.** Reserve the entire claim and compare live maintenance with expiry. Back up the position and market openings. Action 14 pays the bound beneficiary strictly after maturity without requiring the beneficiary’s signature.
+- **PropVault.** Check the pinned program, age surcharge and peak NAV floor. A second fill in the same direction and slot inherits earlier flow. Understand the [opening needed for a force-exit](MARKETS_AND_PRIVATE_SYNC.md#manager-loss-and-pro-rata-exit) before acquiring shares.
 
 See the [venue manual](KEEPER_AND_VENUES.md) for matching assumptions, rounding and disclosure. See the [proof ledger](AUDIT_AND_PROOFS.md) before interpreting any demonstration as evidence of support on L1.

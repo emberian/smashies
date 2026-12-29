@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import {concat,le,hex,check,hash,un64} from './bytes.js';
+import {isPerp} from './markets.js';
+import {asKey as key,zero,decodeStatement,unsigned} from './spliff-wire.js';
+import {PROOF_BYTES,verifySpliff} from './smashies-prover.js';
+import * as C from './constants.js';
+import {PACKET,VERSION,PROGRAMDATA,CLOCK_TIME,IX_WRITE_PAGE,IX_SEAL,IX_ABORT,
+  IX_STAGE1,IX_STAGE2,IX_SETTLE_BASE,MAX_ACCOUNTS,
+  UPLOAD_CHUNK,RESOURCE_MASK,CU_LIMIT,LOADED_DATA_LIMIT,
+  FEED,PRICE,CONF,EXP,PUBLISHED,PYTH_LEN,PYTH_DISC} from './constants.js';
+
+// SIMD-0385 v1 (solana-message 4.6). Version, legacy header, config mask,
+// blockhash, counts, addresses, config words, instruction headers, bodies, signatures.
+// The first account is the writable fee payer. Zero slots are unsigned.
+export function packet({program,blockhash,accounts,data,signatures}) {
+  check(accounts.length<=MAX_ACCOUNTS && accounts[0]?.signer && accounts[0].write && data instanceof Uint8Array);
+  const rank = a => (a.signer ? 0 : 2)+(a.write ? 0 : 1);
+  const sorted=[...accounts,{key:program}].sort((a,b)=>rank(a)-rank(b));
+  const keys=sorted.map(a=>key(a.key));
+  check(keys.length<=64 && new Set(keys.map(hex)).size===keys.length,'Duplicate account');
+  const num=sorted.filter(a=>a.signer).length;
+  check(num<=12);
+  const ro=type=>sorted.filter(a=>rank(a)===type).length;
+  const indices=accounts.map(a=>sorted.indexOf(a));
+  const limits=[le(CU_LIMIT),le(LOADED_DATA_LIMIT)];
+  const msg=concat([VERSION,num,ro(1),ro(3)],le(RESOURCE_MASK),key(blockhash),[1,keys.length],...keys,...limits,
+    [keys.length-1,indices.length],le(data.length,2),indices,data);
+  check(msg.length+num*64<=PACKET,'v1 packet above 4 KiB');
+  if (signatures) {
+    check(signatures.length===num && signatures.every(s=>s instanceof Uint8Array && s.length===64));
+    return concat(msg,...signatures);
+  }
+  return concat(msg,new Uint8Array(num*64));
+}
+
+const rw=key=>({key,write:true}),ro=key=>({key});
+const payer=key=>({key,write:true,signer:true});
+const system=ro(zero);
+function tx(route,others,data) {
+  return packet({program:route.program,blockhash:route.blockhash,
+    accounts:[payer(route.payer),...others],data});
+}
+
+// SystemInstruction::CreateAccount = u32(0), lamports, space, owner.
+// The caller supplies rent in lamports and a fresh scratch keypair.
+// Both payer and scratch must sign creation and first write.
+export function createScratch(route) {
+  const lamports=unsigned(route.scratchLamports);
+  check(lamports>0n,'Missing scratch rent');
+  return packet({program:zero,blockhash:route.blockhash,
+    accounts:[payer(route.payer),payer(route.scratch)],
+    data:concat(le(0),le(lamports,8),le(C.SCRATCH_LEN,8),key(route.program))});
+}
+export function stage(proof,route) {
+  check(proof instanceof Uint8Array && proof.length===PROOF_BYTES,'Wrong proof size');
+  const writes=[];
+  for (let offset=0;offset<proof.length;offset+=UPLOAD_CHUNK) {
+    const bytes=proof.subarray(offset,offset+UPLOAD_CHUNK);
+    const data=concat([IX_WRITE_PAGE,3],le(offset),le(proof.length),bytes);
+    writes.push(tx(route,[offset===0 ? payer(route.scratch) : rw(route.scratch),system],data));
+  }
+  return writes;
+}
+export const sealMatcher=route=>tx(route,[rw(route.cone)],Uint8Array.of(IX_SEAL,1));
+export const seal=route=>tx(route,[rw(route.scratch)],Uint8Array.of(IX_SEAL));
+export const abort=(route,started=false)=>tx(route,[rw(route.scratch),...(started?[rw(route.receipt)]:[])],
+  Uint8Array.of(IX_ABORT));
+export function verifyStage1(statement,route) {
+  const s=decodeStatement(statement);
+  const custom=s.action===C.ACT_PROP_AMM && s.terms.some(Boolean);
+  const receipt=route.preallocatedReceipt?payer(route.receipt):rw(route.receipt);
+  const accounts=[rw(route.scratch),ro(route.cone),receipt];
+  if (custom) accounts.push(ro(route.venue));
+  if (!route.preallocatedReceipt) accounts.push(system);
+  return tx(route,accounts,concat([IX_STAGE1],statement));
+}
+export const verifyStage2=route=>tx(route,[rw(route.scratch),ro(route.vk),rw(route.receipt)],Uint8Array.of(IX_STAGE2));
+export function settlement(statement,route) {
+  const {action,asset,branch,slot,terms,priceE6}=decodeStatement(statement);
+  const r=route;
+  const accounts=[rw(r.vault),rw(r.receipt)];
+  if (action===C.ACT_SHIELD_DEPOSIT || action===C.ACT_SHIELD_WITHDRAW)
+    accounts.push(rw(r.wallet),rw(r.reserve),ro(r.mint),ro(r.authority),ro(r.token));
+  accounts.push(rw(r.scratch),rw(r.nf0),rw(r.nf1),system);
+  let payload=zero.subarray(0,0);
+  if (action>=C.ACT_CREATE_ORDER && action<=C.ACT_CROSS_PAIR) {
+    accounts.push({...rw(r.order),signer:action===C.ACT_CREATE_ORDER});
+    if (action===C.ACT_FILL_ORDER || action===C.ACT_CROSS_PAIR) accounts.push(ro(r.feed));
+    if (action===C.ACT_FILL_ORDER) {
+      check(!r.initialize && key(r.newState).some(Boolean),'A fill requires an existing AMM and a new state');
+      accounts.push(rw(r.venue));
+      payload=key(r.newState);
+    }
+    if (action===C.ACT_CROSS_PAIR) {
+      accounts.push(payer(r.payer2),rw(r.receipt2),rw(r.scratch2),rw(r.nf20),rw(r.nf21),rw(r.order2));
+      payload=key(r.lot);
+    }
+  }
+  if (action>=C.ACT_AMM_SWAP && action<=C.ACT_PARTITION_REDEEM) {
+    accounts.push({...rw(r.venue),signer:!!r.initialize});
+    if (action===C.ACT_PARTITION_REDEEM) accounts.push(ro(r.feed));
+    payload=key(r.newState);
+    if (action===C.ACT_PARTITION_MINT && r.initialize)
+      payload=concat(payload,le(r.strike,8),le(r.maturity,8));
+  }
+  if (isPerp(action) || action===C.ACT_PROP_AMM) {
+    const open=action===C.ACT_PERP_OPEN,prop=action===C.ACT_PROP_AMM;
+    check(!r.initialize || (asset===0 && !branch && (prop || action===C.ACT_PERP_LP)),
+      'Only a liquidity deposit initializes a venue');
+    accounts.push({...rw(r.venue),signer:!!r.initialize},ro(r.feed));
+    check(key(r.newState).some(Boolean),'Missing successor');
+    payload=r.newState;
+    if (prop && r.initialize) {
+      check(!terms.some(Boolean) && r.propConfig instanceof Uint8Array && r.propConfig.length===56);
+      const v=new DataView(r.propConfig.buffer,r.propConfig.byteOffset,56);
+      check(v.getBigUint64(0,true)<10000n && v.getBigUint64(8,true)<10000n && v.getBigUint64(16,true)<=10000n);
+      payload=concat(payload,r.propConfig);
+    } else if (isPerp(action) && action!==C.ACT_PERP_LP) {
+      accounts.push({...rw(r.lease),signer:open});
+      const next=open || branch===1?slot+BigInt(C.PERP_LEASE_SLOTS):0n;
+      check(unsigned(r.nextMaturity)===next,'Invalid lease successor');
+      payload=concat(payload,open?key(r.beneficiary):[],le(next,8));
+    }
+  }
+  // Priced covenant spends on otherwise unpriced paths bind a live
+  // observation. The presence of the price is public in the statement.
+  if (priceE6 && [C.ACT_SHIELD_TRANSFER,C.ACT_SHIELD_WITHDRAW,C.ACT_CREATE_ORDER,
+    C.ACT_CANCEL_ORDER,C.ACT_AMM_SWAP,C.ACT_PARTITION_MINT].includes(action)) accounts.push(ro(r.feed));
+  return tx(route,accounts,concat([IX_SETTLE_BASE+action],payload));
+}
+// Extract only public routing fields. The private tail never enters a packet.
+export function marketRoute(statement,ctx) {
+  const {action}=decodeStatement(statement);
+  check(isPerp(action) || action===C.ACT_PROP_AMM);
+  check(ctx.length===(action===C.ACT_PERP_LP?96:action===C.ACT_PROP_AMM?160:208));
+  const route={venue:ctx.slice(0,32),initialize:!ctx.subarray(32,64).some(Boolean),newState:ctx.slice(64,96)};
+  if (action===C.ACT_PROP_AMM) route.propConfig=ctx.slice(96,152);
+  else if (action!==C.ACT_PERP_LP) {
+    route.lease=ctx.slice(96,128);
+    route.beneficiary=ctx.slice(160,192);
+    route.nextMaturity=new DataView(ctx.buffer,ctx.byteOffset).getBigUint64(200,true);
+  }
+  return route;
+}
+export function continueStage1(route) {
+  return tx(route,[rw(route.scratch),ro(route.cone),rw(route.receipt)],Uint8Array.of(IX_STAGE1));
+}
+export function packetPlan(statement,proof,route) {
+  check(verifySpliff(statement,proof),'Refusing invalid proof');
+  const writes=stage(proof,route);
+  return {createScratch:createScratch(route),writes,seal:seal(route),
+    stage1:verifyStage1(statement,route),
+    continueStage1:Array.from({length:Math.ceil(C.SPLIFF_M/C.STAGE1_ROWS)},()=>continueStage1(route)),
+    stage2:verifyStage2(route),continueStage2:Array.from({length:C.STAGE2_PARTS-1},()=>verifyStage2(route)),
+    settlement:settlement(statement,route)};
+}
+const loader='BPFLoaderUpgradeab1e11111111111111111111111';
+export async function compareElf(elf,dump) {
+  const header=new DataView(elf.buffer,elf.byteOffset,elf.length);
+  check(elf.length>=120 && header.getUint32(0)===0x7f454c46 && elf[4]===2 && elf[5]===1 &&
+    header.getUint16(16,true)===3 && header.getUint16(18,true)===247 &&
+    header.getUint32(48,true)===3,'Select an sBPFv3 ELF64 file');
+  const info=dump?.result?.value;
+  check(info?.owner===loader && info.executable===false && info.data?.[1]==='base64',
+    'Expected a base64 ProgramData account');
+  const raw=un64(info.data[0]);
+  check(raw.length>=PROGRAMDATA && new DataView(raw.buffer).getUint32(0,true)===3 &&
+    raw[12]<=1,'Invalid ProgramData header');
+  const body=raw.subarray(PROGRAMDATA);
+  // Upgradeable deployments can reserve zero-filled space beyond the ELF.
+  const local=hex(await hash(elf)), remote=hex(await hash(body.subarray(0,elf.length)));
+  const matches=local===remote && body.length>=elf.length && !body.subarray(elf.length).some(Boolean);
+  return {local,remote,matches,upgradeable:!!raw[12]};
+}
+export async function rpc(url,method,params) {
+  const endpoint=new URL(url);
+  check(endpoint.protocol==='https:' || (endpoint.protocol==='http:' && endpoint.hostname==='127.0.0.1'),
+    'Use an HTTPS RPC or local loopback');
+  const response=await fetch(endpoint,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method,params}),credentials:'omit',
+    signal:AbortSignal.timeout(8000),cache:'no-store',referrerPolicy:'no-referrer'});
+  check(response.ok,'RPC unavailable');
+  const data=await response.json();
+  check(!data.error && data.result?.value,'No account returned by RPC');
+  return data;
+}
+const address=a=>{check(/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(a),'Invalid account address');return a;};
+export const programData=(url,account)=>rpc(url,'getAccountInfo',[address(account),{encoding:'base64',commitment:'finalized'}]);
+const clockKey='SysvarC1ock11111111111111111111111111111111';
+const solFeed='ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d';
+export async function snapshot(url,pyth) {
+  const {result}=await rpc(url,'getMultipleAccounts',[[clockKey,address(pyth)],{encoding:'base64',commitment:'confirmed'}]);
+  const [clock,update]=result.value;
+  check(clock?.data?.[1]==='base64' && update?.data?.[1]==='base64' &&
+    update.owner==='rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ','Wrong receiver account');
+  const cv=new DataView(un64(clock.data[0]).buffer), raw=un64(update.data[0]), pv=new DataView(raw.buffer);
+  check(raw.length===PYTH_LEN && pv.getBigUint64(0,true)===PYTH_DISC && raw[FEED-1]===1 &&
+    hex(raw.subarray(FEED,PRICE))===solFeed,'Expected a fully verified SOL/USD update');
+  const time=Number(cv.getBigInt64(CLOCK_TIME,true)),pub=Number(pv.getBigInt64(PUBLISHED,true));
+  const slot=Number(cv.getBigUint64(0,true)),exp=pv.getInt32(EXP,true);
+  const price=pv.getBigInt64(PRICE,true), conf=pv.getBigUint64(CONF,true);
+  check(time>=pub && time-pub<=30 && Math.abs(Date.now()/1000-time)<60 && Number.isSafeInteger(slot),
+    'Stale Pyth or Clock data');
+  check([-8,-6].includes(exp) && price>0n && 100n*conf<=price,'Pyth confidence outside bounds');
+  const scale=exp===-8 ? 100n : 1n;
+  const priceE6=price/scale;
+  check(priceE6>0n,'Price rounds to zero');
+  return {slot:BigInt(slot),clock:time,priceE6,confE6:(conf+price%scale+scale-1n)/scale};
+}

@@ -1,0 +1,98 @@
+# smashies-keeper
+
+Off-chain Rust library and unsigned transaction planner for the Lean guest. GNU AGPL-3.0-only. Use synthetic funds and public test fixtures. The [proof ledger](../../docs/guide/AUDIT_AND_PROOFS.md) describes open soundness and custody questions. No composed security or constant-time guarantee is claimed.
+
+## Build and check
+
+Run from the workspace root with the pinned Lean dependencies already present. The build reads the generated `abi.rs`, the read-only parameter digests and row table in `smashies.so`, and scalar exports from `web/constants.js`. Use matching artifacts from the same checkout.
+
+```sh
+(cd lean && lake build smashies-cli && lake exe smashies-emit)
+cargo build --locked -p smashies-keeper
+cargo test --locked -p smashies-keeper -- --nocapture
+keeper=./target/debug/smashies-keeper
+"$keeper" --help
+```
+
+The tests use Node for the browser comparison and hashing the local CLI. They cache the deterministic public deposit relay and successful Lean PIR comparison in `target/`, keyed by the executable digest and inputs. The first run or a changed executable can take substantially longer. To repeat the expensive Lean computation, run `SMASHIES_REFRESH_PIR=1 cargo test --locked -p smashies-keeper --test sync epoch_authenticated -- --nocapture`. Every run executes the guest in a fresh LiteSVM bank and checks all 256 browser records.
+
+## Plan or resume
+
+Pass a version-1 `.smashrelay` containing only `version`, `statement` and `proof`. The latter two are lowercase hex for the 288-byte statement and 32,928-byte proof. Check the proof with `smashies-cli verify-proof-relay` before funding a run. Parsing only checks the envelope and frame structure. Never upload a private witness, policy or viewing key.
+
+```sh
+"$keeper" crank-plan job.smashrelay route.json --rent "$SCRATCH_RENT" > templates.json
+"$keeper" crank-plan job.smashrelay route.json --rpc "$RPC_URL" > next.json
+"$keeper" matcher-plan job.smashrelay route.json matcher.cone --rpc "$RPC_URL"
+"$keeper" crank-plan job.smashrelay route.json --abort --rpc "$RPC_URL"
+```
+
+The route file uses base58 account keys. Replace the example strings with your deployment's keys. Pin the cluster, guest, vault, shared pages and intended context independently.
+
+```json
+{
+  "program": "<program>",
+  "payer": "<uploader>",
+  "vault": "<vault>",
+  "scratch": "<fresh signing key>",
+  "vk": "<sealed key page>",
+  "cone": "<sealed cone page>",
+  "pyth": "<price update account>",
+  "venue": {"kind":"fill","order":"<order>","pool":"<registered pool>"},
+  "payload": "<32-byte successor commitment as lowercase hex>"
+}
+```
+
+Omit `payload` for empty instruction tails. Otherwise supply just the bytes after the opcode. The [wire reference](../../docs/guide/WIRE_SPEC.md#settlement-payloads-and-account-order) gives the preimages and byte order. The planner derives the receipt, two spent addresses, reserve authority and classic token program. Set `signing_receipt` to use an already allocated, program-owned, zero-initialized 496-byte signing account. Fresh venue accounts also require advance allocation.
+
+| Statement action | Venue kind and fields | Payload bytes |
+|---|---|---|
+| 1, 3 | `cash` with wallet, reserve, mint | 0 |
+| 2 | `transfer` | 0 |
+| 4, 6 | `order` with order | 0 |
+| 5 | `fill` with order, pool | 32 |
+| 7 | `cross` with order, other_payer, other_receipt, other_scratch, other_spent (two keys), other_order | 32 |
+| 8, 9, 10, 11, 15 | `market` with market, fresh (boolean) | 32, or 48 on first mint and 88 on first PropVault liquidity |
+| 12, 13, 14 | `position` with market, lease | 72 on open, otherwise 40 |
+
+Include `pyth` for 5, 7, 10–15 and priced 2, 3, 4, 6, 8, 9. A cross needs the other party's independently prepared receipt and signature. A custom PropVault start adds the read-only registered vault before the optional System Program. Its policy, registry and sealed matcher digests must agree. Use a free kind-2 uploader PDA to install the matcher. The planner checks row boundaries against the guest, prefunds rent, continues contiguous writes and resumes 512-row validation from the page hash field.
+
+Offline planning assumes fresh scratch and ready shared pages. Pass rent for 1,638,680 bytes in lamports. `packets[].unsigned` is base64 SIMD-0296 v1 with zero signature slots and a 4,096-byte signed limit. Zero-blockhash templates require a new blockhash before signing. Supply `--hashes FILE` after rent for one base58 recent blockhash per line in transaction order. Duplicate messages are rejected in this mode.
+
+RPC mode uses curl for read-only JSON-RPC at confirmed commitment. Choose a trusted endpoint. Only `next` carries a recent blockhash. Verify its expiry, sign externally, confirm and replan after each submission. Repeated continuations need distinct recent blockhashes. No network signing, system deployment or cluster feature activation is assumed.
+
+`resume_crank` reads chain progress after every confirmed step. A transport can instead emit the remaining plan and return immediately. Stop on a disagreement in prefix, owner, hash, status or cursor. Resolve uncertain submissions before retrying. Stage proofs in advance for exact-slot routes. The last priced step checks live Clock and Pyth again. There is no guarantee of inclusion in the required slot.
+
+Settlement refunds scratch and receipt automatically. `Spent` means both records exist and temporary accounts are gone. Check actual outputs to distinguish competing spends. For abandoned initialized pages the explicit abort plan refunds the uploader and includes the linked receipt when present. It cannot close an empty System-created allocation before its first proof write.
+
+## Reactive jobs
+
+`triggers::watch` reads a vault, Pyth and Clock in one snapshot. Only full PriceUpdateV2 reports from the configured receiver and feed qualify. Exponents −6 and −8 follow guest rounding. Age is inclusive through 30 seconds. `BlindQueue::tick` matches the public observation and retires conflicting spends after a successful callback. Return an error for unconfirmed submissions. Persist accepted relays separately and reload them after restart.
+
+`Policy::evaluate` selects a Limit or OCO branch, schedules a DCA successor, or calculates marked equity using signed funding, rounded gross notional and the 500 bps maintenance rule. Heartbeats extend to slot + 60. Expiry starts strictly after maturity. Set the policy window to cover the intended expiry. Use a new job with the updated generation, remaining slices or lease after a successful transition. The prover still checks private amounts, beneficiary, slippage and openings.
+
+For local enclave jobs, verify the platform evidence and freshness challenge in an implementation of `QuoteVerifier`. Both local and registered jobs bind the platform, expected image and derived address with `SHA256(0x3c || platformLE8 || measurement48 || address2096)`. Pass the same platform ID (1–3) and 48-byte measurement to `Bundle::seal` and `Runner::attest`. Recreate any local bundles sealed without the platform word. `Runner::attest` requires the verifier to succeed. A test verifier exercises the boundary. Hardware verification, key protection, rollback resistance and trusted inputs remain the host's responsibility.
+
+`Bundle::seal` delivers a fresh random 32-byte secret with the 3,088-byte stealth ciphertext. Its local AES-256-GCM-SIV envelope uses a fresh 12-byte nonce and the binding as associated data. Plaintext is a little-endian u32 policy length, JSON policy and opaque job bytes. Keep execution and the `Runner::tick` callback inside the measured process. Only invoke the prover on a qualifying observation. Export only the resulting public relay. This wrapper is independent of the existing relay wire. Avoid logging secrets or accepting arbitrary host-supplied hypothetical prices. Timing can disclose eligibility.
+
+## Private sync and HTTP
+
+```sh
+"$keeper" stealth-unseal view.key delivery.bin secret.bin diversifier.bin
+"$keeper" build-epoch commitments.bin notes.epoch root.bin
+./lean/.lake/build/bin/smashies-cli pir-sync 173 root.bin notes.epoch
+"$keeper" tachyon-prove-gap spent.bin "$NF_HEX"
+"$keeper" serve --bind 127.0.0.1:0 --epoch 7 root.bin notes.epoch --spent spent.bin --inbox ./inbox
+```
+
+Files are binary. Use exactly 256 concatenated 32-byte commitments and any number of concatenated 32-byte spent keys. Unsealing takes a 32-byte viewing key and writes a 32-byte secret and 16-byte diversifier to new files. Pin a trusted root independently before accepting records. Repeat `--epoch ID ROOT EPOCH` to load additional epochs. The listener prints its bound address and serves one bounded request per connection. Use local access or a trusted gateway with authentication, quotas, TLS and time limits.
+
+| Request | Result |
+|---|---|
+| GET `/health` | JSON availability |
+| GET `/epoch/7` | 180,224 bytes, 256 records of 704 bytes each |
+| POST `/pir-query` | Binary masked response described below |
+| GET `/tachyon-gap/<nf_hex>` | JSON root, depth, index, 33-byte little-endian lo and hi, bottom-up sibling hashes. HTTP 409 for a spent key. This direct lookup reveals the key. |
+| POST `/relay` | Strict public relay JSON. HTTP 202 after idempotent local publication under its content digest. No signing or execution. |
+
+POST requests require Content-Length. The local PIR transport uses little-endian u64 epoch ID, one rotation byte, then setup polynomials a and b and the masked query. Each polynomial is 256 canonical little-endian u32 residues. Each of 704 responses has the full polynomial u = row × a and one u32 value = row · query − (row × b)[rotation] modulo P_LS. Use fresh client randomness and never reuse a rotation under the same setup. Keep the index, secret and mask client-side. Authenticate the recovered record with `verify_shard`. The direct epoch endpoint serves the identical packed bytes used by Lean and the browser.

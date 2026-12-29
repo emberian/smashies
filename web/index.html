@@ -1,0 +1,324 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0c0e0f">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self' https: http://127.0.0.1:*; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Smashies · Shielded wallet</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="styles.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header><div class="shell bar">
+  <a href="#vault" class="brand"><img src="mark.svg" width="38" height="38" alt="">Smashies</a>
+  <nav aria-label="Workspace">
+    <a href="#vault"><i data-icon="vault"></i>Vault</a>
+    <a href="#studio"><i data-icon="tune"></i>Studio</a>
+    <a href="#perps"><i data-icon="pulse"></i>Perps</a>
+    <a href="#venues"><i data-icon="market"></i>Venues</a>
+    <a href="#privacy"><i data-icon="key"></i>Privacy</a>
+    <a href="#elf"><i data-icon="shield"></i>Verify ELF</a>
+  </nav>
+  <span class="local"><span class="dot on"></span> Local sandbox</span>
+</div></header>
+<main class="shell">
+  <section id="vault">
+    <div class="heading"><div><span class="tag">Wallet <em>/</em> <span id="identity"></span></span><h1>Shielded vault</h1></div>
+      <div class="actions"><button id="backupOpen"><i data-icon="key"></i>Vault backup</button><a class="button primary" href="#studio"><i data-icon="plus"></i>New order</a></div>
+    </div>
+    <div class="layout">
+      <article class="hero">
+        <div class="heroTop">
+          <div><div class="row">Available A <button class="icon" id="hide" aria-label="Hide balances"><i data-icon="eye"></i></button></div>
+          <div id="total" class="amount"></div>
+          <span class="chip"><i data-icon="lock"></i>Shielded notes</span></div>
+          <img class="model" src="pig.svg" alt="Wireframe piggybank on an isometric grid">
+        </div>
+        <div class="gauge"><div class="spread"><b><i data-icon="pulse"></i>Merkle anchor</b><small>SHA-256 · 4-ary</small></div>
+        <code id="anchor"></code></div>
+      </article>
+      <article>
+        <div class="spread"><h2>Commitment tree</h2><span class="counter">Depth 7</span></div>
+        <svg class="tree" viewBox="0 0 344 102" role="img" aria-label="Four child nodes per parent node">
+          <path d="M172 11V30M43 54V30H301V54M129 54V30M215 54V30"/>
+          <g id="branches"></g>
+          <rect class="root" x="166" y="5" width="12" height="12" rx="2"/>
+        </svg>
+        <div class="spread"><b>Committed leaves</b><code id="leafCount"></code></div>
+        <div class="spread"><b>Spent nullifiers</b><code id="spentCount"></code></div>
+        <p class="help">Sample funds live in this tab. Save an encrypted backup before reloading.</p>
+      </article>
+    </div>
+    <article class="assets">
+      <div class="spread"><h2>Available notes <span id="count" class="counter"></span></h2><small>Local openings</small></div>
+      <div class="scroll" tabindex="0" role="region" aria-label="Available notes"><table><thead><tr><th>Asset</th><th>Value</th><th>Commitment · cm</th><th>Nullifier · nf</th><th>Leaf</th><th>Path</th></tr></thead><tbody id="balances"></tbody></table></div>
+    </article>
+  </section>
+
+  <section id="studio" hidden>
+    <div class="heading"><div><span class="tag">ZK-SPLIFF <em>/</em> SPLF v2</span><h1>Private order studio</h1></div>
+      <div class="actions"><span class="chip" id="computeTier" role="status">Checking compute…</span>
+        <button id="feedOpen"><i data-icon="pulse"></i><span id="spot"></span></button></div>
+    </div>
+    <div class="layout studio">
+      <article>
+        <div class="spread"><h2>Sell A for B</h2><small>Fill preview</small></div>
+        <form id="order">
+          <div class="segmented" id="kinds"><button type="button" data-kind="limit">Limit</button><button type="button" data-kind="oco">OCO</button><button type="button" data-kind="dca">DCA</button></div>
+          <div class="pair">
+            <label>Lock · A<input id="locked" inputmode="decimal" value="1" required></label>
+            <label>Min. out per fill · B<input id="minOut" name="min_out" inputmode="decimal" value="40" required></label>
+            <label>Low price · USD<input id="lo" name="lo_e6" inputmode="decimal" value="160" required></label>
+            <label>High price · USD<input id="hi" name="hi_e6" inputmode="decimal" value="170" required></label>
+          </div>
+          <div class="pair" id="alternate" hidden>
+            <label>Second low · USD<input id="altLo" inputmode="decimal" value="140"></label>
+            <label>Second high · USD<input id="altHi" inputmode="decimal" value="150"></label>
+          </div>
+          <div class="pair" id="schedule" hidden>
+            <label>Slice · A<input id="slice" inputmode="decimal" value="0.25"></label>
+            <label>Interval · slots<input id="interval" inputmode="numeric" value="9000"></label>
+          </div>
+          <div class="pair">
+            <label>Max confidence · bps<input id="maxConf" name="max_conf_bps" inputmode="numeric" value="15" required></label>
+            <label>Max slippage · bps<input id="slip" inputmode="numeric" value="50" required></label>
+          </div>
+          <label>Expiry slot<input id="expiry" inputmode="numeric" value="400216000" required></label>
+          <div class="info spread"><span>AMM quote per fill</span><code id="estimate"></code></div>
+          <button class="primary wide" id="prove"><i data-icon="spark"></i>Prove &amp; verify fill</button>
+        </form>
+        <div class="receipt" aria-live="polite">
+          <div class="spread"><b id="proofState">Ready to prove</b><span id="time"></span></div>
+          <p id="stats">Uses a local copy of your notes. No funds move.</p>
+          <small id="workerState">Checking Lean test vector…</small>
+          <output id="verdict"></output>
+        </div>
+      </article>
+      <article>
+        <div class="spread"><h2>SecretLut2D</h2><small id="enabled"></small></div>
+        <p>Set the allowed fills. Each row spans 9,000 slots. Columns group Pyth confidence in basis points, capped at 15.</p>
+        <div id="branchesOco" class="segmented" hidden>
+          <button data-branch="0">First branch</button><button data-branch="1">Second branch</button>
+        </div>
+        <div class="gridLabel"><small>Time ↓</small><small>Volatility →</small></div>
+        <div id="matrix" aria-label="Time by volatility, 16 by 16"></div>
+        <div class="spread"><div class="row key"><span>Allow</span><span>Block</span><span>Current</span></div><code id="selected"></code></div>
+        <div class="receipt actions"><button id="reset">Allow all</button><button id="block">Block all</button><button id="volatile">Block 12+ bps</button></div>
+      </article>
+    </div>
+    <article class="exports" id="exports" hidden>
+      <div class="spread"><h2>Proof &amp; handoff</h2><div class="actions"><button id="verify">Verify again</button><button id="tamper">Test 1-byte edit</button></div></div>
+      <p id="orderId"></p>
+      <p class="help">Research preview only. Verification does not yet prove the full private computation. The preview debits a simulated AMM on a local copy. Use test notes only.</p>
+      <div class="actions"><button id="relay" class="primary"><i data-icon="down"></i>Proof only · .smashrelay</button>
+        <button id="packets">Unsigned v1 packets</button><button id="delegate">Delegate · .minismash</button></div>
+      <p class="help">Proof only includes the public statement and proof. The delegated opening reveals amounts, price bands and tables. Share it only with a trusted keeper.</p>
+    </article>
+    <article class="exports">
+      <h2>Check a relay</h2>
+      <div class="actions"><input aria-label="Relay file" id="relayFile" type="file" accept=".smashrelay"><button id="checkRelay">Verify locally</button></div>
+      <output id="relayResult"></output>
+    </article>
+  </section>
+
+  <section id="perps" hidden>
+    <div class="heading"><div><span class="tag">ShieldedPerpMarket <em>/</em> Sample marks</span><h1>Cross-margin desk</h1></div>
+      <span class="chip" id="leaseStatus">No live lease</span></div>
+    <div class="layout studio">
+      <article>
+        <h2><i data-icon="pulse"></i> Private position</h2>
+        <fieldset id="entry">
+          <div class="segmented" id="sides">
+            <button data-side="long" aria-pressed="true">Long</button><button data-side="short" aria-pressed="false">Short</button>
+            <button data-side="hedged" aria-pressed="false">Hedged</button>
+          </div>
+          <div class="pair"><label>Collateral · A<input id="collateral" inputmode="decimal" value="2"></label>
+            <label>Maximum gain · A<input id="cap" inputmode="decimal" value="5"></label></div>
+          <label>Gross leverage <strong id="leverageLabel">5×</strong><input id="leverage" type="range" min="1" max="20" value="5"></label>
+          <div class="spread"><small>1×</small><small>10×</small><small>20×</small></div>
+        </fieldset>
+        <div class="pair"><label>Mark · E6 decimal<input id="mark" value="164.2" inputmode="decimal"></label>
+          <label>Slot<input id="perpSlot" inputmode="numeric" value="400000000"></label></div>
+        <div id="perpDetails" class="info"></div>
+        <button class="primary wide" id="openPerp">Prove open</button>
+        <div id="liveActions" hidden>
+          <button class="primary wide" id="rollPerp">Prove solvency heartbeat</button>
+          <div class="actions"><button id="cashPerp">Close to cash</button><button id="expirePerp">Settle expired lease</button></div>
+        </div>
+        <output id="perpResult" aria-live="polite"></output>
+        <div class="actions" id="perpExports" hidden><button id="perpRelay">Export relay</button><button id="perpPackets">Unsigned v1 packets</button></div>
+      </article>
+      <article class="payoff">
+        <div class="spread"><h2>Reserved payoff</h2><small>Cash · A</small></div>
+        <div class="pair metrics"><div><small>Trader equity</small><strong id="equity">—</strong></div>
+          <div><small>LP return</small><strong id="lpBack">—</strong></div></div>
+        <svg viewBox="0 0 450 238" role="img" aria-label="Trader equity in green and LP return in blue versus mark price">
+          <path class="guides" d="M18 20H432M18 65H432M18 110H432M18 155H432M18 200H432"/>
+          <path id="traderLine"/><path id="lpLine"/><path id="markLine"/>
+          <text x="18" y="226">0</text><text id="axisMid" x="225" y="226" text-anchor="middle"></text>
+          <text id="axisEnd" x="432" y="226" text-anchor="end"></text>
+        </svg>
+        <div class="info" id="identityLine"></div>
+        <p>Move the mark after opening to inspect both legs. The heartbeat checks 5% of gross exposure and resets the entries for a new 60-slot lease. Expiry starts one slot after maturity.</p>
+        <p class="help">This fork uses sample prices and zero funding. Public fields include the branch, beneficiary commitment, mark and maturity. Size and direction stay in the local opening. Transcript verification alone cannot guarantee secrecy or authorize payment.</p>
+      </article>
+    </div>
+  </section>
+
+  <section id="privacy" hidden>
+    <div class="heading"><div><span class="tag">Wallet <em>/</em> Local research tools</span><h1>Private delivery &amp; sync</h1></div></div>
+    <div class="layout studio">
+      <article>
+        <h2><i data-icon="key"></i> Diversified stealth</h2>
+        <p>Generate a recipient address, seal a random 32-byte test message and recover its diversifier with one viewing key.</p>
+        <div class="actions"><button id="addressGen" class="primary">New address</button><button id="addressSave" disabled>Save address</button></div>
+        <output id="stealthStatus"></output>
+        <div class="actions"><button id="stealthSeal" disabled>Seal message</button><button id="stealthOpen" disabled>Decapsulate</button>
+          <button id="stealthEdit" disabled>Test edit</button></div>
+        <output id="deliveryResult"></output>
+        <p class="help">The viewing key lives only in this tab. The ring experiment makes no security-level or sender-authentication claim.</p>
+      </article>
+      <article>
+        <h2><i data-icon="radar"></i> EpochPIR sync</h2>
+        <p>Query one of 256 shards. The client checks seven levels of a 4-ary path against a pinned root.</p>
+        <div class="pair"><label>Shard set<select id="shardSet"><option value="notes" selected>Notes</option><option value="gaps">Sorted gaps</option><option value="file">Local file</option></select></label>
+          <label>Index · 0–255<input id="shard" inputmode="numeric" value="2"></label></div>
+        <div id="externalEpoch" hidden>
+          <label>Epoch · 256 packed records<input id="epochFile" type="file" accept=".bin,.epoch"></label>
+          <label>Independent root · 64 hex digits<input id="epochRoot" maxlength="64" autocomplete="off" spellcheck="false"></label>
+        </div>
+        <div class="actions"><button id="sync" class="primary">Retrieve &amp; verify</button><button id="badSync">Test edited reply</button></div>
+        <output id="syncResult"></output>
+        <p class="help">Both sides run locally. Notes and gaps use sample roots. For a file, obtain the finalized root independently. Failure sends no retry.</p>
+      </article>
+    </div>
+    <article class="exports" id="scanBench">
+      <div class="spread"><h2><i data-icon="pulse"></i> Local performance</h2><span class="chip" id="scanTier">Checking compute…</span></div>
+      <p>Scan synthetic announcements with a fresh viewing key. Compare GPU results with the CPU and verify three sealed messages.</p>
+      <button id="benchmark">WebGPU / SIMD benchmark &amp; 16,384-note stealth scan</button>
+      <output id="benchmarkResult" aria-live="polite"></output>
+      <p class="help">Timings include transfers and decoding. A trial result still needs a full delivery check.</p>
+    </article>
+    <article class="exports">
+      <div class="spread"><h2><i data-icon="lock"></i> Pay to a secret program</h2><span class="chip">Agent covenant</span></div>
+      <p>Bind an agent’s note to an action, the whole-note cap, an inclusive slot window and the first <a href="#studio">Studio regime table</a>.</p>
+      <div class="pair"><label>Allowed action<select id="covAction"></select></label><label>Confidence limit · bps<input id="covConf" value="15" inputmode="numeric"></label>
+        <label>Spend cap · A<input id="covCap" inputmode="decimal" value="3"></label><label>Test note · A<input id="covValue" inputmode="decimal" value="2"></label>
+        <label>First slot<input id="covFirst" inputmode="numeric" value="400000000"></label><label>Last slot<input id="covLast" inputmode="numeric" value="400216000"></label></div>
+      <div class="actions"><button class="primary" id="covMake">Build &amp; check</button><button id="covProve">Prove test transfer</button></div>
+      <output id="covResult"></output>
+      <p class="help">Test transfers spend a sample note on a separate fork. The host checks the secret rule. Production enforcement and observation authentication remain open.</p>
+    </article>
+  </section>
+
+  <section id="venues" hidden>
+    <div class="heading"><div><span class="tag">Local simulation</span><h1>Venues</h1></div></div>
+    <div class="layout studio">
+      <article><h2>Constant-product pool</h2><p id="reserves"></p>
+        <label>Direction<select id="direction"><option value="0" selected>A → B</option><option value="1">B → A</option></select></label>
+        <div class="pair"><label>Pay<input id="pay" value="0.1" inputmode="decimal"></label><label>Minimum received<input id="minimum" value="0.001" inputmode="decimal"></label></div>
+        <div class="info spread">Quoted output <code id="quote"></code></div>
+        <button class="primary wide" id="exchange">Swap local notes</button><output id="poolResult"></output>
+      </article>
+      <article><h2>Outcome pairs</h2><p>Split A collateral into equal YES and NO notes, or recombine matching pairs for A.</p>
+        <div id="outcomes" class="info"></div><label>Pairs<input id="pairs" value="5" inputmode="decimal"></label>
+        <div class="actions"><button id="mint">Mint pair</button><button id="redeem">Redeem pair</button></div>
+        <output id="claimResult"></output>
+      </article>
+    </div>
+    <div class="heading"><div><span class="tag">Public LP <em>/</em> Private inventory</span><h1>PropVault</h1></div>
+      <span class="chip">Single-slot rehearsal</span></div>
+    <div class="layout studio">
+      <article>
+        <h2>Anti-split impact</h2>
+        <div class="pair">
+          <label>Prior flow · atoms<input id="flow" value="10" inputmode="numeric"></label>
+          <label>Impact · bps / atom<input id="rate" value="1" inputmode="numeric"></label>
+          <label>First output · atoms<input id="q1" value="20" inputmode="numeric"></label>
+          <label>Second output · atoms<input id="q2" value="30" inputmode="numeric"></label>
+        </div>
+        <div class="bars"><div>Naive split <meter id="naiveBar" min="0"></meter><code id="naive"></code></div>
+          <div>Window split <meter id="splitBar" min="0"></meter><code id="windowSplit"></code></div>
+          <div>Single fill <meter id="singleBar" min="0"></meter><code id="single"></code></div></div>
+        <output id="impactResult"></output>
+        <p class="help">Compare exact impact numerators before rounding. Same direction, same slot. Naive per-fill squares discard the cross term.</p>
+      </article>
+      <article>
+        <h2>Quote &amp; drawdown</h2>
+        <div class="pair">
+          <label>Pyth age · seconds<input id="age" value="15" inputmode="numeric"></label>
+          <label>Stale · centi-bps / s<input id="stale" value="50" inputmode="numeric"></label>
+          <label>Peak NAV<input id="peak" value="10000" inputmode="numeric"></label>
+          <label>Current NAV<input id="currentNav" value="9700" inputmode="numeric"></label>
+          <label>Max drawdown · bps<input id="dd" value="500" inputmode="numeric"></label>
+          <label>Max fairness gap · bps<input id="fair" value="150" inputmode="numeric"></label>
+        </div>
+        <output id="riskResult"></output>
+        <p class="help">Sample A → B at 1.00 with 5 bps base spread, 7 bps confidence and 3 bps inventory skew. NAV shown in B atoms, before token rounding.</p>
+      </article>
+    </div>
+    <article class="exports">
+      <h2>Custom matcher</h2>
+      <p>Check the row layout, wires and signed weights of a local .cone file. Pin its SHA-256 digest for a sample PropVault configuration.</p>
+      <label>Matcher file<input id="coneFile" type="file" accept=".bin,.cone"></label>
+      <div class="actions"><button id="pinCone" class="primary">Validate &amp; pin</button><button id="defaultCone">Save reference .cone</button><button id="configSave" disabled>Save 56-byte config</button></div>
+      <output id="pinStatus"></output>
+      <p class="help">A digest identifies the matcher bytes. It cannot establish safe trading behavior. The proof worker uses the reference circuit.</p>
+    </article>
+    <p>These local swaps and pair operations update the sample vault. They do not submit transactions.</p>
+  </section>
+
+  <section id="elf" hidden>
+    <div class="heading"><div><span class="tag">Deployment <em>/</em> sBPFv3</span><h1>Verify ELF</h1></div></div>
+    <div class="layout">
+      <article>
+        <h2>Compare program bytes</h2>
+        <label>Local build · target/deploy/smashies.so<input type="file" id="elfFile" accept=".so"></label>
+        <label>ProgramData account · getAccountInfo JSON<input type="file" id="dump" accept=".json"></label>
+        <details><summary>Or read a ProgramData account from RPC</summary>
+          <label>RPC URL<input id="rpc" type="url" placeholder="https://"></label>
+          <label>ProgramData address<input id="program" spellcheck="false"></label>
+        </details>
+        <button id="compare" class="primary wide">Compare SHA-256</button>
+        <output id="elfResult"></output>
+      </article>
+      <article><h2>Byte comparison</h2><p>The local file stays on this device. Choose a base64 ProgramData dump or request one finalized account over RPC.</p>
+        <p>A match covers the ELF and zero padding. Check the account address and upgrade authority independently.</p>
+      </article>
+    </div>
+  </section>
+  <footer><span>Research build · Test assets only · The verifier checks four slot projections.</span><a href="README.md">Protocol notes ↗</a></footer>
+</main>
+<dialog id="backupDialog">
+  <div class="spread"><h2>Encrypted vault</h2><button class="quiet close">Close</button></div>
+  <p>AES-256-GCM protects your note openings and key. Use at least 12 characters and keep the passphrase safe.</p>
+  <label>Passphrase<input id="password" type="password" autocomplete="off"></label>
+  <button id="backup" class="primary wide">Download backup</button>
+  <label>Restore from file<input type="file" id="restoreFile"></label>
+  <button id="restore" class="wide">Replace local vault</button>
+  <output id="backupStatus"></output>
+</dialog>
+<dialog id="noteDialog">
+  <div class="spread"><h2 id="noteTitle">Note</h2><button class="quiet close">Close</button></div>
+  <p id="noteInfo"></p><div id="path"></div>
+  <label>Split off<input id="splitAmount" inputmode="decimal" value="0.1"></label>
+  <button id="split" class="primary wide">Split local note</button><output id="splitResult"></output>
+</dialog>
+<dialog id="feedDialog">
+  <div class="spread"><h2>Pyth observation</h2><button class="quiet close">Close</button></div>
+  <p id="obs"></p><label>RPC URL<input id="feedRpc" type="url" placeholder="https://"></label>
+  <label>SOL/USD PriceUpdateV2 address<input id="feed" spellcheck="false"></label>
+  <div class="actions"><button id="watch" class="primary">Fetch snapshot</button><button id="offline">Use sample</button></div>
+  <output id="feedResult"></output>
+</dialog>
+<dialog id="delegateDialog">
+  <div class="spread"><h2>Private opening</h2><button class="quiet close">Close</button></div>
+  <p>This file discloses the private policy, amounts, inbox and both tables. Anyone with a copy can read them. The wallet key stays on this device.</p>
+  <button id="export" class="wide">Download .minismash</button>
+</dialog>
+<div id="notice" role="status" hidden></div>
+</body>
+</html>

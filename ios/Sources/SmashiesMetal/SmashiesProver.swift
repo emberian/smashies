@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+import CryptoKit
+import Foundation
+
+@available(iOS 18, macOS 15, *)
+extension Fp3 {
+    static func scalar(_ x: Int128) -> Self {
+        let p = Int128(p61)
+        return Self(a: UInt64((x % p + p) % p), b: 0, c: 0)
+    }
+
+    func scaled(_ x: Int) -> Self {
+        let t = Self.scalar(Int128(x)).a
+        return Self(a: Self.mul61(a, t), b: Self.mul61(b, t), c: Self.mul61(c, t))
+    }
+
+    init(challenge: Data) {
+        self.init(
+            a: challenge.word(0) & Self.p61, b: challenge.word(8) & Self.p61,
+            c: challenge.word(16) & Self.p61)
+    }
+
+    var bytes: Data { H.le64(a) + H.le64(b) + H.le64(c) }
+}
+
+@available(iOS 18, macOS 15, *)
+public struct SmashiesProver: Sendable {
+    public enum Fixture: String, Sendable {
+        case limit, transfer
+
+        public func inputs() throws -> (statement: Data, witness: Data, seed: Data) {
+            guard let url = Bundle.module.url(forResource: rawValue, withExtension: "bin") else {
+                throw ProverError.invalid("missing public example")
+            }
+            let data = try Data(contentsOf: url)
+            try requireProof(data.count > C.statementBytes, "example size")
+            let statement = data.prefix(C.statementBytes)
+            return (
+                statement, Data(data.dropFirst(C.statementBytes)),
+                H.sha256(Data("public test vector".utf8), statement)
+            )
+        }
+    }
+
+    public struct Transcript: Sendable {
+        public let statement, proof: Data
+        public let proveMs, verifyMs: Double
+        public let usedGPU: Bool
+        public let active, scheduled, attempts: Int
+        public var digest: String { H.hexEncode(H.sha256(proof)) }
+    }
+
+    let engine: SmashiesMetalEngine
+    public init(engine: SmashiesMetalEngine = SmashiesMetalEngine()) { self.engine = engine }
+
+    public func prove(statement: Data, witness: Data) throws -> Data {
+        try measured(statement: statement, witness: witness).proof
+    }
+
+    public func prove(statement: SpliffStatement, witness: Witness) throws -> Data {
+        try run(statement, witness, Self.entropy()).proof
+    }
+
+    public func measured(statement: Data, witness: Data) throws -> Transcript {
+        try run(SpliffStatement.decode(statement), Witness(witness), Self.entropy())
+    }
+
+    private static func entropy() -> Data {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    }
+
+    /// Explicit entropy is for reproducible compatibility vectors only.
+    public static func proveWithSeed(
+        statement: Data, witness: Data, seed: Data,
+        engine: SmashiesMetalEngine = SmashiesMetalEngine()
+    ) throws -> Data {
+        try Self(engine: engine).proveWithSeed(statement: statement, witness: witness, seed: seed)
+    }
+
+    public func proveWithSeed(statement: Data, witness: Data, seed: Data) throws -> Data {
+        try proveWithSeed(statement: SpliffStatement.decode(statement), witness: Witness(witness), seed: seed)
+    }
+
+    public func proveWithSeed(statement: SpliffStatement, witness: Witness, seed: Data) throws -> Data {
+        try run(statement, witness, seed).proof
+    }
+
+    private func run(_ s: SpliffStatement, _ witness: Witness, _ seed: Data) throws -> Transcript {
+        let start = DispatchTime.now().uptimeNanoseconds
+        try requireProof(seed.count == 32, "seed length")
+        let statement = s.encode()
+        let cone = try ConeEvaluator.load()
+        let tr = try cone.buildTrace(statement: s, witness: witness)
+        let masks = (0..<32).map { Fp3(challenge: H.sha256(seed, Data([1]), H.le32(UInt32($0)))) }
+        var bank: [Int8] = []
+        for mask in masks { appendFp(mask, to: &bank) }
+        let packed = columns(tr.w)
+        var gpu = true
+        let u1 = try witnessRoot(packed, tr.scheduled, bank, H.sha256(seed, Data([0])), &gpu)
+        var proof = Data(C.proofMagic + [0, 0, 0])
+        proof.append(pack(u1, width: C.rootBits))
+        let t = H.sha256Tagged(C.tagFsU1, statement, proof)
+        let g = gram(columns(tr.v), tr.scheduled)
+        let j = Self.stream(t, blocks: 65536)
+        let y = try projection(j, packed, tr.scheduled)
+        let routes = cone.routes(tr, Fp3(challenge: H.sha256(t, Data([1]))))
+        let meta = metadata(g, y, routes)
+        let u2 = try commit(meta, H.sha256(seed, Data([6])), &gpu)
+        let root = pack(u2, width: C.rootBits)
+        proof.append(root)
+        let h = H.sha256Tagged(C.tagFsU2, t, root)
+        let alpha = PLSArithmetic.randomSmall(seed: Data([C.tagFsAlpha]) + h, count: 64 * C.spliffTau, base: 255)
+        let z = fold(tr, alpha)
+        let terminals = try rounds(&proof, cone, tr.active, h, z, alpha, g, y, j, masks)
+        let (bridge, targets) = SpliffVerifier.bridge(statement, proof, u1, u2, terminals.0, terminals.1)
+        let attempts = try openLeaf(statement, &proof, seed, z, meta, bank, bridge, targets, cone.cuts)
+        let built = DispatchTime.now().uptimeNanoseconds
+        try SpliffVerifier.verifyOrThrow(statement: statement, proof: proof)
+        let end = DispatchTime.now().uptimeNanoseconds
+        return Transcript(
+            statement: statement, proof: proof, proveMs: Double(built - start) / 1e6,
+            verifyMs: Double(end - built) / 1e6, usedGPU: gpu,
+            active: tr.active, scheduled: tr.scheduled, attempts: attempts)
+    }
+
+    static func stream(_ seed: Data, blocks: Int) -> [UInt64] {
+        var words = [UInt64]()
+        words.reserveCapacity(4 * blocks)
+        var input = Array(seed) + [0, 0, 0, 0]
+        for i in 0..<blocks {
+            for k in 0..<4 { input[seed.count + k] = UInt8(truncatingIfNeeded: i >> (8 * k)) }
+            SHA256.hash(data: input).withUnsafeBytes { bytes in
+                for k in 0..<4 {
+                    words.append(UInt64(littleEndian: bytes.loadUnaligned(fromByteOffset: k * 8, as: UInt64.self)))
+                }
+            }
+        }
+        return words
+    }
+
+    func pack(_ values: [UInt32], width: Int) -> Data {
+        var out = Data(capacity: values.count * width / 8)
+        let mask: UInt64 = (1 << width) - 1
+        var acc: UInt64 = 0
+        var bits = 0
+        for value in values {
+            acc |= (UInt64(value) & mask) << bits
+            bits += width
+            while bits >= 8 {
+                out.append(UInt8(truncatingIfNeeded: acc))
+                acc >>= 8
+                bits -= 8
+            }
+        }
+        return out
+    }
+
+    // Transpose each 64x64 tile, with row 0 in the low bit.
+    private func columns(_ rows: [UInt64]) -> [UInt64] {
+        var work = rows
+        var result = rows
+        for base in stride(from: 0, to: rows.count, by: 64) {
+            var mask: UInt64 = 0xffff_ffff
+            var shift = 32
+            while shift > 0 {
+                for i in stride(from: base, to: base + 64, by: 2 * shift) {
+                    for k in i..<(i + shift) {
+                        let t = ((work[k] >> shift) ^ work[k + shift]) & mask
+                        work[k] ^= t << shift
+                        work[k + shift] ^= t
+                    }
+                }
+                shift >>= 1
+                mask ^= mask << shift
+            }
+            for i in 0..<64 { result[512 * i + base / 64] = work[base + i] }
+        }
+        return result
+    }
+
+    private func commit(_ data: [Int8], _ seed: Data, _ gpu: inout Bool) throws -> [UInt32] {
+        let block = PLSArithmetic.prepareBlock(values: data.map(Int32.init), seed: seed)
+        let batch = try autoreleasepool { try engine.blockCommitBatch([block]) }
+        gpu = gpu && batch.usedGPU
+        return batch.roots[0]
+    }
+
+    private func layer(_ data: [Int8], _ used: Int, _ seed: Data, _ gpu: inout Bool) throws -> [Int8] {
+        var out: [Int8] = []
+        let count = (data.count + 63999) / 64000
+        // Bound simultaneous MTLBuffers while preserving all block counters and blinders.
+        for base in stride(from: 0, to: count, by: 3) {
+            let blocks = (base..<min(base + 3, count)).map { i in
+                let start = i * 64000
+                let end = min(data.count, start + 64000)
+                return PLSArithmetic.prepareBlock(
+                    values: data[start..<end].map(Int32.init),
+                    seed: seed + H.le32(UInt32(i)), used: min(64000, max(0, used - start)))
+            }
+            let batch = try autoreleasepool { try engine.blockCommitBatch(blocks) }
+            gpu = gpu && batch.usedGPU
+            for root in batch.roots {
+                for x in root { appendDigits(Int(PLSArithmetic.centered(x)), 8, to: &out) }
+            }
+        }
+        return out
+    }
+
+    private func witnessRoot(
+        _ packed: [UInt64], _ scheduled: Int, _ bank: [Int8],
+        _ seed: Data, _ gpu: inout Bool
+    ) throws -> [UInt32] {
+        var data: [Int8] = []
+        var x: Int8 = 0
+        var n = 0
+        data.reserveCapacity((64 * C.spliffM + 2) / 3)
+        for word in packed {
+            for i in 0..<64 {
+                x = 2 * x + Int8((word >> i) & 1)
+                n += 1
+                if n == 3 {
+                    data.append(x)
+                    n = 0
+                    x = 0
+                }
+            }
+        }
+        if n != 0 { data.append(x) }
+        let a = try layer(data, (scheduled * C.spliffM + 2) / 3, seed + Data([0]), &gpu)
+        let b = try layer(a, a.count, seed + Data([1]), &gpu)
+        return try commit(b + bank, seed + Data([2]), &gpu)
+    }
+
+    func appendDigits(_ value: Int, _ count: Int, to out: inout [Int8]) {
+        var x = value
+        for _ in 0..<count {
+            let r = (x + 7) % 15
+            let d = r + ((r >> 63) & 15) - 7
+            out.append(Int8(d))
+            x = (x - d) / 15
+        }
+    }
+
+    private func appendFp(_ x: Fp3, to out: inout [Int8]) {
+        for limb in [x.a, x.b, x.c] { appendDigits(Int(limb), 16, to: &out) }
+    }
+
+    private func gram(_ v: [UInt64], _ scheduled: Int) -> [Int] {
+        var g = [Int](repeating: 0, count: 4096)
+        for i in 0..<scheduled {
+            for j in i..<scheduled {
+                var dot = 0
+                for k in 0..<512 { dot += (v[512 * i + k] & v[512 * j + k]).nonzeroBitCount }
+                g[i * 64 + j] = dot
+                g[j * 64 + i] = dot
+            }
+        }
+        return g
+    }
+
+    private func projection(_ j: [UInt64], _ w: [UInt64], _ scheduled: Int) throws -> [Int] {
+        var y = [Int](repeating: 0, count: 64 * 256)
+        for i in 0..<scheduled {
+            var sq = 0
+            for row in 0..<256 {
+                var x = 0
+                for k in 0..<512 {
+                    let bits = w[512 * i + k]
+                    let p = 1024 * row + 2 * k
+                    x += (j[p] & bits).nonzeroBitCount - (j[p + 1] & bits).nonzeroBitCount
+                }
+                try requireProof(abs(x) <= 1687, "projection digit")
+                sq += x * x
+                y[256 * i + row] = x
+            }
+            try requireProof(sq <= 6552 * 6552, "projection norm")
+        }
+        return y
+    }
+
+    private func metadata(_ g: [Int], _ y: [Int], _ routes: [Fp3]) -> [Int8] {
+        var data: [Int8] = []
+        data.reserveCapacity(64000)
+        for i in 0..<64 {
+            for j in i..<64 { appendDigits(g[i * 64 + j], 5, to: &data) }
+        }
+        for x in y { appendDigits(x, 3, to: &data) }
+        for x in routes { appendFp(x, to: &data) }
+        return data
+    }
+
+    private func fold(_ tr: ConeEvaluator.Trace, _ alpha: [Int32]) -> [Int16] {
+        var z = [Int16](repeating: 0, count: C.spliffM * C.spliffTau)
+        for row in tr.w.indices {
+            let bits = tr.w[row]
+            for col in 0..<tr.scheduled {
+                let mask = -Int16((bits >> col) & 1)
+                for i in 0..<C.spliffTau {
+                    z[row * 14 + i] &+= Int16(alpha[14 * col + i]) & mask
+                }
+            }
+        }
+        return z
+    }
+
+    private func combine<T: FixedWidthInteger>(_ z: [T], _ coeff: [Int32]) -> [Int] {
+        (0..<(z.count / 14)).map { i in
+            var x = 0
+            for k in 0..<14 { x += Int(z[14 * i + k]) * Int(coeff[k]) }
+            return x
+        }
+    }
+
+    private func projectionTie(_ j: [UInt64], _ left: [Int], _ y: [Int], _ u: [Int]) throws {
+        for r in 0..<256 {
+            var sum = 0
+            for i in 0..<64 { sum -= y[256 * i + r] * u[i] }
+            for k in 0..<512 {
+                let p = 1024 * r + 2 * k
+                let a = j[p]
+                let b = j[p + 1]
+                for f in 0..<64 {
+                    sum += left[64 * k + f] * (Int((a >> f) & 1) - Int((b >> f) & 1))
+                }
+            }
+            try requireProof(sum == 0, "projection tie")
+        }
+    }
+
+    private func rounds(
+        _ proof: inout Data, _ cone: ConeEvaluator, _ active: Int, _ h: Data,
+        _ z: [Int16], _ alpha: [Int32], _ g: [Int], _ y: [Int], _ j: [UInt64],
+        _ masks: [Fp3]
+    ) throws -> (Fp3, Fp3) {
+        func draw(_ i: UInt8, _ n: Int) -> [Int32] {
+            PLSArithmetic.randomSmall(seed: h + Data([i]), count: n, base: 255)
+        }
+        let rho = draw(0, 14)
+        let sigma = draw(1, 14)
+        let lambda = Int(draw(2, 1)[0])
+        let left = combine(z, rho)
+        let right = combine(z, sigma)
+        let u = combine(alpha, rho)
+        let v = combine(alpha, sigma)
+        try projectionTie(j, left, y, u)
+        var claim: Int128 = 0
+        var leftOne = 0
+        var rightOne = 0
+        for i in 0..<64 {
+            let mask = (i - active) >> 63
+            leftOne += u[i] & mask
+            rightOne += v[i] & mask
+            var inner = lambda * g[65 * i]
+            for k in 0..<64 { inner += g[64 * i + k] * v[k] }
+            claim += Int128(inner) * Int128(u[i])
+        }
+        var xs = cone.evaluate(left, one: leftOne).map { Fp3.scalar(Int128($0)) }
+        var ys = cone.evaluate(right, one: rightOne).map { Fp3.scalar(Int128($0 + lambda)) }
+        var seed = h
+        var expected = Fp3.zero
+        var correction = Fp3.scalar(-claim)
+        var challenges: [Fp3] = []
+        for round in 0..<15 {
+            let m = masks[2 * round]
+            let n = masks[2 * round + 1]
+            let half = correction.scaled(1 << 60)
+            var a = half - m
+            var b = m + m - n
+            var c = n
+            let size = C.spliffM >> round
+            for i in stride(from: 0, to: size, by: 2) {
+                let x0 = xs[i]
+                let y0 = ys[i]
+                let dx = xs[i + 1] - x0
+                let dy = ys[i + 1] - y0
+                a = a + x0 * y0
+                b = b + dx * y0 + x0 * dy
+                c = c + dx * dy
+                xs[i + 1] = dx
+                ys[i + 1] = dy
+            }
+            try requireProof(a + a + b + c == expected, "sumcheck endpoints")
+            let msg = a.bytes + c.bytes
+            proof.append(msg)
+            seed = H.sha256Tagged(C.tagFsSumcheck, seed, msg)
+            let r = Fp3(challenge: seed)
+            challenges.append(r)
+            expected = a + r * (b + r * c)
+            correction = half + m * (r + r - Fp3.one) + n * (r * r - r)
+            for i in stride(from: 0, to: size, by: 2) {
+                xs[i / 2] = xs[i] + xs[i + 1] * r
+                ys[i / 2] = ys[i] + ys[i + 1] * r
+            }
+        }
+        let (weights, bias) = cone.adjoint(challenges)
+        var x = bias.scaled(leftOne)
+        var y = bias.scaled(rightOne) + Fp3.scalar(Int128(lambda))
+        for i in weights.indices {
+            x = x + weights[i].scaled(left[i])
+            y = y + weights[i].scaled(right[i])
+        }
+        try requireProof(x == xs[0] && y == ys[0] && x * y + correction == expected, "adjoint terminal")
+        let l = x + masks[30]
+        let r = y + masks[31]
+        proof += l.bytes + r.bytes + (expected - l * r).bytes
+        return (l, r)
+    }
+}

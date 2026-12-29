@@ -180,6 +180,33 @@ public enum EpochPir {
         )
     }
 
+    static func makeQuery(seed: Data, index: Int) -> (EncryptedMask, QueryPacket) {
+        let k = Int(SmashiesCrypto.sha256(seed)[0])
+        let z = smallPoly(seed: seed, label: 1)
+        let a = publicPoly(seed: seed, label: 2)
+        let publicA = publicPoly(seed: Data("smashies-epoch-public".utf8), label: 3)
+        let s = smallPoly(seed: seed, label: 4)
+        let mask = PLSArithmetic.ntt(
+            PLSArithmetic.ringProduct(PLSArithmetic.ntt(s), PLSArithmetic.ntt(publicA)),
+            inverse: true
+        )
+        let setup = encryptMask(a: a, z: z, mask: mask, err: smallPoly(seed: seed, label: 5))
+
+        let shiftedMask = negacyclicShift(mask, by: k)
+        let qErr = smallPoly(seed: seed, label: 6)
+        var query = [Int32](repeating: 0, count: 256)
+        for i in 0..<256 {
+            var v = PLSArithmetic.add(shiftedMask[i], PLSArithmetic.fromSigned(qErr[i]))
+            if i == index {
+                v = PLSArithmetic.add(v, PLSArithmetic.pirDelta)
+            }
+            query[i] = Int32(v)
+        }
+        let zWeights = rotationWeights(z: z, rotation: k)
+
+        return (setup, QueryPacket(rotation: k, query: query, zWeights: zWeights))
+    }
+
     /// Runs a complete blind EpochPIR retrieval + 7-level 4-ary SHA-256 vPIR Merkle check
     /// using the Metal `pls_epoch_pir_batch` kernel (or CPU fallback).
     public static func syncDatabase(
@@ -198,29 +225,9 @@ public enum EpochPir {
             return nil
         }
 
-        let k = Int(SmashiesCrypto.sha256(seed)[0])
-        let z = smallPoly(seed: seed, label: 1)
-        let a = publicPoly(seed: seed, label: 2)
-        let publicA = publicPoly(seed: Data("smashies-epoch-public".utf8), label: 3)
-        let s = smallPoly(seed: seed, label: 4)
-        let mask = PLSArithmetic.ntt(
-            PLSArithmetic.ringProduct(PLSArithmetic.ntt(s), PLSArithmetic.ntt(publicA)),
-            inverse: true
-        )
-        let setup = encryptMask(a: a, z: z, mask: mask, err: smallPoly(seed: seed, label: 5))
+        let (setup, request) = makeQuery(seed: seed, index: index)
         let prepared = prepareDatabase(shards: shards, mask: setup)
-
-        let shiftedMask = negacyclicShift(mask, by: k)
-        let qErr = smallPoly(seed: seed, label: 6)
-        var query = [Int32](repeating: 0, count: 256)
-        for i in 0..<256 {
-            var v = PLSArithmetic.add(shiftedMask[i], PLSArithmetic.fromSigned(qErr[i]))
-            if i == index {
-                v = PLSArithmetic.add(v, PLSArithmetic.pirDelta)
-            }
-            query[i] = Int32(v)
-        }
-        let zWeights = rotationWeights(z: z, rotation: k)
+        let k = request.rotation, query = request.query, zWeights = request.zWeights
 
         var vAtRot = [UInt32](repeating: 0, count: shardSize)
         for j in 0..<shardSize {

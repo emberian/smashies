@@ -1,51 +1,36 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Smashies Native iOS & Apple Silicon Prototype
 
-Native Swift 6 + Apple Silicon Metal (`MSL 3.0+`) implementation of the Smashies post-quantum lattice primitives, `SPLF` transcript verifier, blind `EpochPIR + vPIR` sync, withdrawal-disabled `COV1` offline agent covenants, `.smashdrop` NFC/iMessage/AirDrop codec, Secure Enclave vault, and SwiftUI iOS 17.4+ interface.
+Native Swift 6 + Apple Silicon Metal (`MSL 3.0+`) implementation of the Smashies post-quantum lattice primitives, 15-action `SPLF` prover and verifier, blind `EpochPIR + vPIR` sync, withdrawal-disabled `COV1` offline agent covenants, `.smashdrop` NFC/iMessage/AirDrop codec, Secure Enclave vault, and SwiftUI iOS 17.4+ interface.
 
 The package mirrors the protocol values it uses from the Lean ABI, opening, layout and keeper definitions. The keeper binding tag is `0x3C`. P-256 is confined to local seed wrapping. Simulator and test software wrapping provides no Secure Enclave protection. See the [review notes](AppStore/APP_STORE_REVIEW_NOTES.md) for the hardware boundary.
 
-## Package Architecture
+## Prove and verify
 
-```text
-ios/
-├── Package.swift                             # Swift 6 package (iOS 17+, macOS 14+)
-├── project.yml                               # XcodeGen spec (town.lunar.smashies + Drop Extension)
-├── App/
-│   └── SmashiesAppMain.swift                 # SwiftUI iOS 17.4+ host app mounting SmashiesRootView
-├── DropExtension/
-│   └── SmashiesDropExtensionViewController.swift # iMessage .smashdrop extension (town.lunar.smashies.drop)
-├── fastlane/
-│   ├── Appfile                               # Lunar Town LLC bundle ID + env team IDs (no PII)
-│   └── Fastfile                              # Headless CLI pipeline (generate, sim_build, testflight, release)
-├── Sources/
-│   ├── SmashiesMetal/
-│   │   ├── Shaders/SmashiesPLS.metal         # MSL 3.0 uint64 division-free P_LS kernels
-│   │   ├── PLSArithmetic.swift               # Bit-identical CPU reference (NTT, matVec, blockCommit)
-│   │   └── SmashiesMetalEngine.swift         # MTLDevice / MTLComputePipelineState host + CPU fallback
-│   ├── SmashiesCore/
-│   │   ├── SpliffConstants.swift             # Single-source constants & domain tags from SpliffAbi.lean
-│   │   ├── CryptoPrimitives.swift            # SHA-256, exact Mersenne-61 Fp3, 4-ary Merkle tree
-│   │   ├── DiversifiedStealth.swift          # 2,096-B address, 3,088-B ciphertext, FO re-encryption
-│   │   ├── EpochPir.swift                    # 704-B shard vPIR + 256-record EpochPIR + Tachyon gaps
-│   │   ├── Covenant.swift                    # TAG_COVENANT/TAG_COV_SPEC, OfflineAgentMinter, MiniSmashie
-│   │   ├── InboxMemo.swift                   # RFC 8439 ChaCha20-Poly1305 48-B memo (Inbox.lean)
-│   │   ├── SmashdropCodec.swift              # .smashdrop binary, smashies://drop/v1/ URL, NFC NDEF
-│   │   ├── SpliffVerifier.swift              # 32,928-B SPLF verifier + Metal blockCommit wrapper
-│   │   ├── SecureEnclaveVault.swift          # SecureEnclave.P256 ECIES seed wrapper + Simulator fallback
-│   │   ├── PerpHealthModel.swift             # Exact Perps.lean payoff + Live Activity state model
-│   │   └── MemoryMetrics.swift               # Darwin Mach resident_size & phys_footprint sampler
-│   └── SmashiesUI/
-│       ├── ShieldedVaultView.swift           # Shielded Vault + iMessage .smashdrop compact card
-│       ├── AgentCovenantCarverView.swift     # MiniSmashie & COV1 Carver (ACT_SHIELD_WITHDRAW locked OFF)
-│       ├── PerpLiveActivityView.swift        # Private Perp Health & Blind EpochPIR Live Activity view
-│       ├── MetalBenchmarkView.swift          # On-device Metal GPU benchmark + 48 MiB Jetsam gauge
-│       └── SmashiesRootView.swift            # 4-tab SwiftUI root view
-├── Tests/SmashiesTests/
-│   └── SmashiesCoreMetalTests.swift          # Live Lean CLI interop, GPU/CPU parity, benchmarks, RSS
-└── AppStore/
-    └── APP_STORE_REVIEW_NOTES.md             # Guidelines 3.1.5(a)(i), 3.1.1, 2.5.2, Jetsam, EAR §742.15(b)
+The app targets iOS 17.4. Native proving uses Swift 6 `Int128` and `UInt128` on iOS 18 or macOS 15 and later. The Vault and Messages views use a public transfer example with fresh randomness. The packet preview uses example addresses and zero signature slots. No transaction is sent by tapping **Prove**.
+
+```swift
+import SmashiesMetal
+
+let example = try SmashiesProver.Fixture.transfer.inputs()
+let prover = SmashiesProver(engine: SmashiesMetalEngine(preferGPU: true))
+let run = try prover.measured(statement: example.statement, witness: example.witness)
+print(run.digest, run.proveMs, run.verifyMs, run.usedGPU)
 ```
+
+Pass the 288-byte statement and canonical private witness to `prove(statement:witness:)` for arbitrary actions. A typed overload accepts `SpliffStatement` and `Witness`. The prover checks the private inputs, routed SHA and arithmetic values, projection, Gram sumcheck, adjoint, ring opening and public verification before returning. The research verifier only checks the public transcript and four bridge projections. Full private-relation soundness remains open. Do not use success as spend authorization.
+
+`SmashiesMetal` owns the shared protocol code, bundled parameters and CPU fallback. `SmashiesCore` preserves its previous public type names and supplies transport, key custody, stealth and PIR. `SmashiesUI` supplies both app and extension views. The cone evaluates 64 columns together. Priced covenant slots remain scheduled even when unused. Block commitments process at most three blocks per dispatch, including blinders for every block. No constant-time claim is made for the runtime, witness checks, sampler, rejection loop or GPU execution.
+
+Use `proveWithSeed` only for public compatibility tests. The Lean seed is SHA-256 of the UTF-8 bytes of `public test vector` followed by the encoded statement. From `ios/`, `node Tools/bundle-prover.mjs --tests` regenerates the bundled parameters and the public test vectors using the prebuilt Lean CLI and local web code. Normal builds require neither. The vector suite checks the Lean proof hashes and the concatenated JavaScript packet hashes for 25 examples, plus a byte comparison against the limit proof.
+
+## Network and delivery
+
+- Set a session RPC URL and optional keeper base URL in **Vault → RPC and relay settings**. The client accepts HTTPS and loopback HTTP at `127.0.0.1`. **Check latest blockhash** reads the configured RPC. Relay publication is a separate explicit action. Direct HTTP reveals connection metadata to the keeper. The client has no built-in OHTTP gateway or keys.
+- `SolanaV1TransactionBuilder.packetPlan` validates a proof and builds 25 unsigned packets. Supply real account addresses and rent. `SolanaRpcClient.submit` refreshes blockhashes, hands each exact message and ordered signer list to the caller’s signer, then waits for confirmation. The callback reports confirmed steps. After an interruption, inspect the on-chain scratch and receipt state before resuming. The receiving RPC and validator must support these v1 packets.
+- A sponsored withdrawal binds the recipient token account, relayer token account and little-endian fee in the 72-byte context before proving. The quote in the app is illustrative. Wallet links use the adapter’s callback and encryption public key. The adapter owns session encryption and transaction signing.
+- `submitRelay` sends only version, statement and proof and checks the returned digest. Keeper acceptance is a publication receipt. `fetchShard` sends a fresh masked query to `/pir-query` and checks the recovered 704-byte shard against the independently supplied Merkle root.
+- Open a binary `.smashdrop` file, paste `smashies://drop?data=<base64url>` or use the existing `smashies://drop/v1/<base64url>` form. Messages cards use [Apple’s supported data URL format](https://developer.apple.com/documentation/messages/msmessage/url). Claiming validates recipient re-encryption and any memo before storing the encrypted frame. A memo requires the 128-byte context in hex. A successful claim opens local data and conveys no evidence of chain settlement. The app and Messages extension have separate device-only Keychain identities. Open replies in the same target that generated the receiving address.
 
 ## Native Apple Metal (`MSL 3.0+`) Kernels
 
@@ -115,7 +100,7 @@ fastlane ios testflight    # Generate project + signed Release IPA + TestFlight 
 fastlane ios release       # Generate project + signed Release IPA + App Store upload
 ```
 
-### 3. Precompile `.metallib` for App Store Release Archives (AOT, Guideline 2.5.2)
+### 4. Precompile `.metallib` for App Store Release Archives (AOT, Guideline 2.5.2)
 
 When archiving an iOS app with the Xcode Metal Toolchain installed, precompile `SmashiesPLS.metal` into `default.metallib` inside the resource bundle so zero MSL compilation occurs at runtime:
 

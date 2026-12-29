@@ -237,6 +237,17 @@ public struct Fp3: Equatable, Sendable {
     }
 
     public static func * (lhs: Fp3, rhs: Fp3) -> Fp3 {
+        if #available(iOS 18, macOS 15, *) {
+            // The largest product sum is < 11 * 2^122. Fold twice at bit 61.
+            func reduce(_ x: UInt128) -> UInt64 {
+                let t = (x & UInt128(p61)) + (x >> 61)
+                return reduce61(UInt64(t & UInt128(p61)) + UInt64(t >> 61))
+            }
+            let a = UInt128(lhs.a), b = UInt128(lhs.b), c = UInt128(lhs.c)
+            let d = UInt128(rhs.a), e = UInt128(rhs.b), f = UInt128(rhs.c)
+            return Fp3(a: reduce(a*d + 5*(b*f + c*e)),
+                       b: reduce(a*e + b*d + 5*c*f), c: reduce(a*f + b*e + c*d))
+        }
         let nr = SpliffConstants.fp3Nonresidue
         let aa = mul61(lhs.a, rhs.a)
         let bfce = add61(mul61(lhs.b, rhs.c), mul61(lhs.c, rhs.b))

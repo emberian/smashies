@@ -14,6 +14,7 @@
 
 import CryptoKit
 import Foundation
+import SmashiesMetal
 
 public enum SmashdropError: Error, LocalizedError, Sendable {
     case invalidMagicOrVersion
@@ -23,6 +24,8 @@ public enum SmashdropError: Error, LocalizedError, Sendable {
     case invalidURL
     case invalidBase64URL
     case invalidNDEFRecord
+    case invalidDelivery
+    case invalidMemo
 
     public var errorDescription: String? {
         switch self {
@@ -30,8 +33,10 @@ public enum SmashdropError: Error, LocalizedError, Sendable {
         case .invalidLength: return "Truncated or malformed .smashdrop payload"
         case .checksumMismatch: return ".smashdrop SHA-256 integrity check failed"
         case .unsupportedKind(let k): return "Unsupported .smashdrop payload kind \(k)"
-        case .invalidURL: return "Invalid smashies://drop/v1/ URL"
+        case .invalidURL: return "Invalid Smashies drop URL"
         case .invalidBase64URL: return "Malformed base64url payload"
+        case .invalidDelivery: return "This delivery could not be opened with the local viewing key."
+        case .invalidMemo: return "The memo needs the matching 128-byte inbox context."
         case .invalidNDEFRecord: return "Invalid NFC NDEF record encoding"
         }
     }
@@ -108,12 +113,14 @@ public enum SmashdropCodec {
     }
 
     public static func decodeBinary(_ data: Data) throws -> SmashdropPayload {
-        guard data.count >= 20 else { throw SmashdropError.invalidLength }
+        let data = Data(data)
+        guard (20...3156).contains(data.count) else { throw SmashdropError.invalidLength }
         guard data.prefix(4) == magic && data[data.startIndex + 4] == version else {
             throw SmashdropError.invalidMagicOrVersion
         }
         let kind = data[data.startIndex + 5]
         let flags = UInt16(data[data.startIndex + 6]) | (UInt16(data[data.startIndex + 7]) << 8)
+        guard flags == 0 || (kind == 2 && flags == 1) else { throw SmashdropError.invalidLength }
         let bodyLen = Int(SmashiesCrypto.readLE32(data, at: 8))
         guard data.count == 12 + bodyLen + 8 else { throw SmashdropError.invalidLength }
 
@@ -166,12 +173,69 @@ public enum SmashdropCodec {
         return URL(string: urlPrefix + b64url)!
     }
 
+    // MSMessage.url permits data: URLs up to 5,000 characters.
+    public static func messageURL(_ payload: SmashdropPayload) -> URL {
+        URL(string: "data:" + mimeType + ";base64," + encodeBinary(payload).base64EncodedString())!
+    }
+
+    public static func decodeMessageURL(_ url: URL) throws -> SmashdropPayload {
+        let prefix = "data:" + mimeType + ";base64,"
+        let str = url.absoluteString
+        guard str.utf8.count <= 5000 else { throw SmashdropError.invalidURL }
+        guard str.hasPrefix(prefix) else { return try decodeURL(url) }
+        let text = String(str.dropFirst(prefix.count))
+        guard let frame = Data(base64Encoded: text), frame.base64EncodedString() == text else {
+            throw SmashdropError.invalidBase64URL
+        }
+        return try decodeBinary(frame)
+    }
+
+    public static func queryURL(_ payload: SmashdropPayload) -> URL {
+        URL(string: "smashies://drop?data=" + base64URLEncode(encodeBinary(payload)))!
+    }
+
     public static func decodeURL(_ url: URL) throws -> SmashdropPayload {
         let str = url.absoluteString
-        guard str.hasPrefix(urlPrefix) else { throw SmashdropError.invalidURL }
-        let encoded = String(str.dropFirst(urlPrefix.count))
-        guard let bin = base64URLDecode(encoded) else { throw SmashdropError.invalidBase64URL }
+        guard str.utf8.count <= 4300 else { throw SmashdropError.invalidURL }
+        let query = "smashies://drop?data="
+        let prefix = str.hasPrefix(urlPrefix) ? urlPrefix : query
+        guard str.hasPrefix(prefix) else { throw SmashdropError.invalidURL }
+        let encoded = String(str.dropFirst(prefix.count))
+        guard let bin = base64URLDecode(encoded), base64URLEncode(bin) == encoded else {
+            throw SmashdropError.invalidBase64URL
+        }
         return try decodeBinary(bin)
+    }
+
+    public static func importDrop(_ url: URL) throws -> SmashdropPayload {
+        if !url.isFileURL { return try decodeURL(url) }
+        guard url.pathExtension.lowercased() == fileExtension else { throw SmashdropError.invalidURL }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        return try decodeBinary(handle.read(upToCount: 3157) ?? Data())
+    }
+
+    public struct Claim: Sendable {
+        public let delivery: DiversifiedStealth.OpenedDelivery
+        public let memo: Data?
+    }
+
+    /// The frame checksum detects transport errors. Claiming requires exact
+    /// re-encryption under this recipient's key and authentication of any memo.
+    public static func claim(_ payload: SmashdropPayload, key: DiversifiedStealth.ViewingKey,
+                             context: Data? = nil) throws -> Claim {
+        guard case let .stealthDelivery(ciphertext, envelope) = payload,
+              let opened = DiversifiedStealth.open(sk: key, ciphertext: ciphertext) else {
+            throw SmashdropError.invalidDelivery
+        }
+        if let envelope {
+            guard let context, let memo = InboxMemo.open(deliveryKey32: opened.secret32,
+                context128: context, envelope48: envelope) else { throw SmashdropError.invalidMemo }
+            return Claim(delivery: opened, memo: memo)
+        }
+        return Claim(delivery: opened, memo: nil)
     }
 
     // MARK: - NFC Forum NDEF MIME Media Record (TNF = 0x02)

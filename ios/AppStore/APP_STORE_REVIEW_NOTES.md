@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Smashies iOS — App Store Review & Compliance Notes
 
-> **Scope & Research Notice:** Smashies iOS is an open-source (`GNU AGPL-3.0-only`) non-custodial research wallet, stealth delivery codec (`.smashdrop`), offline covenant builder, and `SPLF` transcript verifier. It does not custody user funds, operate an exchange, or unlock paid features via tokens. The `SPLF` verifier checks the public transcript; full end-to-end private relation soundness remains an open research scope documented in the main repository audit ledger.
+> **Scope & Research Notice:** Smashies iOS is an open-source (`GNU AGPL-3.0-only`) non-custodial research wallet, stealth delivery codec (`.smashdrop`), offline covenant builder, and `SPLF` transcript prover and verifier. It does not custody user funds, operate an exchange, or unlock paid features via tokens. The `SPLF` verifier checks the public transcript; full end-to-end private relation soundness remains an open research scope documented in the main repository audit ledger.
 
 ---
 
@@ -14,7 +14,7 @@ Smashies iOS falls strictly under **App Store Review Guideline 3.1.5(a)(i) (Cryp
 - **No Exchange / No Fiat Custody / No Order Matching Service:** The app constructs local cryptographic objects (2,096-byte `DiversifiedStealth` addresses, 3,088-byte sealed `.smashdrop` deliveries, 704-byte blind `EpochPIR` Merkle queries, 96-byte `Covenant.Spec` delegations, and local perpetuals health simulations). The app does not accept deposits, operate a matching engine, custody counterparties' assets, or transmit fiat currency.
 - **Hard Withdrawal Lock on Offline Delegations (`COV1`):** Offline agent covenants minted through `OfflineAgentMinter` and `SecureEnclaveVault.mintAgentCovenant` derive an isolated domain-separated subkey and permanently refuse bit 3 (`ACT_SHIELD_WITHDRAW = 3`). The grant omits root withdrawal authority and `AgentCovenantCarverView` displays the restriction.
 - **Reviewer Demo Flow (No External Account or Real Funds Required):**
-  1. Launch the app and open the **Vault** tab — the app wraps a local test seed. Tap **Generate Fresh Diversified Stealth Drop** to inspect the local `.smashdrop` iMessage/AirDrop/NFC card.
+  1. In **Vault**, tap **Create a fresh stealth address**. Share it, or paste a link into **Import or claim .smashdrop**. Claim replies in the same app or extension that generated the address. On iOS 18 or later, **Prove 32,928-B Shielded Transfer on Metal** runs a public example and shows a local unsigned packet preview. Network settings are optional. Checking a blockhash contacts the configured RPC, and sending the public proof contacts the configured relay.
   2. Open the **Agents** tab — verify that **ACT_SHIELD_WITHDRAW (Action 3)** is permanently locked off and tap **Carve Withdrawal-Disabled COV1 Grant** to inspect the `TAG_COV_SPEC` (`0x25`) and `TAG_COVENANT` (`0x24`) digests.
   3. Open the **Perps** tab — adjust the mark-price slider to exercise local maintenance-margin math and tap **Run Blind EpochPIR + 7-Level vPIR Sync** to verify a local 256-note epoch retrieval against its pinned root.
   4. Open the **Metal** tab — tap **Run On-Device Metal Benchmark** to observe local GPU compute latency and live Mach memory footprint.
@@ -23,7 +23,7 @@ Smashies iOS falls strictly under **App Store Review Guideline 3.1.5(a)(i) (Cryp
 
 ## 2. Guideline 3.1.1 — Zero In-App Purchase Bypass / Zero Token Gating
 
-- **100% Free & Open Source (`GNU AGPL-3.0-only`):** Every feature in `SmashiesMetal`, `SmashiesCore`, and `SmashiesUI` works identically offline without purchasing subscriptions, holding tokens, or linking external payment processors.
+- **100% Free & Open Source (`GNU AGPL-3.0-only`):** Local proving, verification and delivery checks work offline. Network calls and external wallet connections require connectivity. No subscription or token purchase is required.
 - **No Token-Gated Functionality:** No UI screen, Metal kernel, stealth codec, or verifier feature is gated behind NFT ownership, token balances, or external web checkout flows.
 - **No External Purchase Steering:** The binary contains zero external checkout links, promotional purchase buttons, or third-party billing SDKs.
 

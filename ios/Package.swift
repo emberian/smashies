@@ -28,6 +28,7 @@ let package = Package(
             name: "SmashiesMetal",
             resources: [
                 .copy("Shaders/SmashiesPLS.metal"),
+                .process("Resources"),
             ]
         ),
         .target(
@@ -49,7 +50,8 @@ let package = Package(
                 "SmashiesCore",
                 "SmashiesMetal",
                 "SmashiesUI",
-            ]
+            ],
+            resources: [.process("Vectors")]
         ),
     ]
 )

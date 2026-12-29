@@ -19,7 +19,7 @@ struct SmashiesHostApp: App {
             SmashiesRootView(engine: engine, vault: vault)
                 .onOpenURL { url in
                     do {
-                        incomingDrop = try SmashdropCodec.decodeURL(url)
+                        incomingDrop = try SmashdropCodec.importDrop(url)
                         incomingError = nil
                     } catch {
                         incomingDrop = nil
@@ -40,10 +40,10 @@ struct SmashiesHostApp: App {
                     NavigationStack {
                         VStack(alignment: .leading, spacing: 16) {
                             if let drop = incomingDrop {
-                                SmashdropMessageCardView(payload: drop)
-                                Text("Verified .smashdrop integrity tag locally on-device.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                ScrollView {
+                                    DropClaimView(payload: drop, vault: vault)
+                                }
+                                .id(SmashdropCodec.encodeBinary(drop))
                             } else if let err = incomingError {
                                 Label(err, systemImage: "exclamationmark.triangle.fill")
                                     .foregroundStyle(.red)
@@ -61,7 +61,7 @@ struct SmashiesHostApp: App {
                             }
                         }
                     }
-                    .presentationDetents([.medium])
+                    .presentationDetents([.medium, .large])
                 }
         }
     }

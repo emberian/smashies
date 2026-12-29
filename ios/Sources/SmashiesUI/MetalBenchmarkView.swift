@@ -12,6 +12,7 @@ public struct MetalBenchmarkView: View {
     @State private var stealthMs: Double?
     @State private var blockCommitMs: Double?
     @State private var epochPirMs: Double?
+    @State private var proofTiming: String?
     @State private var memory: MemorySnapshot = MemoryMetrics.sample()
     @State private var isRunning: Bool = false
     @State private var statusText: String = "Ready"
@@ -25,7 +26,9 @@ public struct MetalBenchmarkView: View {
             List {
                 Section("Metal Compute Device") {
                     LabeledContent("GPU", value: engine.summary.deviceName)
-                    LabeledContent("Metal Active", value: engine.summary.isMetalActive ? "Yes (MSL 3.0 uint64)" : "CPU Fallback")
+                    LabeledContent(
+                        "Metal Active",
+                        value: engine.summary.isMetalActive ? "Yes (MSL 3.0 uint64)" : "CPU Fallback")
                     LabeledContent("Max Threads / TG", value: "\(engine.summary.maxThreadsPerThreadgroup)")
                 }
 
@@ -49,6 +52,7 @@ public struct MetalBenchmarkView: View {
                         LabeledContent("pls_epoch_pir_batch (704×256)", value: String(format: "%.2f ms", ms))
                     }
 
+                    LabeledContent("32,928-B proof · prove / verify", value: proofTiming ?? "—")
                     Button(isRunning ? "Running…" : "Run On-Device Metal Benchmark") {
                         runBenchmarks()
                     }
@@ -69,45 +73,73 @@ public struct MetalBenchmarkView: View {
         statusText = "Executing Metal kernels…"
         let localEngine = engine
 
-        Task.detached(priority: .userInitiated) {
-            // 1. Stealth scan (2,048 ciphertexts = ~6.3 MiB, safe inside mobile RAM)
-            let count = 2_048
-            let seed = SmashiesCrypto.sha256(Data("ui-bench-seed".utf8))
+        proofTiming = nil
+        Task {
+            defer { isRunning = false }
+            do {
+                let (scan, commit, pir, timing) = try await Task.detached(priority: .userInitiated) {
+                    try Self.benchmark(localEngine)
+                }.value
+                stealthMs = scan
+                blockCommitMs = commit
+                epochPirMs = pir
+                proofTiming = timing
+                memory = MemoryMetrics.sample()
+                guard let bytes = MemoryMetrics.currentFootprint() else {
+                    statusText = "Physical footprint unavailable."
+                    return
+                }
+                let within = bytes > 0 && bytes < SpliffConstants.iosExtensionJetsamBytes
+                let label = within ? "Within 48 MiB" : "Outside 48 MiB"
+                statusText = String(format: "%@ after verification · %.2f MiB", label, Double(bytes) / 1_048_576)
+            } catch { statusText = error.localizedDescription }
+        }
+    }
+
+    nonisolated private static func benchmark(_ engine: SmashiesMetalEngine) throws -> (
+        Double, Double, Double, String
+    ) {
+        let seed = SmashiesCrypto.sha256(Data("ui-bench-seed".utf8))
+        func measure(_ work: () throws -> Void) rethrows -> Double {
+            let start = DispatchTime.now().uptimeNanoseconds
+            try work()
+            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+        }
+        let scan = try autoreleasepool {
             let sk = DiversifiedStealth.masterKey(seed32: seed)
             let addr = DiversifiedStealth.address(sk: sk, diversifier16: Data(repeating: 7, count: 16))
-            let sampleCt = DiversifiedStealth.seal(address: addr, secret32: seed).bytes
-            var packed = Data(capacity: count * 3_088)
-            for _ in 0..<count { packed.append(sampleCt) }
-
-            let t0 = CFAbsoluteTimeGetCurrent()
-            _ = try? DiversifiedStealth.scanBatch(sk: sk, packedCiphertexts: packed, count: count, engine: localEngine)
-            let sMs = (CFAbsoluteTimeGetCurrent() - t0) * 1_000.0
-
-            // 2. 16-block batched blockCommit
-            let payload = [Int32](repeating: 3, count: 128 * 256)
-            let blocks = (0..<16).map { i in
-                PLSArithmetic.prepareBlock(values: payload, seed: SmashiesCrypto.le32(UInt32(i)))
-            }
-            let t1 = CFAbsoluteTimeGetCurrent()
-            _ = try? localEngine.blockCommitBatch(blocks)
-            let bMs = (CFAbsoluteTimeGetCurrent() - t1) * 1_000.0
-
-            // 3. 704x256 EpochPIR batch
-            let (root, shards) = EpochPir.fixture()
-            let t2 = CFAbsoluteTimeGetCurrent()
-            _ = try? EpochPir.syncDatabase(seed: seed, expectedRoot: root, shards: shards, index: 173, engine: localEngine)
-            let pMs = (CFAbsoluteTimeGetCurrent() - t2) * 1_000.0
-
-            let mem = MemoryMetrics.sample()
-            await MainActor.run {
-                stealthMs = sMs
-                blockCommitMs = bMs
-                epochPirMs = pMs
-                memory = mem
-                isRunning = false
-                statusText = "Completed on \(localEngine.summary.deviceName)"
+            let ct = DiversifiedStealth.seal(address: addr, secret32: seed).bytes
+            var packed = Data(capacity: 2048 * ct.count)
+            for _ in 0..<2048 { packed.append(ct) }
+            return try measure {
+                _ = try DiversifiedStealth.scanBatch(
+                    sk: sk, packedCiphertexts: packed, count: 2048, engine: engine)
             }
         }
+        let commit = try autoreleasepool {
+            let payload = [Int32](repeating: 3, count: 128 * 256)
+            let blocks = (0..<16).map {
+                PLSArithmetic.prepareBlock(values: payload, seed: SmashiesCrypto.le32(UInt32($0)))
+            }
+            return try measure { _ = try engine.blockCommitBatch(blocks) }
+        }
+        let pir = try autoreleasepool {
+            let (root, shards) = EpochPir.fixture()
+            return try measure {
+                guard
+                    try EpochPir.syncDatabase(
+                        seed: seed, expectedRoot: root, shards: shards, index: 173, engine: engine) != nil
+                else { throw TransportError.invalid("Shard verification failed") }
+            }
+        }
+        guard #available(iOS 18, macOS 15, *) else {
+            throw TransportError.invalid("Native proving requires iOS 18 or macOS 15.")
+        }
+        let input = try SmashiesProver.Fixture.transfer.inputs()
+        let t = try autoreleasepool {
+            try SmashiesProver(engine: engine).measured(statement: input.statement, witness: input.witness)
+        }
+        return (scan, commit, pir, String(format: "%.2f / %.2f ms", t.proveMs, t.verifyMs))
     }
 }
 #endif

@@ -2,6 +2,7 @@
 // Compact iMessage `.smashdrop` payload extension (`town.lunar.smashies.drop`) engineered
 // to stay well within the iOS 48 MiB App Extension Jetsam physical footprint ceiling.
 
+import CryptoKit
 import Messages
 import SmashiesCore
 import SmashiesMetal
@@ -11,11 +12,14 @@ import UIKit
 
 @MainActor
 private struct DropExtensionCompactView: View {
+    let vault: SecureEnclaveVault
+    let engine: SmashiesMetalEngine
     let incomingPayload: SmashdropPayload?
     let statusMessage: String
     let memory: MemorySnapshot
-    let onSendDemoGrant: () -> Void
-    let onSendDemoAddress: () -> Void
+    let onReply: (SmashdropPayload) -> Void
+    let onSendGrant: () -> Void
+    let onSendAddress: () -> Void
 
     var body: some View {
         ScrollView {
@@ -30,23 +34,27 @@ private struct DropExtensionCompactView: View {
                 }
 
                 if let payload = incomingPayload {
-                    SmashdropMessageCardView(payload: payload)
+                    DropClaimView(payload: payload, vault: vault, sendReply: onReply)
+                        .id(SmashdropCodec.encodeBinary(payload))
                 }
 
                 HStack(spacing: 10) {
                     Button("Send Stealth Address") {
-                        onSendDemoAddress()
+                        onSendAddress()
                     }
                     .buttonStyle(.borderedProminent)
                     .font(.caption.weight(.semibold))
 
                     Button("Send COV1 Grant") {
-                        onSendDemoGrant()
+                        onSendGrant()
                     }
                     .buttonStyle(.bordered)
                     .font(.caption.weight(.semibold))
                 }
 
+                if #available(iOS 18, *) {
+                    TransferProofPanel(engine: engine)
+                }
                 Text(statusMessage)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
@@ -92,17 +100,16 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
     }
 
     private func inspectSelectedMessage(in conversation: MSConversation) {
-        if let selected = conversation.selectedMessage {
-            decodeMessageURL(selected.url)
-        }
+        decodeMessageURL(conversation.selectedMessage?.url)
     }
 
     private func decodeMessageURL(_ url: URL?) {
+        currentPayload = nil
         guard let url else { return }
         do {
-            let decoded = try SmashdropCodec.decodeURL(url)
+            let decoded = try SmashdropCodec.decodeMessageURL(url)
             currentPayload = decoded
-            statusText = "Authenticated \(decoded.displayTitle) locally."
+            statusText = "Checked the delivery frame."
         } catch {
             currentPayload = nil
             statusText = "Rejected invalid payload: \(error.localizedDescription)"
@@ -130,23 +137,20 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
 
     private func makeRootView() -> DropExtensionCompactView {
         DropExtensionCompactView(
-            incomingPayload: currentPayload,
+            vault: vault, engine: engine, incomingPayload: currentPayload,
             statusMessage: statusText,
             memory: MemoryMetrics.sample(),
-            onSendDemoGrant: { [weak self] in self?.insertAgentGrantMessage() },
-            onSendDemoAddress: { [weak self] in self?.insertStealthAddressMessage() }
+            onReply: { [weak self] drop in
+                self?.insertPayload(drop, caption: "Encrypted delivery", subcaption: "Open in Smashies Drop")
+            },
+            onSendGrant: { [weak self] in self?.insertAgentGrantMessage() },
+            onSendAddress: { [weak self] in self?.insertStealthAddressMessage() }
         )
     }
 
     private func insertStealthAddressMessage() {
         do {
-            let vaultId = SmashiesCrypto.sha256(Data("smashies-ext-vault".utf8))
-            let seed = SmashiesCrypto.sha256(Data("smashies-ext-seed".utf8))
-            let box = try vault.sealMasterSeed(seed, vaultId32: vaultId)
-            let vk = try vault.deriveViewingKey(from: box, vaultId32: vaultId)
-            let div = SmashiesCrypto.sha256(Data("div-\(Date().timeIntervalSince1970)".utf8)).prefix(16)
-            let addr = DiversifiedStealth.address(sk: vk, diversifier16: div)
-            let payload = SmashdropPayload.stealthAddress(addr)
+            let payload = try DropIdentity.load(using: vault).address()
             insertPayload(payload, caption: "Post-Quantum Stealth Address", subcaption: "2,096 B · Non-Custodial")
         } catch {
             statusText = "Error: \(error.localizedDescription)"
@@ -156,12 +160,10 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
 
     private func insertAgentGrantMessage() {
         do {
-            let vaultId = SmashiesCrypto.sha256(Data("smashies-ext-vault".utf8))
-            let seed = SmashiesCrypto.sha256(Data("smashies-ext-seed".utf8))
-            let box = try vault.sealMasterSeed(seed, vaultId32: vaultId)
-            let grant = try vault.mintAgentCovenant(
-                from: box,
-                vaultId32: vaultId,
+            let identity = try DropIdentity.load(using: vault)
+            let grant = try identity.vault.mintAgentCovenant(
+                from: identity.box,
+                vaultId32: DropIdentity.id,
                 agentIndex: 1,
                 maxSpendValue: 2_500_000,
                 minSlot: 400_000_000,
@@ -169,7 +171,7 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
                 requestedActionMask: Covenant.defaultAgentActionMask,
                 maxConfBps: 50,
                 regimeLut: Data(repeating: 0xff, count: 32),
-                covSalt: SmashiesCrypto.sha256(Data("ext-cov-salt".utf8))
+                covSalt: SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
             )
             let payload = SmashdropPayload.agentCovenant(spec: grant.spec, boundOwnerPk: grant.boundOwnerPk)
             insertPayload(payload, caption: "Offline COV1 Agent Grant", subcaption: "ACT_SHIELD_WITHDRAW Disabled")
@@ -181,7 +183,7 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
 
     private func insertPayload(_ payload: SmashdropPayload, caption: String, subcaption: String) {
         currentPayload = payload
-        let url = SmashdropCodec.encodeURL(payload)
+        let url = SmashdropCodec.messageURL(payload)
         let layout = MSMessageTemplateLayout()
         layout.caption = caption
         layout.subcaption = subcaption

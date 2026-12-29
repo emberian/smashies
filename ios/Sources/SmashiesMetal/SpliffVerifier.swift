@@ -4,7 +4,6 @@
 
 import CryptoKit
 import Foundation
-import SmashiesMetal
 
 public enum SpliffVerifyError: Error, LocalizedError, Sendable {
     case invalidStatementLength
@@ -64,6 +63,7 @@ public struct SpliffStatement: Sendable, Equatable {
                 throw SpliffVerifyError.invalidStatementMagic
             }
         }
+        let bytes = Data(bytes)
         let action = bytes[bytes.startIndex + 5]
         let asset = bytes[bytes.startIndex + 6]
         let branch = bytes[bytes.startIndex + 7]
@@ -189,7 +189,7 @@ public enum SpliffVerifier {
         }
     }
 
-    private static func readCanonicalRoot(from proof: Data, at offset: Int) throws -> [UInt32] {
+    static func readCanonicalRoot(from proof: Data, at offset: Int) throws -> [UInt32] {
         guard let words = unpackUnsigned(
             from: proof,
             offset: offset,
@@ -204,7 +204,7 @@ public enum SpliffVerifier {
         return words
     }
 
-    private static func checkNorm(_ z: [Int32]) -> Bool {
+    static func checkNorm(_ z: [Int32]) -> Bool {
         guard z.count == SpliffConstants.leafScalars else { return false }
         var sumSq: UInt64 = 0
         let maxAbs = SpliffConstants.respLInfMax
@@ -218,7 +218,7 @@ public enum SpliffVerifier {
         return true
     }
 
-    private static func expandSparseChallenge(seed32: Data) throws -> [Int32] {
+    static func expandSparseChallenge(seed32: Data) throws -> [Int32] {
         var c = [Int32](repeating: 0, count: SpliffConstants.ringDeg)
         var count = 0
         var input = Data(capacity: 37)
@@ -249,7 +249,7 @@ public enum SpliffVerifier {
         return c
     }
 
-    private static func evaluateBridge(_ zHat: [UInt32]) -> [UInt32] {
+    static func evaluateBridge(_ zHat: [UInt32]) -> [UInt32] {
         var out = [UInt32](repeating: 0, count: SpliffConstants.ringDeg)
         let radix = UInt32(SpliffConstants.radix)
         for i in stride(from: 9, through: 0, by: -1) {
@@ -261,7 +261,7 @@ public enum SpliffVerifier {
         return out
     }
 
-    private static func encodePLS(_ words: [UInt32]) -> Data {
+    static func encodePLS(_ words: [UInt32]) -> Data {
         var out = Data(capacity: words.count * 4)
         for w in words {
             var le = w.littleEndian
@@ -276,6 +276,7 @@ public enum SpliffVerifier {
     /// Throws `SpliffVerifyError` with exact reason on rejection.
     public static func verifyOrThrow(statement: Data, proof: Data) throws {
         _ = try SpliffStatement.decode(statement)
+        let proof = Data(proof)
 
         guard proof.count == SpliffConstants.wireSize else {
             throw SpliffVerifyError.invalidProofLength
@@ -345,24 +346,7 @@ public enum SpliffVerifier {
             throw SpliffVerifyError.responseOutOfBounds
         }
 
-        let cascadeH = SmashiesCrypto.sha256Tagged(
-            SpliffConstants.tagFsCascade,
-            statement,
-            proof.subdata(in: 0..<SpliffConstants.wireLeaf0)
-        )
-        var targets = [UInt32](repeating: 0, count: 4)
-        let p = PLSArithmetic.pLS64
-        for j in 0..<4 {
-            let term = (j % 2 == 0) ? term0 : term1
-            let u1w = UInt64(u1Root[Int(cascadeH[j])])
-            let u2w = UInt64(u2Root[Int(cascadeH[4 + j])])
-            let hWord = UInt64(SmashiesCrypto.readLE32(cascadeH, at: 8 + 4 * j))
-            var x = (u1w + u2w + hWord) % p
-            x = (x + (term.a % p)) % p
-            x = (x + 15 * (term.b % p)) % p
-            x = (x + 225 * (term.c % p)) % p
-            targets[j] = UInt32(x)
-        }
+        let (_, targets) = bridge(statement, proof, u1Root, u2Root, term0, term1)
 
         // 4. Partial NTT on sparse challenge c and 16-ring response z; reconstruct T and D4
         let cPoly = try expandSparseChallenge(seed32: challengeSeed)
@@ -393,6 +377,30 @@ public enum SpliffVerifier {
         guard SmashiesCrypto.constantTimeEqual(challengeSeed, expectedSeed) else {
             throw SpliffVerifyError.challengeMismatch
         }
+    }
+
+    static func bridge(_ statement: Data, _ proof: Data, _ u1Root: [UInt32], _ u2Root: [UInt32],
+                       _ term0: Fp3, _ term1: Fp3) -> (Data, [UInt32]) {
+        let cascadeH = SmashiesCrypto.sha256Tagged(
+            SpliffConstants.tagFsCascade,
+            statement,
+            proof.subdata(in: 0..<SpliffConstants.wireLeaf0)
+        )
+        var targets = [UInt32](repeating: 0, count: 4)
+        let p = PLSArithmetic.pLS64
+        for j in 0..<4 {
+            let term = (j % 2 == 0) ? term0 : term1
+            let u1w = UInt64(u1Root[Int(cascadeH[j])])
+            let u2w = UInt64(u2Root[Int(cascadeH[4 + j])])
+            let hWord = UInt64(SmashiesCrypto.readLE32(cascadeH, at: 8 + 4 * j))
+            var x = (u1w + u2w + hWord) % p
+            x = (x + (term.a % p)) % p
+            x = (x + 15 * (term.b % p)) % p
+            x = (x + 225 * (term.c % p)) % p
+            targets[j] = UInt32(x)
+        }
+
+        return (cascadeH, targets)
     }
 
     public static func verify(statement: Data, proof: Data) -> Bool {

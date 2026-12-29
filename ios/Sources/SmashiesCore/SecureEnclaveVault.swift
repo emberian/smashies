@@ -6,6 +6,7 @@
 
 import CryptoKit
 import Foundation
+import SmashiesMetal
 #if canImport(Security)
 import Security
 #endif
@@ -162,6 +163,7 @@ public final class HardwareSecureEnclaveBackend: EnclaveKeyAgreementBackend, @un
 public final class SoftwareEnclaveBackend: EnclaveKeyAgreementBackend, @unchecked Sendable {
     public let kind: EnclaveBackendKind = .softwareP256Fallback
     private let privateKey: P256.KeyAgreement.PrivateKey
+    fileprivate var deviceKey: Data { privateKey.rawRepresentation }
 
     public var recipientPublicKeyX963: Data {
         privateKey.publicKey.x963Representation
@@ -343,5 +345,77 @@ public final class SecureEnclaveVault: Sendable {
                 covSalt: covSalt
             )
         }
+    }
+}
+
+/// Each signed target has its own device-only Keychain identity. A missing
+/// entitlement or a locked Keychain must never silently replace an existing key.
+public struct DropIdentity: Sendable {
+    public let vault: SecureEnclaveVault
+    public let box: SealedSeedBox
+    public static let id = SmashiesCrypto.sha256(Data("smashies/drop/v1".utf8))
+
+    public static func load(using initial: SecureEnclaveVault) throws -> DropIdentity {
+        let query: [String:Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "town.lunar.smashies.drop.identity",
+            kSecAttrAccount as String: "v1",
+        ]
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(lookup as CFDictionary, &item)
+        if status == errSecSuccess {
+            guard let data = item as? Data, data.count > 127 else { throw SecureEnclaveVaultError.invalidSealedBox }
+            let box = try SealedSeedBox.decode(data.prefix(127))
+            let key = Data(data.dropFirst(127))
+            let backend: any EnclaveKeyAgreementBackend
+            switch box.backend {
+            case .hardwareSecureEnclave: backend = try HardwareSecureEnclaveBackend(dataRepresentation: key)
+            case .softwareP256Fallback: backend = try SoftwareEnclaveBackend(rawPrivateKey32: key)
+            }
+            return DropIdentity(vault: SecureEnclaveVault(backend: backend),box: box)
+        }
+        guard status == errSecItemNotFound else { throw NSError(domain: NSOSStatusErrorDomain,code: Int(status)) }
+        let key: Data
+        if let hw = initial.backend as? HardwareSecureEnclaveBackend { key = hw.dataRepresentation }
+        else if let sw = initial.backend as? SoftwareEnclaveBackend { key = sw.deviceKey }
+        else { throw SecureEnclaveVaultError.invalidSealedBox }
+        var seed = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+        defer { seed.resetBytes(in: 0..<seed.count) }
+        let box = try initial.sealMasterSeed(seed,vaultId32: id)
+        var record = query
+        record[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        record[kSecValueData as String] = box.encode() + key
+        let added = SecItemAdd(record as CFDictionary,nil)
+        guard added == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain,code: Int(added)) }
+        return DropIdentity(vault: initial,box: box)
+    }
+
+    public func viewingKey() throws -> DiversifiedStealth.ViewingKey {
+        try vault.deriveViewingKey(from: box,vaultId32: Self.id)
+    }
+
+    public func address() throws -> SmashdropPayload {
+        let div = SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+        return try .stealthAddress(DiversifiedStealth.address(sk: viewingKey(),diversifier16: div))
+    }
+
+    /// Keep only the original encrypted delivery. Reopening always repeats validation.
+    public func claim(_ payload: SmashdropPayload, context: Data? = nil) throws -> SmashdropCodec.Claim {
+        let claim = try SmashdropCodec.claim(payload,key: viewingKey(),context: context)
+        let frame = SmashdropCodec.encodeBinary(payload)
+        let record: [String:Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "town.lunar.smashies.drop.inbox",
+            kSecAttrAccount as String: SmashiesCrypto.hexEncode(SmashiesCrypto.sha256(frame)),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+            kSecValueData as String: frame,
+        ]
+        let status = SecItemAdd(record as CFDictionary,nil)
+        guard status == errSecSuccess || status == errSecDuplicateItem else {
+            throw NSError(domain: NSOSStatusErrorDomain,code: Int(status))
+        }
+        return claim
     }
 }

@@ -21,7 +21,7 @@ public struct SmashiesRootView: View {
 
     public var body: some View {
         TabView {
-            ShieldedVaultView(vault: vault)
+            ShieldedVaultView(vault: vault, engine: engine)
                 .tabItem {
                     Label("Vault", systemImage: "shield.lefthalf.filled")
                 }

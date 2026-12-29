@@ -1,6 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 import PositiveConeGram.Reduction
-import Smashies.Field
 
 /-! SPLIFF v2. These arithmetic checks do not establish a composed security
 bound. In particular the pinned strict 128-bit Gram predicate is stronger

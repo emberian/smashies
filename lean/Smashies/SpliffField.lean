@@ -2,6 +2,275 @@
 import Smashies.SpliffAbi
 import Smashies.Sha256
 
+namespace Smashies.Field
+
+/-- Structurally recursive binary modular exponentiation (reduces directly in Lean's pure kernel). -/
+def modPowFuel : Nat → Nat → Nat → Nat → Nat → Nat
+  | 0, _, _, acc, _ => acc
+  | fuel + 1, base, exp, acc, m =>
+    if exp == 0 then
+      acc
+    else
+      let acc' := if exp % 2 == 1 then (acc * base) % m else acc
+      modPowFuel fuel ((base * base) % m) (exp / 2) acc' m
+
+/-- `66` steps of binary halving suffice for any exponent `< 2^66`. -/
+def modPow (base exp m : Nat) : Nat :=
+  if m ≤ 1 then 0 else modPowFuel 66 (base % m) exp 1 m
+
+theorem pow_mod_eq (a k m : Nat) : ((a % m) ^ k) % m = (a ^ k) % m := by
+  induction k with
+  | zero => simp
+  | succ k ih =>
+    rw [Nat.pow_succ, Nat.pow_succ, Nat.mul_mod, ih, ← Nat.mul_mod]
+    simp [Nat.mul_mod]
+
+theorem modPowFuel_spec (fuel base exp acc m : Nat)
+    (hm : 1 < m) (hacc : acc < m) (hfuel : exp < (1 <<< fuel)) :
+    modPowFuel fuel base exp acc m = (acc * (base ^ exp)) % m := by
+  induction fuel generalizing base exp acc with
+  | zero =>
+    have hexp0 : exp = 0 := by
+      have h1 : (1 <<< 0) = 1 := rfl
+      omega
+    subst hexp0
+    simp [modPowFuel, Nat.mod_eq_of_lt hacc]
+  | succ fuel ih =>
+    unfold modPowFuel
+    by_cases he0 : exp = 0
+    · subst he0
+      simp [Nat.mod_eq_of_lt hacc]
+    · have hbeq0 : (exp == 0) = false := beq_false_of_ne he0
+      rw [hbeq0]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hhalf : exp / 2 < (1 <<< fuel) := by
+        have hsh : (1 <<< (fuel + 1)) = 2 * (1 <<< fuel) := by
+          simp [Nat.shiftLeft_eq, Nat.pow_succ]; omega
+        omega
+      have hbb : ((base * base) % m) ^ (exp / 2) % m = (base ^ 2) ^ (exp / 2) % m := by
+        have hb2 : base * base = base ^ 2 := by rw [Nat.pow_succ, Nat.pow_one]
+        rw [hb2, pow_mod_eq]
+      by_cases hodd : exp % 2 = 1
+      · have hbo : (exp % 2 == 1) = true := beq_iff_eq.mpr hodd
+        rw [hbo]
+        simp only [↓reduceIte]
+        have hacc' : (acc * base) % m < m := Nat.mod_lt _ (by omega)
+        rw [ih ((base * base) % m) (exp / 2) ((acc * base) % m) hacc' hhalf]
+        have he_eq : exp = 2 * (exp / 2) + 1 := by omega
+        conv => rhs; rw [he_eq, Nat.pow_add, Nat.pow_one, Nat.pow_mul]
+        calc
+          (((acc * base) % m) * (((base * base) % m) ^ (exp / 2))) % m
+            = (((acc * base) % m) * (((base ^ 2) ^ (exp / 2)) % m)) % m := by
+                rw [Nat.mul_mod ((acc * base) % m), hbb]
+                simp [Nat.mul_mod]
+          _ = ((acc * base) * ((base ^ 2) ^ (exp / 2))) % m := by simp [Nat.mul_mod]
+          _ = (acc * ((base ^ 2) ^ (exp / 2) * base)) % m := by
+                have ha : (acc * base) * ((base ^ 2) ^ (exp / 2)) =
+                          acc * ((base ^ 2) ^ (exp / 2) * base) := by
+                  rw [Nat.mul_assoc, Nat.mul_comm base, ← Nat.mul_assoc]
+                rw [ha]
+      · have hbe : (exp % 2 == 1) = false := by
+          apply beq_false_of_ne; omega
+        rw [hbe]
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [ih ((base * base) % m) (exp / 2) acc hacc hhalf]
+        have he_eq : exp = 2 * (exp / 2) := by omega
+        conv => rhs; rw [he_eq, Nat.pow_mul]
+        rw [Nat.mul_mod, hbb, ← Nat.mul_mod]
+
+theorem modPow_eq_pow_mod (base exp m : Nat) (hm : 1 < m) (hexp : exp < (1 <<< 66)) :
+    modPow base exp m = (base ^ exp) % m := by
+  unfold modPow
+  have hnot : ¬ (m ≤ 1) := by omega
+  simp only [hnot, ↓reduceIte]
+  rw [modPowFuel_spec 66 (base % m) exp 1 m hm hm hexp, Nat.one_mul, pow_mod_eq]
+
+def extGcd (a b : Nat) : Int × Int :=
+  if _h : b = 0 then
+    (1, 0)
+  else
+    let r := extGcd b (a % b)
+    (r.2, r.1 - ((a / b : Nat) : Int) * r.2)
+termination_by b
+decreasing_by
+  exact Nat.mod_lt a (Nat.pos_of_ne_zero _h)
+
+theorem extGcd_spec (a b : Nat) :
+    (a : Int) * (extGcd a b).1 + (b : Int) * (extGcd a b).2 = (Nat.gcd a b : Int) := by
+  induction a, b using extGcd.induct with
+  | case1 a =>
+    unfold extGcd
+    simp
+  | case2 a b hb ih =>
+    have hunfold : extGcd a b =
+        ((extGcd b (a % b)).2, (extGcd b (a % b)).1 - ((a / b : Nat) : Int) * (extGcd b (a % b)).2) := by
+      conv => lhs; unfold extGcd
+      simp only [hb, ↓reduceDIte]
+    rw [hunfold]
+    dsimp only
+    let u := (extGcd b (a % b)).1
+    let v := (extGcd b (a % b)).2
+    have hdiv : (b : Int) * ((a / b : Nat) : Int) + (a % b : Nat) = (a : Int) := by
+      exact_mod_cast Nat.div_add_mod a b
+    have hgcd : Nat.gcd a b = Nat.gcd b (a % b) := by
+      rw [Nat.gcd_comm a b, Nat.gcd_rec b a, Nat.gcd_comm (a % b) b]
+    rw [hgcd, ← ih]
+    change (a : Int) * v + (b : Int) * (u - ((a / b : Nat) : Int) * v) =
+           (b : Int) * u + ((a % b : Nat) : Int) * v
+    have hlin : (a : Int) * v + (b : Int) * (u - ((a / b : Nat) : Int) * v) =
+                (b : Int) * u + ((a : Int) - (b : Int) * ((a / b : Nat) : Int)) * v := by
+      rw [Int.mul_sub, Int.sub_mul, ← Int.mul_assoc]
+      omega
+    have hrem : (a : Int) - (b : Int) * ((a / b : Nat) : Int) = (a % b : Nat) := by omega
+    rw [hlin, hrem]
+
+/-- Euclid's divisibility lemma: if `Nat.gcd m a = 1` and `m ∣ a * b`, then `m ∣ b`. -/
+theorem euclid_dvd {m a b : Nat} (hcop : Nat.gcd m a = 1) (hdvd : m ∣ a * b) : m ∣ b := by
+  rcases hdvd with ⟨k, hk⟩
+  have hbez := extGcd_spec m a
+  rw [hcop] at hbez
+  let u := (extGcd m a).1
+  let v := (extGcd m a).2
+  have hmul : ((m : Int) * u + (a : Int) * v) * (b : Int) = (b : Int) := by
+    change ((m : Int) * (extGcd m a).1 + (a : Int) * (extGcd m a).2) * (b : Int) = (b : Int)
+    rw [hbez]
+    simp
+  have hab : (a : Int) * (b : Int) = (m : Int) * (k : Int) := by exact_mod_cast hk
+  have hexp : (b : Int) = (m : Int) * (u * (b : Int) + (k : Int) * v) := by
+    symm
+    calc
+      (m : Int) * (u * (b : Int) + (k : Int) * v)
+        = (m : Int) * u * (b : Int) + (m : Int) * (k : Int) * v := by
+            rw [Int.mul_add, Int.mul_assoc, Int.mul_assoc]
+      _ = (m : Int) * u * (b : Int) + (a : Int) * (b : Int) * v := by rw [← hab]
+      _ = (m : Int) * u * (b : Int) + (a : Int) * v * (b : Int) := by
+            rw [Int.mul_assoc (a : Int) (b : Int) v, Int.mul_comm (b : Int) v,
+                ← Int.mul_assoc (a : Int) v (b : Int)]
+      _ = ((m : Int) * u + (a : Int) * v) * (b : Int) := by rw [← Int.add_mul]
+      _ = (b : Int) := hmul
+  have hdvd_int : (m : Int) ∣ (b : Int) := ⟨u * (b : Int) + (k : Int) * v, hexp⟩
+  exact Int.ofNat_dvd.mp hdvd_int
+
+theorem pow_one_mod_pow (g e k m : Nat) (hm : 1 < m) (h1 : (g ^ e) % m = 1) :
+    ((g ^ e) ^ k) % m = 1 := by
+  rw [← pow_mod_eq (g ^ e) k m, h1, Nat.one_pow]
+  exact Nat.mod_eq_of_lt hm
+
+theorem pow_dvd_mod_eq_one {g d n m : Nat} (hm : 1 < m) (hd : (g ^ d) % m = 1) (hdvd : d ∣ n) :
+    (g ^ n) % m = 1 := by
+  rcases hdvd with ⟨k, rfl⟩
+  rw [Nat.pow_mul]
+  exact pow_one_mod_pow g d k m hm hd
+
+theorem pow_gcd_mod_eq_one (g a b m : Nat) (hm : 1 < m)
+    (ha : (g ^ a) % m = 1) (hb : (g ^ b) % m = 1) :
+    (g ^ Nat.gcd a b) % m = 1 := by
+  induction a, b using Nat.gcd.induction with
+  | H0 b =>
+    rw [Nat.gcd_zero_left]
+    exact hb
+  | H1 a b _ ih =>
+    rw [Nat.gcd_rec]
+    apply ih _ ha
+    have hdiv : (a * (b / a) + b % a) = b := Nat.div_add_mod b a
+    have hpow : g ^ b = (g ^ a) ^ (b / a) * g ^ (b % a) := by
+      conv => lhs; rw [← hdiv]
+      rw [Nat.pow_add, Nat.pow_mul]
+    have hqa : ((g ^ a) ^ (b / a)) % m = 1 := pow_one_mod_pow g a (b / a) m hm ha
+    have hmod : (g ^ b) % m = (g ^ (b % a)) % m := by
+      rw [hpow, Nat.mul_mod, hqa, Nat.one_mul, Nat.mod_mod]
+    rw [← hmod]
+    exact hb
+
+/-- Constructive finite pigeonhole theorem on `{0, ..., N - 1}`:
+    every injective self-map on `{0..N-1}` is surjective onto `{0..N-1}`. -/
+theorem nat_pigeonhole_surj (N : Nat) :
+    ∀ (f : Nat → Nat),
+      (∀ i, i < N → f i < N) →
+      (∀ i j, i < N → j < N → f i = f j → i = j) →
+      ∀ y, y < N → ∃ i, i < N ∧ f i = y := by
+  induction N with
+  | zero =>
+    intro _ _ _ y hy; omega
+  | succ N ih =>
+    intro f hf_lt hf_inj
+    have hsearch : ∀ m, m ≤ N → (∃ i, i < m ∧ f i = N) ∨ (∀ i, i < m → f i ≠ N) := by
+      intro m _
+      induction m with
+      | zero => right; intro i hi; omega
+      | succ m ihm =>
+        rcases ihm (by omega) with ⟨i, him, hfi⟩ | hall
+        · exact Or.inl ⟨i, Nat.lt_succ_of_lt him, hfi⟩
+        · by_cases hfm : f m = N
+          · exact Or.inl ⟨m, Nat.lt_succ_self m, hfm⟩
+          · right
+            intro i hi
+            by_cases him : i < m
+            · exact hall i him
+            · have heq : i = m := by omega
+              subst heq; exact hfm
+    rcases hsearch N (Nat.le_refl N) with ⟨i0, hi0, hfi0⟩ | hnone_lt
+    · have hfN_lt : f N < N := by
+        have h1 := hf_lt N (Nat.lt_succ_self N)
+        have hfN_ne : f N ≠ N := fun hfN => by
+          have := hf_inj i0 N (Nat.lt_succ_of_lt hi0) (Nat.lt_succ_self N) (by omega)
+          omega
+        omega
+      let g : Nat → Nat := fun i => if i = i0 then f N else f i
+      have hg_lt : ∀ i, i < N → g i < N := by
+        intro i hi
+        dsimp [g]
+        by_cases heq : i = i0
+        · simp [heq, hfN_lt]
+        · simp only [heq, ↓reduceIte]
+          have h1 := hf_lt i (Nat.lt_succ_of_lt hi)
+          have hneN : f i ≠ N := fun hfiN => by
+            have := hf_inj i i0 (Nat.lt_succ_of_lt hi) (Nat.lt_succ_of_lt hi0) (by omega)
+            omega
+          omega
+      have hg_inj : ∀ i j, i < N → j < N → g i = g j → i = j := by
+        intro i j hi hj hge
+        dsimp [g] at hge
+        by_cases hi_eq : i = i0 <;> by_cases hj_eq : j = i0
+        · omega
+        · simp only [hi_eq, hj_eq, ↓reduceIte] at hge
+          have := hf_inj N j (Nat.lt_succ_self N) (Nat.lt_succ_of_lt hj) hge
+          omega
+        · simp only [hi_eq, hj_eq, ↓reduceIte] at hge
+          have := hf_inj i N (Nat.lt_succ_of_lt hi) (Nat.lt_succ_self N) hge
+          omega
+        · simp only [hi_eq, hj_eq, ↓reduceIte] at hge
+          exact hf_inj i j (Nat.lt_succ_of_lt hi) (Nat.lt_succ_of_lt hj) hge
+      intro y hy
+      by_cases hyN : y = N
+      · subst hyN; exact ⟨i0, Nat.lt_succ_of_lt hi0, hfi0⟩
+      · rcases ih g hg_lt hg_inj y (by omega) with ⟨i, hi, hgi⟩
+        dsimp [g] at hgi
+        by_cases hi_eq : i = i0
+        · simp only [hi_eq, ↓reduceIte] at hgi
+          exact ⟨N, Nat.lt_succ_self N, hgi⟩
+        · simp only [hi_eq, ↓reduceIte] at hgi
+          exact ⟨i, Nat.lt_succ_of_lt hi, hgi⟩
+    · have hf_sub_lt : ∀ i, i < N → f i < N := fun i hi => by
+        have := hf_lt i (Nat.lt_succ_of_lt hi)
+        have := hnone_lt i hi
+        omega
+      have hf_sub_inj : ∀ i j, i < N → j < N → f i = f j → i = j :=
+        fun i j hi hj h => hf_inj i j (Nat.lt_succ_of_lt hi) (Nat.lt_succ_of_lt hj) h
+      have hfN_eq : f N = N := by
+        by_cases hfN_lt : f N < N
+        · rcases ih f hf_sub_lt hf_sub_inj (f N) hfN_lt with ⟨i, hi, hfi⟩
+          have := hf_inj i N (Nat.lt_succ_of_lt hi) (Nat.lt_succ_self N) hfi
+          omega
+        · have := hf_lt N (Nat.lt_succ_self N); omega
+      intro y hy
+      by_cases hyN : y = N
+      · exact ⟨N, hyN ▸ Nat.lt_succ_self N, hyN ▸ hfN_eq⟩
+      · rcases ih f hf_sub_lt hf_sub_inj y (by omega) with ⟨i, hi, hfi⟩
+        exact ⟨i, Nat.lt_succ_of_lt hi, hfi⟩
+
+end Smashies.Field
+
 namespace Smashies.Spliff
 open SpliffAbi Field PositiveConeGram.Extraction
 

@@ -2,7 +2,6 @@
 import PositiveConeGram.Gates
 import PositiveConeGram.TopLevel
 import PositiveConeGram.Gadgets
-import Smashies.SecretLut2D
 import Smashies.Sha256
 import Smashies.SpliffAbi
 import Smashies.SpliffCone
@@ -187,7 +186,6 @@ theorem asset_conservation_sound {xs ys : List Note} (h : balanced xs ys = true)
 end Amounts
 
 namespace Policy
-open SecretLut2D
 
 def band (p lo hi : Nat) := Amounts.compare64 p lo && Amounts.compare64 hi p
 
@@ -222,20 +220,6 @@ def regimeIdx (slot price conf : Nat) :=
   ((slot/9000)%16)*16 + min 15 ((conf*10000+price-1)/price)
 
 def bit (table : ByteArray) (i : Nat) := (table[i/8]!.toNat >>> (i%8)) % 2
-
-theorem regime_2dlut_sound (hi lo y : Nat) (t : Nat → Nat → Nat) (u v s : Nat → Nat)
-    (ub : ∀ i, i < 16 → IsBit (u i)) (vb : ∀ i, i < 16 → IsBit (v i))
-    (ur : finSum 16 u = 1 ∧ finIdxSum 16 u = hi) (vr : finSum 16 v = 1 ∧ finIdxSum 16 v = lo)
-    (fetch : ∀ j, j < 16 → s j = finSum 16 (fun i => u i * t i j))
-    (sel : y = finSum 16 (fun j => s j * v j)) :
-    hi < 16 ∧ lo < 16 ∧ y = t hi lo :=
-  secret_2dlut_sound 16 16 hi lo y t u v s ub vb ur vr fetch sel
-
-theorem regime_2dlut_complete (hi lo : Nat) (t : Nat → Nat → Nat)
-    (bt : ∀ i j, i < 16 → j < 16 → IsBit (t i j)) (hu : hi < 16) (hv : lo < 16) :
-    IsBit (t hi lo) ∧ t hi lo = finSum 16 (fun j => t hi j * (if j = lo then 1 else 0)) := by
-  have h := secret_2dlut_complete 16 16 hi lo t bt hu hv
-  exact ⟨h.2.2.2.1,h.2.2.2.2.2.2.2⟩
 end Policy
 
 end Smashies.Spliff

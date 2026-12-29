@@ -9,7 +9,6 @@
 -/
 
 import Smashies.Sbpf
-import Smashies.State
 
 namespace Smashies.World
 

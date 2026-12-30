@@ -19,36 +19,61 @@ fn parent(q: &[Digest]) -> Digest {
 }
 
 pub fn verify_shard(root: &Digest, index: u8, raw: &[u8]) -> Result<Digest> {
+    verify_at(root, u32::from(index), raw)
+}
+
+pub fn verify_at(root: &Digest, index: u32, raw: &[u8]) -> Result<Digest> {
     require(raw.len() == SHARD_BYTES, "invalid shard size")?;
-    let leaf = bytes(raw, 0);
-    let mut h = leaf;
+    require(
+        &path_root(index, raw) == root,
+        "shard authentication failed",
+    )?;
+    Ok(bytes(raw, 0))
+}
+
+fn path_root(index: u32, raw: &[u8]) -> Digest {
+    let mut h = bytes(raw, 0);
     let mut i = index as usize;
     for siblings in raw[32..].chunks_exact(96) {
         let cut = (i % 4) * 32;
         h = sha(&[&[TAG_MERKLE_NODE], &siblings[..cut], &h, &siblings[cut..]]);
         i /= 4;
     }
-    require(&h == root, "shard authentication failed")?;
-    Ok(leaf)
+    h
 }
 
 pub struct Epoch {
     root: Digest,
     records: Vec<u8>,
+    pub(crate) selector: u32,
+    pub(crate) gap_tree: Vec<u8>,
+    pub(crate) hint: std::sync::OnceLock<Vec<u8>>,
 }
 impl Epoch {
     pub fn build(leaves: &[Digest]) -> Result<Self> {
         require(leaves.len() == N, "expected 256 commitments")?;
+        Self::from_leaves(leaves, 0)
+    }
+
+    /// Extract an aligned page with its actual upper siblings in the vault.
+    pub fn from_leaves(leaves: &[Digest], first: u32) -> Result<Self> {
+        require(
+            first % N as u32 == 0
+                && (first as usize) < leaves.len()
+                && leaves.len() <= 1usize << (2 * SPLIFF_TREE_DEPTH),
+            "invalid page",
+        )?;
         let mut records = vec![0; EPOCH_BYTES];
         let mut row = leaves.to_vec();
         let mut empty = [0; 32];
+        row.resize(row.len().next_multiple_of(N), empty);
         for depth in 0..SPLIFF_TREE_DEPTH {
             row.resize(row.len().next_multiple_of(4), empty);
             for (idx, shard) in records.chunks_exact_mut(SHARD_BYTES).enumerate() {
-                let pos = idx >> (2 * depth);
+                let pos = (first as usize + idx) >> (2 * depth);
                 let base = pos & !3;
                 if depth == 0 {
-                    shard[..32].copy_from_slice(&leaves[idx]);
+                    shard[..32].copy_from_slice(&row[pos]);
                 }
                 let mut off = 32 + 96 * depth;
                 for (j, sibling) in row[base..base + 4].iter().enumerate() {
@@ -64,14 +89,34 @@ impl Epoch {
         Ok(Self {
             root: row[0],
             records,
+            selector: first,
+            gap_tree: Vec::new(),
+            hint: Default::default(),
         })
     }
     pub fn load(root: Digest, records: Vec<u8>) -> Result<Self> {
-        require(records.len() == EPOCH_BYTES, "invalid epoch size")?;
-        for (i, shard) in records.chunks_exact(SHARD_BYTES).enumerate() {
-            verify_shard(&root, i as u8, shard)?;
+        let page = Self::read_page(0, records)?;
+        require(root == page.root, "wrong page root")?;
+        Ok(page)
+    }
+
+    /// Callers must bind the common root to the configured vault or sealed account.
+    pub(crate) fn read_page(first: u32, records: Vec<u8>) -> Result<Self> {
+        require(
+            first % N as u32 == 0 && records.len() == EPOCH_BYTES,
+            "invalid epoch page",
+        )?;
+        let root = path_root(first, &records[..SHARD_BYTES]);
+        for (i, shard) in records.chunks_exact(SHARD_BYTES).enumerate().skip(1) {
+            verify_at(&root, first + i as u32, shard)?;
         }
-        Ok(Self { root, records })
+        Ok(Self {
+            root,
+            records,
+            selector: first,
+            gap_tree: Vec::new(),
+            hint: Default::default(),
+        })
     }
     pub fn root(&self) -> Digest {
         self.root

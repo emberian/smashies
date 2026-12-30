@@ -199,7 +199,7 @@
       <p class="help">The prover runs the 32,768-row positive-cone circuit verified in Lean. This preview uses a local AMM simulation and test notes. A verified transcript alone cannot authorize spending.</p>
       <div class="actions"><button id="relay" class="primary"><i data-icon="down"></i>Proof only · .smashrelay</button>
         <button id="packets">Unsigned v1 packets</button><button id="delegate">Delegate · .minismash</button></div>
-      <p class="help">Proof only includes the public statement and proof. The delegated opening reveals amounts, price bands and tables. Share it only with a trusted keeper.</p>
+      <p class="help">Proof only includes the public statement and proof. Delegation encrypts amounts, price bands and tables for a verified keeper.</p>
     </article>
     <article class="exports">
       <h2>Check a relay</h2>
@@ -254,7 +254,7 @@
   </section>
 
   <section id="privacy" hidden>
-    <div class="heading"><div><span class="tag">Wallet <em>/</em> Local research tools</span><h1>Private delivery &amp; sync</h1></div></div>
+    <div class="heading"><div><span class="tag">Wallet <em>/</em> Research tools</span><h1>Private delivery &amp; sync</h1></div></div>
     <div class="layout studio">
       <article>
         <h2><i data-icon="key"></i> Diversified stealth</h2>
@@ -269,15 +269,31 @@
       <article>
         <h2><i data-icon="radar"></i> EpochPIR sync</h2>
         <p>Query one of 256 shards. The client checks sixteen levels of a 4-ary path against a pinned root.</p>
-        <div class="pair"><label>Shard set<select id="shardSet"><option value="notes" selected>Notes</option><option value="gaps">Sorted gaps</option><option value="file">Local file</option></select></label>
+        <div class="pair"><label>Shard set<select id="shardSet"><option value="notes" selected>Notes</option><option value="gaps">Sorted gaps</option><option value="file">Local file</option><option value="live">Keeper · notes</option><option value="liveGaps">Keeper · active gaps</option></select></label>
           <label>Index · 0–255<input id="shard" inputmode="numeric" value="2"></label></div>
+        <div id="keeperEpoch" hidden>
+          <label>Keeper URL<input id="pirKeeper" type="url" placeholder="http://127.0.0.1:8787"></label>
+          <label>Independent Solana RPC<input id="pirRpc" type="url" placeholder="https://api.devnet.solana.com"></label>
+          <label>Program address<input id="pirProgram" spellcheck="false"></label>
+          <label>Vault address<input id="pirVault" spellcheck="false"></label>
+          <label>Sealed epoch or gap account · leave blank for active vault<input id="pirAccount" spellcheck="false"></label>
+          <div class="pair">
+            <label>Epoch or window<input id="pirId" inputmode="numeric" value="0"></label>
+            <label><span id="pageLabel">First leaf · multiple of 256</span><input id="pirPage" inputmode="numeric" value="0"></label>
+          </div>
+          <label id="pirModeLabel">Transfer<select id="pirMode">
+            <option value="cached">Cached hint · 254 KB setup, 1,965 B reply</option>
+            <option value="packed">Stateless · 262 KB upload, 4,229 B reply</option>
+          </select></label>
+          <p class="help">The keeper sees your page and network address. Use a separate trusted RPC for the finalized root. Query privacy is experimental.</p>
+        </div>
         <div id="externalEpoch" hidden>
           <label>Epoch · 256 packed records<input id="epochFile" type="file" accept=".bin,.epoch"></label>
           <label>Independent root · 64 hex digits<input id="epochRoot" maxlength="64" autocomplete="off" spellcheck="false"></label>
         </div>
         <div class="actions"><button id="sync" class="primary">Retrieve &amp; verify</button><button id="badSync">Test edited reply</button></div>
         <output id="syncResult"></output>
-        <p class="help">Both sides run locally. Notes and gaps use sample roots. For a file, obtain the finalized root independently. Failure sends no retry.</p>
+        <p class="help">Notes and sorted gaps use local samples. For a file, obtain the root independently. Keeper requests check finalized accounts. A failed check stops locally without retry.</p>
       </article>
     </div>
     <article class="exports" id="scanBench">
@@ -375,7 +391,7 @@
       </article>
     </div>
   </section>
-  <footer><span>Research build · Test assets only · The verifier checks four slot projections.</span><a href="README.md">Protocol notes ↗</a></footer>
+  <footer><span>Research build · Test assets only · The verifier checks two sumchecks and a ring opening. Private witness authentication remains incomplete.</span><a href="README.md">Protocol notes ↗</a></footer>
 </main>
 <dialog id="backupDialog">
   <div class="spread"><h2>Encrypted vault</h2><button class="quiet close">Close</button></div>
@@ -400,9 +416,24 @@
   <output id="feedResult"></output>
 </dialog>
 <dialog id="delegateDialog">
-  <div class="spread"><h2>Private opening</h2><button class="quiet close">Close</button></div>
-  <p>This file discloses the private policy, amounts, inbox and both tables. Anyone with a copy can read them. The wallet key stays on this device.</p>
-  <button id="export" class="wide">Download .minismash</button>
+  <div class="spread"><h2>Verify enclave quote</h2><button class="quiet close">Close</button></div>
+  <p>Only the selected keeper should see this order’s terms. Use a trusted RPC and program ID, and get the expected image and minimum TCB from an independent source.</p>
+  <label>RPC endpoint<input id="quoteRpc" type="url" spellcheck="false"></label>
+  <div class="pair">
+    <label>Program ID<input id="quoteProgram" placeholder="Base58" spellcheck="false"></label>
+    <label>Keeper account<input id="quoteAccount" placeholder="Base58" spellcheck="false"></label>
+  </div>
+  <label>Registered endpoint<input id="quoteEndpoint" placeholder="Exact endpoint text" spellcheck="false"></label>
+  <label>Hardware<select id="quotePlatform"><option value="1">AMD SEV-SNP</option><option value="2">AWS Nitro</option><option value="3">Intel TDX</option></select></label>
+  <label>Expected image<input id="quoteImage" placeholder="48 bytes in hex" spellcheck="false"></label>
+  <label id="quoteTcbLabel">Minimum TCB<input id="quoteTcb" placeholder="4 hex bytes · BL, TEE, SNP, microcode" spellcheck="false"></label>
+  <p>Send this challenge to the keeper. Load its signed response within two minutes.</p>
+  <input id="quoteNonce" aria-label="Challenge" readonly>
+  <div class="actions"><button id="copyChallenge">Copy challenge</button><button id="renewQuote">New challenge</button></div>
+  <label>Quote bundle · JSON<input type="file" id="quoteFile" accept=".json,application/json"></label>
+  <button id="verifyQuote" class="primary wide">Verify enclave quote</button>
+  <output id="quoteResult" role="status"></output>
+  <button id="export" class="wide" disabled>Download encrypted .minismash</button>
 </dialog>
 <div id="notice" role="status" hidden></div>
 </body>

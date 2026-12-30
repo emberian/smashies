@@ -2,7 +2,7 @@
 import Smashies.Spliff.SpliffCircuit
 
 /-! Degree-256 wallet arithmetic, authenticated paths and a single-column,
-single-server research client. No security-level or transport claim. -/
+single-server research client. No security-level claim. -/
 namespace Smashies
 
 namespace Ring256
@@ -355,10 +355,8 @@ open Ring256 SpliffAbi Spliff Located
 /-! Specialization to a 256-column epoch. The public query matrix is
 multiplication by a public polynomial. Thus the mask is A*s and all its
 shifts are A*shift(s,k). Encrypt its adjoint under an independent key z.
-The server sees only (a,b), never s, z, the mask or the requested index.
-No database-dependent preprocessing at the client. The complete u
-polynomial is returned per byte. This costs bandwidth but avoids requiring
-a separate modulus, key switching or a row selection scheme. -/
+The compressed request folds the adjoint into the query before transmission.
+Only the public seeded polynomial enters the cached database hint. -/
 
 def selector (idx : I) : Poly := fun j => if j = idx then delta else 0
 def query (mask err : Poly) (k idx : I) : Poly :=
@@ -415,13 +413,13 @@ theorem inner_reduce (row a : Poly) : inner row (reduce a) % q = inner row a % q
 theorem mul_mod (row a : Poly) (k : I) : mul row (reduce a) k % q = mul row a k % q := by
   simpa only [reduce] using congrFun (mul_reduce row a) k
 
-theorem decrypt_response (row a z mask e f : Poly) (k idx : I)
-    (byte : 0 ≤ row idx ∧ row idx < 256)
-    (margin : -(delta/2) < inner row e - mul row f k ∧ inner row e - mul row f k < delta/2) :
-    decrypt z k (respond row (batch row (encryptMask a z mask f)) k (query mask e k idx)) =
-      row idx := by
+theorem response_phase (row a z mask e f : Poly) (k idx : I) :
+    let r := respond row (batch row (encryptMask a z mask f)) k (query mask e k idx)
+    (r.value + mul z r.u k) % q =
+      (row idx * delta + (inner row e - mul row f k)) % q := by
+  dsimp only
   have out (x : Poly) : reduce x k = x k % q := by rw [reduce]
-  unfold decrypt respond batch encryptMask query
+  unfold respond batch encryptMask query
   simp only [table_eq]
   rw [Int.emod_add_emod, out, Int.add_emod, mul_mod, Int.sub_emod, inner_reduce,
     Int.emod_emod, mul_mod, ← Int.sub_emod, ← Int.add_emod, inner_add, inner_add,
@@ -431,6 +429,14 @@ theorem decrypt_response (row a z mask e f : Poly) (k idx : I)
       (x + inner row e + row idx * delta - (y + (x + mul row f k)) + y) =
       row idx * delta + (inner row e - mul row f k) := by omega
   rw [eq]
+
+theorem decrypt_response (row a z mask e f : Poly) (k idx : I)
+    (byte : 0 ≤ row idx ∧ row idx < 256)
+    (margin : -(delta/2) < inner row e - mul row f k ∧ inner row e - mul row f k < delta/2) :
+    decrypt z k (respond row (batch row (encryptMask a z mask f)) k (query mask e k idx)) =
+      row idx := by
+  unfold decrypt
+  rw [response_phase]
   exact decrypt_exact_of_noise_margin _ _ byte margin
 
 /-- Independent streams for every epoch. A slot must never be reused. -/
@@ -453,14 +459,15 @@ from the requested index, never chosen by the server. -/
 def pack (leaf : ByteArray) (p : Path) :=
   frame (#[leaf] ++ p.toArray.map (fun f => frame #[f.before,f.after]))
 
-def localCheck (idx : Nat) (root raw : ByteArray) : Option ByteArray := do
-  guard (raw.size == shardSize)
-  let leaf := raw.extract 0 32
-  let p := (shape 4 idx SPLIFF_TREE_DEPTH).zipIdx.map fun ((b,_),level) =>
+def recordPath (idx : Nat) (raw : ByteArray) :=
+  (shape 4 idx SPLIFF_TREE_DEPTH).zipIdx.map fun ((b,_),level) =>
     let pos := 32 + 96*level
     Located.Frame.mk (raw.extract pos (pos+b)) (raw.extract (pos+b) (pos+96))
-  guard (verifyRetrievedShard leaf idx p root)
-  return leaf
+
+def localCheck (idx : Nat) (root raw : ByteArray) : Option ByteArray :=
+  if raw.size = shardSize ∧ verifyRetrievedShard (raw.extract 0 32) idx (recordPath idx raw) root then
+    some (raw.extract 0 32)
+  else none
 
 /-- A local 256-note epoch, padded to the exact Vault depth. The reference
 root uses Spliff.merkleParent4 independently of the verifier. -/
@@ -497,42 +504,6 @@ def serve (prepared : Array (Vector Int 256 × Batch)) (k : I) (request : Poly) 
 
 def receive (root : ByteArray) (idx k : I) (z : Poly) (reply : Array Response) :=
   localCheck idx.val root ⟨reply.map fun r => (decrypt z k r).toNat.toUInt8⟩
-
-/-- Local transport harness. The index is kept on the client side.
-The server input consists of setup, slot number and masked request only. -/
-def syncDatabase (seed root : ByteArray) (db : Array ByteArray) (idx : I)
-    (testRejection := false) : Option ByteArray := do
-  guard (db.size == 256 && db.all (fun shard => shard.size == shardSize))
-  let k : I := ⟨(sha256 seed)[0]!.toNat,(UInt8.toNat_lt _)⟩
-  let z := (table (small seed 1)).get
-  let a := (table (publicPoly seed 2)).get
-  let publicA := (table (publicPoly "smashies-epoch-public".toUTF8 3)).get
-  let mask := (table (reduce (mul (table (small seed 4)).get publicA))).get
-  let setup := encryptMask a z mask (small seed 5)
-  let prepared := prepare db setup
-  let request := (table (query mask (small seed 6) k idx)).get
-  let reply := serve prepared k request
-  let result ← receive root idx k z reply
-  if testRejection then
-    let r ← reply[0]?
-    let bad := reply.set! 0 { r with value := (r.value + delta) % q }
-    guard (receive root idx k z bad).isNone
-  return result
-
-def sync (seed : ByteArray) (idx : I) : Option ByteArray :=
-  let (root,db) := fixture (sha256 "epoch".toUTF8)
-  syncDatabase seed root db idx
-
-def selfTest (testSeed : ByteArray) : Bool := Id.run do
-  let (root,db) := fixture (sha256 "epoch".toUTF8)
-  for i in [:256] do
-    if (localCheck i root db[i]!).isNone then return false
-  let row := (table (publicPoly "row".toUTF8 9)).get
-  let s := (table (small "secret".toUTF8 10)).get
-  let h := (table (reduce (mul row (rev s)))).get
-  for k in List.finRange 256 do
-    if inner row (shift s k) % q != h k then return false
-  return syncDatabase testSeed root db 173 true == some (db[173]!.extract 0 32)
 
 end Smashies.EpochPir
 
@@ -581,5 +552,310 @@ theorem sampled_decrypt (row a z mask : Poly) (seed : ByteArray) (k idx : I)
   have hd : delta / 2 = 4194303 := by decide
   rw [hd]
   omega
+
+end Smashies.EpochPir
+
+namespace Smashies.EpochPir
+open Ring256 SpliffAbi Spliff Located
+
+def switch (levels x : Int) := ((levels * (x % q) + q / 2) / q) % levels
+def liftWord (levels y : Int) := (q * y + levels / 2) / levels
+
+/-- The error is circular. In particular the last rounding cell wraps to zero. -/
+theorem modulus_switch_rounding_error_bound (x : Int) :
+    ∃ d : Int, d.natAbs ≤ 1048577 ∧
+      liftWord 1024 (switch 1024 x) = (x + d) % q := by
+  let y := (1024 * (x % q) + q / 2) / q
+  refine ⟨liftWord 1024 y - x % q, ?_, ?_⟩
+  · unfold liftWord
+    dsimp [y,q,P_LS]
+    omega
+  · change liftWord 1024 (y % 1024) = _
+    rw [← Int.emod_add_emod, Int.add_comm (x % q), Int.sub_add_cancel]
+    have hy : 0 ≤ y ∧ y ≤ 1024 := by dsimp [y,q,P_LS]; omega
+    rcases (show y = 1024 ∨ y < 1024 by omega) with h|h
+    · rw [h]; decide
+    · rw [Int.emod_eq_of_lt hy.1 h]
+      unfold liftWord
+      simp only [q,P_LS]
+      rw [Int.emod_eq_of_lt (by omega) (by omega)]
+
+theorem hint_rounding_error_bound (x : Int) :
+    ∃ d : Int, d.natAbs ≤ 2049 ∧
+      liftWord 524288 (switch 524288 x) = (x + d) % q := by
+  let y := (524288 * (x % q) + q / 2) / q
+  refine ⟨liftWord 524288 y - x % q, ?_, ?_⟩
+  · unfold liftWord
+    dsimp [y,q,P_LS]
+    omega
+  · change liftWord 524288 (y % 524288) = _
+    rw [← Int.emod_add_emod, Int.add_comm (x % q), Int.sub_add_cancel]
+    have hy : 0 ≤ y ∧ y ≤ 524288 := by dsimp [y,q,P_LS]; omega
+    rcases (show y = 524288 ∨ y < 524288 by omega) with h|h
+    · rw [h]; decide
+    · rw [Int.emod_eq_of_lt hy.1 h]
+      unfold liftWord
+      simp only [q,P_LS]
+      rw [Int.emod_eq_of_lt (by omega) (by omega)]
+
+def foldQuery (b request : Poly) (k : I) : Poly :=
+  reduce fun i => request i - shift b i k
+
+theorem folded_response (row b request : Poly) (k : I) :
+    inner row (foldQuery b request k) % q = (inner row request - mul row b k) % q := by
+  unfold foldQuery
+  rw [inner_reduce]
+  have h : add (fun i => request i - shift b i k) (fun i => shift b i k) = request := by
+    funext i
+    exact Int.sub_add_cancel _ _
+  have t := inner_add row (fun i => request i - shift b i k) (fun i => shift b i k)
+  rw [h] at t
+  rw [t, show inner row (fun i => shift b i k) = mul row b k from rfl, Int.add_sub_cancel]
+
+def cachedHint (row a : Poly) : Poly :=
+  fun i => liftWord 524288 (switch 524288 (mul row a i))
+
+def compressedWord (row weights : Poly) := switch 1024 (inner row weights)
+
+def recoverWord (z u : Poly) (k : I) (word : Int) :=
+  decodeByte ((liftWord 1024 word + mul z u k) % q)
+
+theorem hint_error (z u : Poly) (k : I) (hz : ∀ i, (z i).natAbs ≤ 3) :
+    ∃ d : Int, d.natAbs ≤ 1573632 ∧
+      mul z (fun i => liftWord 524288 (switch 524288 (u i))) k % q =
+        (mul z u k + d) % q := by
+  let err := fun i => (hint_rounding_error_bound (u i)).choose
+  have eq : (fun i => liftWord 524288 (switch 524288 (u i))) = reduce (add u err) := by
+    funext i
+    exact (hint_rounding_error_bound (u i)).choose_spec.2
+  refine ⟨mul z err k, ?_, ?_⟩
+  · let f := fun i => z i * shift err i k
+    have aux (xs : List I) : (total f xs).natAbs ≤ 6147 * xs.length := by
+      induction xs with
+      | nil => simp
+      | cons i is ih =>
+        have h : (shift err i k).natAbs ≤ 2049 := by
+          unfold shift
+          split
+          · exact (hint_rounding_error_bound _).choose_spec.1
+          · rw [Int.natAbs_neg]; exact (hint_rounding_error_bound _).choose_spec.1
+        have hh : (f i).natAbs ≤ 6147 := by
+          rw [show f i = z i * shift err i k from rfl,Int.natAbs_mul]
+          exact Nat.mul_le_mul (hz i) h
+        rw [total_cons,List.length_cons]
+        have := Int.natAbs_add_le (f i) (total f is)
+        omega
+    have h := aux (List.finRange 256)
+    rw [List.length_finRange] at h
+    exact h
+  · rw [eq,mul_mod,Ring256.mul_add,add_at]
+
+def compressedQuery (a z mask e f : Poly) (k idx : I) :=
+  foldQuery (encryptMask a z mask f).b (query mask e k idx) k
+
+theorem compressed_epoch_pir_decrypt_bit_exact (row a z mask e f : Poly) (k idx : I)
+    (hr : ∀ i, 0 ≤ row i ∧ row i < 256) (hz : ∀ i, (z i).natAbs ≤ 3)
+    (he : ∀ i, (e i).natAbs ≤ 3) (hf : ∀ i, (f i).natAbs ≤ 3) :
+    recoverWord z (cachedHint row a) k
+      (compressedWord row (compressedQuery a z mask e f k idx)) = row idx := by
+  let w := inner row (compressedQuery a z mask e f k idx)
+  obtain ⟨d,hd,ew⟩ := modulus_switch_rounding_error_bound w
+  obtain ⟨t,ht,eu⟩ := hint_error z (mul row a) k hz
+  have phase : (w + mul z (mul row a) k) % q =
+      (row idx * delta + (inner row e - mul row f k)) % q := by
+    have h := response_phase row a z mask e f k idx
+    simp only [respond,batch,table_eq] at h
+    rw [Int.emod_add_emod, Int.add_emod,mul_mod,← Int.add_emod] at h
+    unfold w compressedQuery
+    rw [Int.add_emod,folded_response]
+    rw [← Int.add_emod]
+    have out (x : Poly) : reduce x k = x k % q := rfl
+    rw [out,Int.add_emod,Int.sub_emod,Int.emod_emod,← Int.sub_emod,← Int.add_emod] at h
+    exact h
+  change decodeByte ((liftWord 1024 (switch 1024 w) + mul z _ k) % q) = _
+  unfold cachedHint
+  rw [ew, Int.emod_add_emod, Int.add_emod, eu, ← Int.add_emod,
+    show w + d + (mul z (mul row a) k + t) = w + mul z (mul row a) k + (d+t) by omega,
+    ← Int.emod_add_emod,phase,Int.emod_add_emod,Int.add_assoc]
+  apply decrypt_exact_of_noise_margin _ _ (hr idx)
+  have h := byte_sum_bound row e hr he
+  have h' : (mul row f k).natAbs ≤ 195840 := by
+    apply byte_sum_bound row (fun i => shift f i k) hr
+    intro i
+    unfold shift
+    split
+    · apply hf
+    · rw [Int.natAbs_neg]; apply hf
+  rw [show delta / 2 = 4194303 by decide]
+  omega
+
+/-- Four consecutive ten-bit words, least significant bits first. -/
+def block10 (a b c d : Int) := a + 1024 * (b + 1024 * (c + 1024 * d))
+theorem block10_exact (a b c d : Int) (ha : 0 ≤ a ∧ a < 1024)
+    (hb : 0 ≤ b ∧ b < 1024) (hc : 0 ≤ c ∧ c < 1024) (hd : 0 ≤ d ∧ d < 1024) :
+    let n := block10 a b c d
+    0 ≤ n ∧ n < 1099511627776 ∧ n % 1024 = a ∧ n / 1024 % 1024 = b ∧
+      n / 1048576 % 1024 = c ∧ n / 1073741824 = d := by
+  unfold block10
+  dsimp
+  omega
+
+def packReply (words : Array Int) := Id.run do
+  let mut raw := "EPQR".toUTF8.push 0
+  for j in [:recordBytes/4] do
+    let i := 4*j
+    let n := block10 words[i]! words[i+1]! words[i+2]! words[i+3]!
+    raw := putLE raw n.toNat 5
+  return raw
+
+def unpackReply (raw : ByteArray) : Option (Array Int) := do
+  guard (raw.size == 5 + recordBytes*10/8 && raw.extract 0 5 == "EPQR".toUTF8.push 0)
+  return (Array.range recordBytes).map fun j =>
+    Int.ofNat (getLE raw (5+5*(j/4)) 5 / 1024^(j%4) % 1024)
+
+def rowAt (db : Array ByteArray) (r : Nat) : Poly := fun i => db[i.val]![r]!.toNat
+
+def replyFrame (db : Array ByteArray) (weights : Poly) :=
+  packReply ((Array.range recordBytes).map fun r => compressedWord (rowAt db r) weights)
+
+def serveFrame (db : Array ByteArray) (req : ByteArray) : Option ByteArray := do
+  guard (db.size == 256 && db.all (·.size == recordBytes))
+  guard (req.size == 17+1024 && req.extract 0 5 == "EPQQ".toUTF8.push 0 &&
+    (req[13]! == 0 || (req[13]! == 1 && getLE req 15 2 == 0)))
+  let weights := table fun i => Int.ofNat (getLE req (17+4*i.val) 4)
+  guard (weights.toArray.all (· < q))
+  return replyFrame db weights.get
+
+def openRecord (z : Poly) (k : I) (hint : Nat → Poly) (words : Array Int) :=
+  ByteArray.mk ((Array.range recordBytes).map fun r =>
+    (recoverWord z (hint r) k words[r]!).toNat.toUInt8)
+
+def openFrame (root : ByteArray) (idx : Nat) (z : Poly) (k : I) (hint : Nat → Poly)
+    (raw : ByteArray) : Option ByteArray := do
+  let words ← unpackReply raw
+  localCheck idx root (openRecord z k hint words)
+
+theorem compressed_record_exact (rows : Nat → Poly) (a z mask e f : Poly) (k idx : I)
+    (hr : ∀ r, r < recordBytes → ∀ i, 0 ≤ rows r i ∧ rows r i < 256) (hz : ∀ i, (z i).natAbs ≤ 3)
+    (he : ∀ i, (e i).natAbs ≤ 3) (hf : ∀ i, (f i).natAbs ≤ 3) :
+    openRecord z k (fun r => cachedHint (rows r) a)
+      ((Array.range recordBytes).map fun r =>
+        compressedWord (rows r) (compressedQuery a z mask e f k idx)) =
+    ByteArray.mk ((Array.range recordBytes).map fun r => (rows r idx).toNat.toUInt8) := by
+  unfold openRecord
+  congr 1
+  apply Array.map_congr_left
+  intro i hi
+  have h : i < recordBytes := Array.mem_range.mp hi
+  simp [getElem!_pos, h, compressed_epoch_pir_decrypt_bit_exact _ _ _ _ _ _ _ _ (hr i h) hz he hf]
+
+theorem checked_record_sound (root leaf record : ByteArray) (idx : Nat)
+    (tree : HonestTree) (anchor : tree.root = root)
+    (accept : localCheck idx root record = some leaf) :
+    leaf = tree.get idx ∨ ∃ p, Collision (trace nodeTag leaf p)
+      (trace nodeTag (tree.get idx) (tree.path idx)) := by
+  unfold localCheck at accept
+  split at accept
+  · rename_i h
+    have eq := Option.some.inj accept
+    rw [← eq]
+    exact (vpir_merkle_sound_or_located_collision (record.extract 0 32) idx
+      (recordPath idx record) root tree h.2 anchor).imp_right
+        (fun c => ⟨recordPath idx record,c⟩)
+  · contradiction
+
+/-- Even a dishonest compressed frame is checked at the client's fixed index. -/
+theorem compressed_merkle_sound_or_located_collision
+    (root leaf raw : ByteArray) (idx : Nat) (z : Poly) (k : I) (hint : Nat → Poly)
+    (tree : HonestTree) (anchor : tree.root = root)
+    (accept : openFrame root idx z k hint raw = some leaf) :
+    leaf = tree.get idx ∨ ∃ p, Collision (trace nodeTag leaf p)
+      (trace nodeTag (tree.get idx) (tree.path idx)) := by
+  unfold openFrame at accept
+  rw [Option.bind_eq_bind,Option.bind_eq_some_iff] at accept
+  obtain ⟨words,_,checked⟩ := accept
+  exact checked_record_sound root leaf (openRecord z k hint words) idx tree anchor checked
+
+def seedA (root : ByteArray) := sha256 (frame #[tag TAG_EPOCH_PIR,tag 7,root])
+
+def clientQuery (seed root : ByteArray) (idx : I) :=
+  let k : I := ⟨(sha256 seed)[0]!.toNat,UInt8.toNat_lt _⟩
+  let z := (table (small seed 1)).get
+  let a := (table (publicPoly (seedA root) 2)).get
+  let publicA := (table (publicPoly "smashies-epoch-public".toUTF8 3)).get
+  let mask := (table (reduce (mul (table (small seed 4)).get publicA))).get
+  let weights := table (compressedQuery a z mask (small seed 6) (small seed 5) k idx)
+  (k,z,a,weights)
+
+/-- Public rows repeat, especially above the four levels local to a page.
+Memoize the complete row so an identical byte string has only one product. -/
+def prepareHint (db : Array ByteArray) (a : Poly) : Array (Vector Int 256) := Id.run do
+  let mut seen : Std.HashMap (Array Int) (Vector Int 256) := {}
+  let mut rows := Array.emptyWithCapacity recordBytes
+  for r in [:recordBytes] do
+    let row := table (rowAt db r)
+    if let some ready := seen[row.toArray]? then
+      rows := rows.push ready
+    else
+      let h := table (cachedHint row.get a)
+      seen := seen.insertIfNew row.toArray h
+      rows := rows.push h
+  return rows
+
+def syncDatabase (seed root : ByteArray) (db : Array ByteArray) (idx : I)
+    (testRejection := false) : Option ByteArray := do
+  guard (db.size == 256 && db.all (fun shard => shard.size == shardSize))
+  let (k,z,a,weights) := clientQuery seed root idx
+  let reply := replyFrame db weights.get
+  let hints := prepareHint db a
+  let receiveFrame := openFrame root idx.val z k (fun r => hints[r]!.get)
+  let result ← receiveFrame reply
+  if testRejection then
+    guard (receiveFrame (reply.set! 5 (reply[5]! ^^^ 4))).isNone
+  return result
+
+def sync (seed : ByteArray) (idx : I) : Option ByteArray :=
+  let (root,db) := fixture (sha256 "epoch".toUTF8)
+  syncDatabase seed root db idx
+
+def selfTest (testSeed : ByteArray) : Bool := Id.run do
+  let (root,db) := fixture (sha256 "epoch".toUTF8)
+  for i in [:256] do
+    if (localCheck i root db[i]!).isNone then return false
+  let row := (table (publicPoly "row".toUTF8 9)).get
+  let s := (table (small "secret".toUTF8 10)).get
+  let h := (table (reduce (mul row (rev s)))).get
+  for k in List.finRange 256 do
+    if inner row (shift s k) % q != h k then return false
+  return syncDatabase testSeed root db 173 true == some (db[173]!.extract 0 32)
+
+end Smashies.EpochPir
+
+namespace Smashies.EpochPir
+open Spliff Located SpliffAbi
+
+theorem wire_dimensions : recordBytes = 1568 ∧ 5 + recordBytes * 10 / 8 = 1965 ∧
+    recordBytes * 256 * 19 / 8 = 953344 := by decide
+
+theorem recordPath_slices (idx : Nat) (raw : ByteArray) :
+    recordPath idx raw =
+      (shape 4 idx SPLIFF_TREE_DEPTH).zipIdx.map fun ((width,_),depth) =>
+        Located.Frame.mk (raw.extract (32 + 96*depth) (32 + 96*depth + width))
+          (raw.extract (32 + 96*depth + width) (32 + 96*depth + 96)) := by rfl
+
+theorem checked_record_complete (idx : Nat) (raw root : ByteArray)
+    (size : raw.size = 1568)
+    (verified : verifyRetrievedShard (raw.extract 0 32) idx (recordPath idx raw) root = true) :
+    localCheck idx root raw = some (raw.extract 0 32) := by
+  unfold localCheck
+  rw [ite_eq_left ⟨size,verified⟩]
+
+theorem unpack_valid_frame (raw : ByteArray) (size : raw.size = 1965)
+    (tagged : raw.extract 0 5 = "EPQR".toUTF8.push 0) :
+    unpackReply raw = some ((Array.range recordBytes).map fun j =>
+      Int.ofNat (getLE raw (5+5*(j/4)) 5 / 1024^(j%4) % 1024)) := by
+  have len : raw.size == 5 + recordBytes * 10 / 8 := by rw [size]; decide
+  simp only [unpackReply, len, tagged, beq_self_eq_true, Bool.and_self]
+  rfl
 
 end Smashies.EpochPir

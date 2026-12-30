@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // No network calls, wallet prompts or spending on import or link open.
+import {base58,decode58,publicKey} from '../src/base58.js';
+export {base58,publicKey};
 import * as C from '../src/constants.js';
 import {b64,check,concat,hex,le,random,sha,un64,unhex,utf8} from '../src/bytes.js';
 import {asKey,checkWitness,decodeStatement,encodeStatement,encodeWitness,merkleParent4,
@@ -161,29 +163,6 @@ export function draftWithdrawal(vault,record,{payer,recipientAta,relayerFeeAta,f
   checkWitness(decodeStatement(statement),w);
   return {statement,witness:encodeWitness(w)};
 }
-
-const alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-export function base58(bytes) {
-  let n=0n,out='';
-  for (const x of bytes) n=n*256n+BigInt(x);
-  for (;n;n/=58n) out=alphabet[Number(n%58n)]+out;
-  for (const x of bytes) {if (x) break; out='1'+out;}
-  return out;
-}
-function decode58(address,width) {
-  check(typeof address==='string' && address.length>=width && address.length<=Math.ceil(width*1.37),
-    'Expected a base58 Solana address or signature');
-  let n=0n;
-  for (const c of address) {
-    const i=alphabet.indexOf(c);
-    check(i>=0,'Invalid base58 address');
-    n=58n*n+BigInt(i);
-  }
-  const bytes=le(n,width).reverse();
-  check(base58(bytes)===address,'Wrong Solana address length');
-  return bytes;
-}
-export const publicKey=address=>decode58(address,32);
 
 // Solana's public program-address derivation rejects decompressible Edwards
 // encodings. Only public addresses enter this test. No protocol keys use it.

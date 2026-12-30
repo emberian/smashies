@@ -192,11 +192,11 @@ function messages(s,w,perp,prop) {
       budget--;
     } else ms.push(concat([C.TAG_OWNER_PK],sk));
     ms.push(pre,nfMessage(domain,sk,sha(pre),idx,note.value===0n));
-    const dummy=s.action===C.ACT_FILL_ORDER || perp || (prop && (s.branch===1 || s.asset===C.ASSET_PROP_LP));
+    const dummy=s.action===C.ACT_FILL_ORDER || s.action===C.ACT_CROSS_MINI_PROP || perp || (prop && (s.branch===1 || s.asset===C.ASSET_PROP_LP));
     if (!dummy || side===0) ms.push(...spendNodes(domain,spend).nodes);
   }
   ms.push(noteMessage(domain,w.out0),noteMessage(domain,w.out1));
-  if (s.action>=C.ACT_CREATE_ORDER && s.action<=C.ACT_CROSS_PAIR)
+  if (s.action===C.ACT_CROSS_MINI_PROP || (s.action>=C.ACT_CREATE_ORDER && s.action<=C.ACT_CROSS_PAIR))
     ms.push(concat([C.TAG_ORDER_POL],w.opening,encodeTerms(w.terms)));
   if (s.action===C.ACT_CROSS_PAIR || (s.action===C.ACT_FILL_ORDER && w.context.length===184))
     ms.push(lotMessage(s,w));
@@ -206,7 +206,7 @@ function messages(s,w,perp,prop) {
   if (prop) {
     if (!prop.fresh) ms.push(prop.messages[0]);
     ms.push(prop.messages[1]);
-    if (s.branch===1) ms.push(prop.curve);
+    if (s.branch===1 || s.action===C.ACT_CROSS_MINI_PROP) ms.push(prop.curve);
   }
   ms.push(concat(w.pool,w.context));
   return {ms,remaining:budget};
@@ -233,10 +233,13 @@ function readPorts(trace,col,ports,start,size) {
 export function buildTrace(cone,s,w) {
   const words=Array.from({length:wordCount},()=>new Uint32Array(M)),first=words[0];
   const idx=s.priceE6 ? regimeIndex(s) : Number(s.slot/9000n%16n)*16;
-  const prop=s.action===C.ACT_PROP_AMM?propTransition(s,w):null;
+  const cross=s.action===C.ACT_CROSS_MINI_PROP;
+  const prop=cross?propTransition({...s,branch:1},{...w,context:w.context.subarray(112)}):
+    s.action===C.ACT_PROP_AMM?propTransition(s,w):null;
   const table=prop && s.branch===1 ? prop.curve.subarray(24,56) :
     unhex(s.branch===1?w.terms.alternative:w.terms.allow);
   const tables=[table,w.covenants?.[0]?.lut??table,w.covenants?.[1]?.lut??table];
+  if (cross) tables.push(prop.curve.subarray(24,56));
   const perp=isPerp(s.action)?perpTrace(s,w):null;
   const sums=perp?.sums??[[w.left.note.value,w.right.note.value],[w.out0.value,w.out1.value],
     [w.sold,w.out1.value],[w.earliest,w.terms.interval]];
@@ -250,7 +253,7 @@ export function buildTrace(cone,s,w) {
     putBig(first,30935+198*i,66,sums[i][1],-1);
   }
   for (let i=1;i<wordCount;i++) words[i].set(first);
-  for (let k=1;k<=2;k++) for (let bit=0;bit<256;bit++) {
+  for (let k=1;k<tables.length;k++) for (let bit=0;bit<256;bit++) {
     const value=(tables[k][bit>>>3]>>>(bit&7))&1;
     first[29848+bit]=(first[29848+bit]&~(1<<k))|(value<<k);
   }
@@ -275,6 +278,7 @@ export function buildTrace(cone,s,w) {
     [2n*(s.asset===0?prop.sell:prop.buy)+w.received,w.received],
     [w.sold,prop.m.supply],[w.received,prop.m.supply],[prop.shares,prop.m.a],
     [prop.shares,prop.m.b],[s.confE6,10000n]] : perp?.products??[[s.priceE6,w.sold],[s.confE6,10000n],[s.priceE6,w.terms.maxConfBps],[w.received,1000000n]];
+  if (cross) products.push([w.sold,s.priceE6],[s.priceE6,w.terms.maxConfBps],[w.received,1000000n]);
   if (s.action===C.ACT_FILL_ORDER) {
     const externalPair=s.asset ? [0n,w.sold] : [w.sold,0n];
     products.push(w.reserves,w.context.length===184 ? externalPair : venueState(s,w).pair);

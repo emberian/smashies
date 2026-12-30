@@ -3,6 +3,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {mkdtemp,readFile,writeFile,rm} from 'node:fs/promises';
+import {linkSync,mkdtempSync,rmSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {tmpdir,availableParallelism} from 'node:os';
 import {join} from 'node:path';
@@ -21,12 +22,15 @@ import {marketRoute,sealMatcher,verifyStage1,packetPlan,compareElf,packet,settle
 import * as V from '../ui/vault.js';
 import * as D from '../ui/devnet-wallet.js';
 import {payoff,impact,propQuote,propRisk,propTransition} from '../src/markets.js';
-import {stealthAddress,stealthSeal,stealthOpen,rotatedHints,verifyShard,syncEpoch,packedEpoch,gapShards,recordBytes} from '../src/private-sync.js';
+import {stealthAddress,stealthSeal,stealthOpen,rotatedHints,verifyShard,syncEpoch,packedEpoch,gapShards,recordBytes,packPirReply,unpackPirReply,encodeSwitched,liftSwitched} from '../src/private-sync.js';
 import {turboEnabled} from '../wasm/turbo.js';
 
 const webRoot=new URL('../',import.meta.url);
 const path=rel=>fileURLToPath(new URL(rel,webRoot));
-const cli=path('../lean/.lake/build/bin/smashies-cli');
+// Keep the same executable throughout the cross-language checks while Lake relinks.
+const cliDir=mkdtempSync(path('../target/node-cli-')),cli=join(cliDir,'smashies-cli');
+process.once('exit',()=>rmSync(cliDir,{recursive:true,force:true}));
+linkSync(path('../lean/.lake/build/bin/smashies-cli'),cli);
 const run=(...args)=>execFileSync(cli,args,{encoding:'utf8',stdio:'pipe'});
 function reject(...args) {
   const r=spawnSync(cli,args,{encoding:'utf8'});
@@ -306,6 +310,25 @@ async function checkParallel(s,w,seed,proof) {
   }
 }
 
+test('Outer commitment, rounds, post evaluations and leaf match the Lean Limit vector',()=>{
+  const statement=un64(C.TEST_STATEMENT);
+  const proof=proveSpliff(statement,un64(C.TEST_WITNESS),un64(C.TEST_SEED));
+  const {u3,outer,post,leaf0,seedOff,zOff}=offsets;
+  for (const [start,end,digest] of [
+    [u3,outer,'d12aa2d2a2a29901655911566b1fe5ba5baa108fba967f12f575fe7021c3c8be'],
+    [outer,post,'6d403fac84546f8f10b1ca8c82670897d8f6644e8e2a67f092d22292dca3e654'],
+    [post,leaf0,'2d674e979be89c6fbd26072f71954bc92ddc13212fed31a2303929da325791c4'],
+    [leaf0,seedOff,'291b58c1a4fb55998381cb4ec7e3d1c7e59c640bce88e0cae51560f8ba03d0e5']
+  ]) assert.equal(hex(sha(proof.subarray(start,end))),digest);
+  assert.equal(hex(proof.subarray(seedOff,zOff)),'81805e2b1ea8606f312ba98a84d28a265b71475245c6b16ed21f787a67662bc6');
+  assert(verifySpliff(statement,proof));
+  for (let pos=outer;pos<leaf0;pos+=8) {
+    const bad=proof.slice();
+    bad.set(le(P61,8),pos);
+    assert(!verifySpliff(statement,bad),'Noncanonical cubic limb at '+pos);
+  }
+});
+
 test('Lean fixture → JS, deterministic bytes, fresh JS → Lean, mutations and private keeper policy',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'spliff-proof-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -316,8 +339,8 @@ test('Lean fixture → JS, deterministic bytes, fresh JS → Lean, mutations and
   assert(verifySpliff(s,proof));
   const local=duration('Node same-seed prove',()=>proveSpliff(s,w,seed));
   same(local,proof);
-  assert.equal(local.length,32928);
-  assert.equal(hex(sha(local)),'f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07');
+  assert.equal(local.length,40520);
+  assert.equal(hex(sha(local)),'32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246');
   console.log('Matched limit',local.length,hex(sha(local)));
   await checkParallel(s,w,seed,proof);
   assert(duration('Node verify',()=>verifySpliff(s,local)));
@@ -341,6 +364,7 @@ test('Lean fixture → JS, deterministic bytes, fresh JS → Lean, mutations and
     ['proof',edited(js,offsets.u1)],['proof',edited(js,offsets.rounds+24)],
     ['proof',edited(js,offsets.zOff)],['proof',edited(js,offsets.seedOff)],
     ['proof',edited(js,offsets.leaf0)],['proof',edited(js,offsets.u2)],
+    ['proof',edited(js,offsets.u3)],['proof',edited(js,offsets.outer)],['proof',edited(js,offsets.post)],
     ['proof',edited(js,offsets.mask)],['proof',edited(js,offsets.pair)],
     ['statement',edited(statement,C.S_PRICE)],['proof',concat(js,[0])]]) {
     const candidate={...exported,[key]:hex(mutated)};
@@ -353,9 +377,9 @@ test('Lean fixture → JS, deterministic bytes, fresh JS → Lean, mutations and
   same(js.slice(0,5),concat(le(C.SPLIFF_PROOF_MAGIC_U32),[0]));
   same(statement.slice(0,5),js.slice(0,5));
   assert.throws(()=>decodeStatement(edited(statement,4)));
-  assert.equal(C.WIRE_SIZE,32928);
-  assert.deepEqual(Object.values(offsets),[8,6952,13896,14616,14664,14688,21632,21664]);
-  for (const off of [offsets.u1,offsets.u2,offsets.leaf0]) {
+  assert.equal(C.WIRE_SIZE,40520);
+  assert.deepEqual(Object.values(offsets),[8,6952,13896,14616,14664,14688,21632,22208,22280,29224,29256]);
+  for (const off of [offsets.u1,offsets.u2,offsets.u3,offsets.leaf0]) {
     const invalid=js.slice();
     invalid.set(le(P),off);
     assert(!verifySpliff(statement,invalid));
@@ -452,7 +476,7 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
     if (decoded.action>=C.ACT_PERP_LP) {
       const r={...route,...marketRoute(s,opening.context),vk:random(32),cone:random(32),scratchLamports:D.solanaRentExemptLamports(C.SCRATCH_LEN)};
       const plan=packetPlan(s,proof,r);
-      assert.equal(Object.values(plan).flat().length,25);
+      assert.equal(Object.values(plan).flat().length,27);
       const open=decoded.action===C.ACT_PERP_OPEN;
       const ix=instruction(plan.settlement,r.initialize||open?2:1);
       same(ix,concat([C.IX_SETTLE_BASE+decoded.action],r.newState,open?r.beneficiary:[],
@@ -516,12 +540,12 @@ function checkPackets(statement,proof,w) {
   r.scratchLamports=D.solanaRentExemptLamports(C.SCRATCH_LEN);
   const plan=packetPlan(statement,proof,r);
   const all=Object.values(plan).flat();
-  assert.equal(all.length,25);
-  assert.equal(all.reduce((n,p)=>n+p.length,0),40385);
+  assert.equal(all.length,27);
+  assert.equal(all.reduce((n,p)=>n+p.length,0),48495);
   assert.equal(Math.max(...all.map(p=>p.length)),4023);
   assert.equal(plan.continueStage1.length,Math.ceil(C.SPLIFF_M/C.STAGE1_ROWS));
   assert.equal(plan.continueStage2.length+1,C.STAGE2_PARTS);
-  assert.equal(plan.writes.length,9);
+  assert.equal(plan.writes.length,11);
   assert(!('growth' in plan));
   const create=plan.createScratch;
   same(instruction(create,2),concat(le(0),le(r.scratchLamports,8),le(C.SCRATCH_LEN,8),r.program));
@@ -743,6 +767,33 @@ test('Diversified stealth address and delivery match the Lean files',async t=>{
   const bad=ct.slice();bad.fill(255,0,4);assert.throws(()=>stealthOpen(seed,bad),/Noncanonical/);
 });
 
+test('EpochPIR ten-bit cells, wraparound, framing and hint precision',()=>{
+  const p=BigInt(P);
+  const centers=Int32Array.from({length:recordBytes},(_,i)=>Number((BigInt(i%1024)*p+512n)/1024n));
+  const reply=packPirReply(centers);
+  assert.equal(reply.length,1965);
+  assert.equal(hex(reply.subarray(0,10)),'4550515200000420c000');
+  assert.deepEqual(unpackPirReply(reply),centers);
+  assert.throws(()=>unpackPirReply(reply.subarray(1)));
+  assert.throws(()=>unpackPirReply(edited(reply,4)));
+  assert.throws(()=>unpackPirReply(concat(reply,[0])));
+  for (const bits of [10,14,19]) {
+    const levels=1n<<BigInt(bits);
+    const cells=[0n,1n,levels/2n-1n,levels/2n,levels-2n,levels-1n];
+    const edge=Int32Array.from(cells.flatMap(i=>{
+      const x=Number(((2n*i+1n)*p)/(2n*levels));
+      return [0,x,x+1,P-1];
+    }));
+    const packed=encodeSwitched(edge,bits),lifted=liftSwitched(packed,bits);
+    for (const [i,x] of edge.entries()) {
+      const y=((levels*BigInt(x)+p/2n)/p)%levels;
+      assert.equal(lifted[i],Number((p*y+levels/2n)/levels));
+    }
+    edge[0]=P;
+    assert.throws(()=>encodeSwitched(edge,bits));
+  }
+});
+
 test('EpochPIR encrypted batch, rotated adjoint, located 4-ary delivery and local abort',()=>{
   const row=Int32Array.from({length:256},(_,i)=>i+1),secret=row.map(x=>x%7-3);
   const hints=rotatedHints(row,secret);
@@ -776,13 +827,13 @@ test('EpochPIR encrypted batch, rotated adjoint, located 4-ary delivery and loca
 });
 
 test('Compact scratch ABI and measured virtual-wire frontier',()=>{
-  assert.equal(C.WORKSPACE_LEN,8192);
-  assert.equal(C.SCRATCH_LEN,41216);
+  assert.equal(C.WORKSPACE_LEN,2048);
+  assert.equal(C.SCRATCH_LEN,42664);
   const cost=D.solanaRentExemptLamports(C.SCRATCH_LEN);
-  assert.equal(cost,287754240n);
-  assert.equal((Number(cost)/1e9).toFixed(4),'0.2878');
+  assert.equal(cost,297832320n);
+  assert.equal((Number(cost)/1e9).toFixed(4),'0.2978');
   assert.equal(C.SCRATCH_LEN,C.SCRATCH_HEADER_LEN+C.WIRE_SIZE+C.WORKSPACE_LEN);
-  assert(396n*cost<10n*D.solanaRentExemptLamports(1638680));
+  assert(382n*cost<10n*D.solanaRentExemptLamports(1638680));
   const {rows,wires}=parseCone(un64(C.CONE_BASE64)),live=new Set();
   let peak=0;
   for (let i=M-1;i>=0;i--) {
@@ -888,7 +939,7 @@ test('Injected wallets, zero-balance RPC and non-exportable Ed25519 scratch sign
   assert.equal(disconnected,4);
 });
 
-test('Devnet RPC simulation verifies 25 v1 signatures, distinct continuations and proof-only handoff',async t=>{
+test('Devnet RPC simulation verifies 27 v1 signatures, distinct continuations and proof-only handoff',async t=>{
   const {vault,link,opening,program,address}=paymentFixture();
   const record=D.claimSmashdrop(vault,link,opening);
   const payer=await D.scratchKeypair(),pub=D.base58(payer.publicKey);
@@ -976,13 +1027,13 @@ test('Devnet RPC simulation verifies 25 v1 signatures, distinct continuations an
   await assert.rejects(D.submitRelay(relay,statement,edited(proof,8)),/Invalid/);
   assert.equal(relayCount,1);
   const result=await D.submitStagedSettlement({wallet,statement,proof,route,onProgress:e=>events.push(e)});
-  assert.equal(confirmed,25);
+  assert.equal(confirmed,27);
   assert.deepEqual(result.signatures,[...signatures]);
-  assert.deepEqual(events.filter(x=>x.state==='confirmed').map(x=>x.step),Array.from({length:25},(_,i)=>i+1));
+  assert.deepEqual(events.filter(x=>x.state==='confirmed').map(x=>x.step),Array.from({length:27},(_,i)=>i+1));
   assert(block>=8);
   provider.signAllTransactions=async txs=>txs.map(tx=>edited(tx.serialize(),8));
   await assert.rejects(D.submitStagedSettlement({wallet,statement,proof,route}),/changed the v1/);
-  assert.equal(signatures.size,25);
+  assert.equal(signatures.size,27);
   delete provider.signAllTransactions;
   let recovery,sendCount=0;
   provider.signAndSendTransaction=async tx=>{
@@ -1007,4 +1058,57 @@ test('Devnet RPC simulation verifies 25 v1 signatures, distinct continuations an
   assert.equal(relayCount,1);
   assert.equal(await D.submitSponsoredWithdrawal(submission),hex(sha(sponsored.statement,sponsored.proof)));
   assert.equal(relayCount,2);
+});
+
+test('Enclave quotes bind registry, challenge, image, endpoint and recipient',async()=>{
+  const {verifyKeeperAttestationBundle:verify,enclaveChallenge}=await import('../src/tee-verify.js');
+  const {cases,address,now}=JSON.parse(await readFile(path('../ios/Tests/SmashiesTests/Vectors/tee.json')));
+  for (const v of cases) {
+    const {platform}=v,trust={[platform]:[v.root]};
+    const input={platform,node:un64(v.node),address:un64(address),endpoint:new TextEncoder().encode('test endpoint'),
+      image:new Uint8Array(48).fill(3),nonce:new Uint8Array(32).fill(4),now,maxAgeMs:5000,skewMs:200,
+      floor:platform===1?Uint8Array.of(1,2,3,8):new Uint8Array(16).fill(5),
+      quote:un64(v.quote),certificates:v.certificates.map(un64)};
+    assert(await verify(input,trust));
+    const file=un64(v.encrypted),{m}=stealthOpen(new Uint8Array(32).fill(1),file.slice(8,3096));
+    const key=await crypto.subtle.importKey('raw',m,'AES-GCM',false,['decrypt']);
+    const params={name:'AES-GCM',iv:file.slice(3096,3108),additionalData:input.node.slice(C.K_BINDING,C.K_ENDPOINT)};
+    assert.equal(new TextDecoder().decode(await crypto.subtle.decrypt(params,key,file.slice(3108))),'private job');
+    await assert.rejects(crypto.subtle.decrypt({...params,additionalData:input.nonce},key,file.slice(3108)));
+    await assert.rejects(verify(input),/Untrusted/);
+    for (const change of [{node:edited(input.node,C.K_BINDING)},{node:edited(input.node,C.K_STATUS)},
+      {address:edited(input.address,0)},{image:edited(input.image,0)},{nonce:edited(input.nonce,0)},
+      {endpoint:new Uint8Array(1)},{quote:input.quote.slice(0,-1)},{now:2e12},
+      ...v.reject.map(x=>({quote:un64(x)}))]) await assert.rejects(verify({...input,...change},trust));
+    const offsets=platform===1?[10,48,52,80,112,144,416,672,720,744]:
+      platform===2?[4,input.quote.length-1]:[168,184,376,568,600,632,636,700,764,770,1090,1154,1218,1220,1224];
+    for (const i of offsets) await assert.rejects(verify({...input,quote:edited(input.quote,i)},trust));
+    if (platform===2) {
+      assert(await verify({...input,quote:concat([210],input.quote)},trust));
+      for (const t of [now+5001,now-201]) await assert.rejects(verify({...input,now:t},trust));
+    } else await assert.rejects(verify({...input,floor:input.floor.map(x=>x+1)},trust));
+    const challenge=enclaveChallenge();
+    await assert.rejects(challenge.verify(input));
+    await assert.rejects(challenge.verify(input),/already used/);
+  }
+});
+
+test('Published hardware endorsements and signed messages',async()=>{
+  const {verifyHardwareChain}=await import('../src/tee-verify.js');
+  const {verifyEC}=await import('../src/tee-cert.js');
+  const cases=JSON.parse(await readFile(path('../ios/Tests/SmashiesTests/Vectors/tee-paths.json')));
+  for (const v of cases) {
+    const chain=v.path.map(un64),msg=un64(v.message);
+    const {spki}=await verifyHardwareChain(v.platform,chain,v.now);
+    await verifyEC(spki,v.platform===3?256:384,msg,un64(v.signature));
+    if (v.platform===3) {
+      const key=un64(v.key);
+      same(msg.subarray(320,352),sha(key,un64(v.auth)));
+      await verifyEC(key,256,un64(v.body),un64(v.bodySignature),true);
+    }
+    const broken=chain.map((der,i)=>i===0?edited(der,der.length-1):der);
+    await assert.rejects(verifyHardwareChain(v.platform,broken,v.now),/signature/);
+    [chain[0],chain[1]]=[chain[1],chain[0]];
+    await assert.rejects(verifyHardwareChain(v.platform,chain,v.now));
+  }
 });

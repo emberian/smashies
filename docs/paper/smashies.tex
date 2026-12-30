@@ -151,9 +151,9 @@ still matches and the notes remain unspent.\\
 \subsection*{From enabled actions to physical transactions}
 \flag{Mechanized} \code{PlsUnitsAndDerived} proves the signed Limit layout in
 \decl{staged_verification_scratch_and_v1_packet_plan_exact}.
-After parameter setup it takes 25 SIMD-0296 v1 packets, 40,385 bytes in total.
+After parameter setup it takes 27 SIMD-0296 v1 packets, 48,495 bytes in total.
 The largest is 4,023 bytes against a 4,096-byte cap. The metered transactions
-in Section~\ref{sec:measurement} stayed below 1,400,000 CU each.
+in Section~\ref{sec:measurement} stayed below 1,350,000 CU each.
 
 For 24 independently salted $\mathrm{Bin}_1$ attempts with conditional failure
 below $1/41$ on each attempt, the failure probability is below
@@ -277,7 +277,7 @@ Private spend, including 109 bytes before the path & 2,157 bytes\\
 Vault, including aligned header and 64 roots & 4,488 bytes\\
 \bottomrule
 \end{tabularx}
-The 128-column trace adds zero proof bytes. The wire stays at 32.16 KiB.
+The proof occupies 39.57 KiB, including the third commitment and the outer sumcheck.
 
 \subsection*{One path for two commitments}
 Consider the next pair starting at even leaf count $n$ with $n+2\le 4^d$.
@@ -797,8 +797,8 @@ implements every private predicate.
 \clearpage
 \section{Retrieving one authenticated record}\label{sec:pir}
 \subsection*{An epoch of rotated masks}
-For a wallet, knowing which note to request can itself be sensitive. Our local
-rehearsal has 256 records. One record contains a 32-byte leaf followed by
+For a wallet, knowing which note to request can itself be sensitive. Each retrieval
+page has 256 records. One record contains a 32-byte leaf followed by
 sixteen groups of three 32-byte siblings. View the resulting array by rows of
 bytes across records. Each of the 1,568 rows $D$ is a polynomial over
 $R=(\mathbb Z/q)[X]/(X^{256}+1)$ with $q=P_{\rm LS}=2^{31}-399$.
@@ -810,9 +810,10 @@ sign. The matrix of rotations has Toeplitz structure, giving
             [D\bar M]_k=\langle D,X^kM\rangle .
 \]
 With mask $M=As$, independent decryption secret $z$, public polynomial $a$
-and error $f$, send $(a,b=za+\bar M+f)$ for the epoch. With fresh error $e$,
-select column $i$ using the next rotation $k$ and a unit vector $\mathbf e_i$.
-The server uses only the encrypted batch and the request to form
+and error $f$, form $b=za+\bar M+f$ locally. With fresh coins for each
+query, select column $i$ using rotation $k$ and a unit vector $\mathbf e_i$.
+The client folds the signed coefficients of $b$ into $Q$ before transmission.
+The resulting server dot product gives $w$ below.
 \begin{align*}
  \Delta&=\lfloor q/256\rfloor=8{,}388{,}606, &
  Q&=X^k M+e+\Delta\mathbf e_i,\\
@@ -837,7 +838,7 @@ This test has zero slack in the decoded record and adds no SIS range-proof
 noise penalty. The decryption margin still applies. On failure discard locally
 without a query-dependent retry. Availability, private access
 patterns under active failures, client traffic and an independent live root
-source are separate obligations. The static client uses a local root.
+source are separate obligations. The network client checks a separate finalized RPC.
 
 \clearpage
 \section{PIR throughput, communication and trust}\label{sec:survey}
@@ -882,9 +883,11 @@ The trust cost shifts to authenticated root publication and path construction.
 \flag{Mechanized} \code{PlsUnitsAndDerived} proves
 \decl{epoch_pir_uncompressed_wire_bytes_exact}. The uncompressed reply with a full $U$ and one scalar per
 row would take $1{,}568\cdot257\cdot4=1{,}611{,}904$ bytes in 32-bit words. The
-browser shares local arrays. It implements neither the published packing
-benchmarks nor their network protocols. Local correctness tests alone give
-no post-quantum query-privacy bound.
+keeper instead serves a cached 19-bit hint and a 1,960-byte online payload.
+The request and reply frames are 1,041 and 1,965 bytes, respectively.
+\flag{Mechanized} \decl{compressed_epoch_pir_decrypt_bit_exact} accounts for
+both rounding errors and the original noise, bounding the total by 3,013,889.
+Query privacy under composition remains open.
 
 \clearpage
 \section{Sorted gaps and a materialized union}\label{sec:gaps}
@@ -978,7 +981,7 @@ runtime timing need independent guarantees.
 \subsection*{Compare like objects}
 \flag{Mechanized} \code{PlsUnitsAndDerived.splf_frame_kib_ratio_exact}
 puts the programmable SPLF frame at
-$32{,}928/1{,}024=32.15625$ KiB across cash, order and venue examples.
+$40{,}520/1{,}024=39.5703125$ KiB across cash, order and venue examples.
 A secondary report on Hinoki gives roughly 68 KiB for a standard hash-based
 payment proof~\cite{hinoki}. These figures exclude different public inputs
 and auxiliary data. A transfer, a programmable relation, retrieval of a path
@@ -1150,10 +1153,12 @@ a 48-byte image measurement $M$, an endpoint digest and a binding to a
 \[
    H=\mathrm{SHA256}(\mathtt{3c}\parallel\mathrm{LE}_{8}(p)\parallel M\parallel A).
 \]
-The guest checks the platform range and nonzero fields. \flag{Assumed} Before
-delegation, a client must verify the endpoint and authenticate a fresh hardware
-quote against the expected platform, image and $H$. The registry does not verify
-quotes. The lease records the SHA-256 digest of the 3,088-byte DiversifiedStealth
+The guest checks the platform range and nonzero fields.
+\flag{Tested} The keeper, browser and native wallet check the endpoint,
+fresh challenge, vendor certificate path and quote signatures before encrypting
+an opening for $A$. \flag{Mechanized} Given the address encoded by the measured
+program, \code{TeeAttestation} derives address equality or a SHA-256 collision
+from acceptance under external validators. The lease records the SHA-256 digest of the 3,088-byte DiversifiedStealth
 delivery ciphertext. The encrypted policy and job remain off chain.
 
 \subsection*{What earns a bounty}
@@ -1344,7 +1349,7 @@ last claim. The receiver checks the recurrence in Section~\ref{sec:wire}.
 \clearpage
 \section{The masked transcript}\label{sec:wire}
 The unversioned format has a 288-byte statement starting with
-\verb|SPLF\x00|, action, asset and branch. The 32,928-byte proof starts
+\verb|SPLF\x00|, action, asset and branch. The 40,520-byte proof starts
 with \verb|SPLF\x00\x00\x00\x00|. The matrix derivation prefix is
 \code{Smashies/SPLIFF/}. Both decoders require zero at offset four.
 Reject incompatible artifacts. Seven digests bind context, anchor,
@@ -1363,9 +1368,12 @@ Start & End & Bytes & Fields\\ \midrule
 13,896 & 14,616 & 720 & Fifteen pairs of cubic elements\\
 14,616 & 14,664 & 48 & Masked terminal pair $x_{\rm end},y_{\rm end}$\\
 14,664 & 14,688 & 24 & Mask correction $m_{\rm end}$\\
-14,688 & 21,632 & 6,944 & One leaf commitment $L$\\
-21,632 & 21,664 & 32 & Challenge seed\\
-21,664 & 32,928 & 11,264 & 4,096 signed two's-complement 22-bit responses\\
+14,688 & 21,632 & 6,944 & Folded columns, quotients and pads $u_3$\\
+21,632 & 22,208 & 576 & Twelve outer cubic-field rounds\\
+22,208 & 22,280 & 72 & Three masked evaluations\\
+22,280 & 29,224 & 6,944 & Leaf commitment $L$\\
+29,224 & 29,256 & 32 & Challenge seed\\
+29,256 & 40,520 & 11,264 & 4,096 signed two's-complement 22-bit responses\\
 \bottomrule
 \end{tabularx}
 \flag{Mechanized} \code{SpliffOpening} gives \code{Wire.wire_bounds}
@@ -1448,49 +1456,55 @@ roots, transformed challenge length, both norm bounds and the seed equality
 from acceptance by the Lean file verifier.
 
 \clearpage
-\section{Recovering the four slot projections}\label{sec:bridge}
-Let $P$ be the proof, $S$ the statement and $h=H(\mathtt{45}\,\|\,S\,\|\,P[0:14688])$.
-Slices exclude their upper offset. Write $h_i$ for byte $i$ and $w(h,k)$ for
-the little-endian 32-bit word beginning at byte $k$. Let $e_0,e_1$ denote
-the terminal triples. For $0\le j<4$ define
+\section{Outer sumcheck and ring projection}\label{sec:bridge}
+After the first terminal the producer commits to $1{,}835{,}008$ folded
+digits, three digits each for 256 projection quotients and one Gram
+quotient, and 36 cubic pads. The 1,837,507 digits reduce through 29,
+7, 2 and 1 blocks. Write $S$ for the statement and $P$ for the proof.
+The initial outer state $H(\mathtt{48}\,\|\,S\,\|\,P[0:21632])$ includes
+$u_3$. Extract $\beta$ from this state and put
+$B(x,y,m)=x+\beta(y+\beta m)$.
+
+\subsection*{Twelve row variables}
+Contract the last three first-stage challenges against the two affine
+outputs to obtain $U,V$ on 4,096 rows. Let $l,r$ be the two terminal
+pads and $C$ the accumulated Libra correction. For the first twelve
+challenges $s$, add independent affine pads $\sum_i a_i(X_i-s_i)$ to
+each of $U+l$, $V+r$ and $C-lV-rU-lr$. Run quadratic sumcheck on
+their batch times $\operatorname{eq}(s,X)$. The verifier starts from
+the batch of the first terminal and checks the final claim against
+the three new values times $\prod_i(s_i t_i+(1-s_i)(1-t_i))$ at the
+outer point $t$.
+
+\subsection*{All eight slots}
+Let $h=H(\mathtt{45}\,\|\,S\,\|\,P[0:22280])$. Write $w(h,k)$ for the
+little-endian 32-bit word starting at byte $k$ and $e_0,e_1$ for the
+first terminal pair. For $0\le j<8$ use
 \[
- b_j=u_1[h_j]+u_2[h_{4+j}]+w(h,8+4j)+
+ b_j=u_1[h_j]+u_2[h_{8+j}]+u_3[h_{16+j}]+w(h,4j)+
                     \sum_{i=0}^2 15^i e_{j\bmod 2,i}\pmod q .
 \]
-Indices address unpacked words. The recipe uses the integer encodings of
-the cubic coordinates and requires no homomorphism between the fields.
-
-\subsection*{Linear evaluation}
-For a sixteen-ring vector $v$ put $B(v)=\sum_{i=0}^9 15^i\widehat v_i$,
-where the hat denotes the partial transform. Impose $B(s)_j=b_j$ as a
-constant polynomial in each of the first four slots. With brackets denoting
-a coefficient in flattened slot order, recover
+The producer combines 4,096-digit columns of folded data, metadata, bank and
+packed witness with ternary weights. It blinds the last six rings and
+corrects the first eight by inverse transform and balanced digits so
+$R(v)=\sum_{i=0}^{15}15^i\widehat v_i$ equals the constant polynomial
+$b_j$ in each slot of the leaf. Recover all 256 coefficients
 \begin{equation}\label{eq:scalar}
-            D_4[j]=B(z)[32j]-\widehat c[32j]\,b_j\pmod q .
+ D[i]=R(z)[i]-\widehat c[i] b_{\lfloor i/32\rfloor}\pmod q .
 \end{equation}
-\flag{Mechanized} \code{PlsUnitsAndDerived} proves
-\decl{d4_slot_projection_cancels_secret_exact} under the four evaluation
-equations. For an honest opening, $B(z)=B(y)+\widehat c B(s)$.
-As the selected slots are constant, equation~\eqref{eq:scalar} gives exactly
-the four constant coefficients of $B(y)$ there. The challenge seed must equal
-\[
- H(\mathtt{46}\,\|\,S\,\|\,P[0:21632]\,\|\,\mathrm{LE32}(T)\,\|\,\mathrm{LE32}(D_4)).
-\]
-These reconstructed arrays use 7,168 and 16 bytes in the hash. Neither is
-transmitted. Expand the seed with column byte zero and a little-endian 32-bit
-counter starting at zero. Scan pairs of digest bytes in order. Keep the first
-occurrence of each index, using the second byte's parity for the sign.
+Starting with 32 zero bytes, hash the previous digest followed by rows
+of $T$ in groups of $1,2,2,2$ as little-endian 32-bit residues. With
+final digest $d$, require the seed
+$H(\mathtt{46}\,\|\,S\,\|\,P[0:29224]\,\|\,d\,\|\,\mathrm{LE32}(D))$.
 
-\subsection*{What the producer combines}
-The 14 folded columns take $14\cdot32{,}768\cdot4=1{,}835{,}008$ digits.
-Adding 145,728 metadata digits and 1,536 mask digits gives 1,982,272 in all.
-The producer combines stripes of 2,560 digits with ternary weights. It applies
-the inverse transform to the four desired slot differences, zero elsewhere,
-adds eight centered digits per coefficient and appends blinding rings.
+\flag{Mechanized} Given a valid fork with equal reconstructed projection
+words, \decl{fork_ring_opening} proves that the same extracted vector
+opens the leaf and the radix equation.
 
-The verifier recovers the selected hash inputs. Section~\ref{sec:core}
-states the additional hypotheses used to infer constraints on the underlying
-columns.
+\flag{Open} The projection of the corrected leaf does not establish the
+three roots' child equations or authenticate all masked evaluations.
+\decl{fixed_leaf_mle_bound} applies to two tables fixed before sampling
+a uniform point. The leaf is formed after the outer point.
 
 \clearpage
 \section{What the core theorems certify}\label{sec:core}
@@ -1544,8 +1558,8 @@ The program is a list of Lean statement handlers and assembly routines.
 \code{Program.build} uses checked assembly, with empty roots and artifact digests in
 the read-only data. The emitter writes the ELF and a separate table of offsets for
 the external Rust integration harness. The guest contains no Rust program.
-The target is less than 1.4 million compute units per verification transaction.
-The guest has 30 handlers. Section~\ref{sec:measurement} identifies the emitted image.
+The target is less than 1.35 million compute units per verification transaction.
+The guest has 35 handlers. Section~\ref{sec:measurement} identifies the emitted image.
 
 \subsection*{Transport before computation}
 A proof page is bound to an uploader. Writes supply kind, offset, total and a
@@ -1558,8 +1572,8 @@ keys, $m$ instruction account indices, $b$ bytes of data and $s$ signatures,
 \]
 A write with $n=4,m=3$ adds ten instruction bytes to the payload.
 The first write needs both the scratch and payer signatures. A 3,700-byte
-chunk then occupies 4,023 bytes. Seven more full packets with one signer and
-a final payload of 3,328 bytes complete the upload.
+chunk then occupies 4,023 bytes. Nine more full packets with one signer and
+a final payload of 3,520 bytes complete the upload.
 
 \subsection*{Two logical stages}
 \begin{enumerate}
@@ -1568,7 +1582,7 @@ Fiat--Shamir updates and the masked recurrence. A receipt binds the scratch
 key, proof hash, statement and its digest, transcript and claim. Continuations
 walk the sealed cone in descending order. Cursor zero advances the status to 1.
 \item \code{VerifyStage2} checks the linked receipt and sealed verification key.
-It hashes the 6,168-byte folded operator, checks canonical roots and
+It saves the chain digest of the eight folded operators, checks canonical roots and
 response norms, and prepares sixteen response rings and one challenge. It recovers
 equations~\eqref{eq:leaf} and~\eqref{eq:scalar} across four transactions.
 Only the final hash check advances the receipt to status 2. The folded
@@ -1647,18 +1661,18 @@ pages are already available in this calculation.
 Operation & Calls & Bytes each & Total bytes\\ \midrule
 System Program creation & 1 & 332 & 332\\
 First proof upload & 1 & 4,023 & 4,023\\
-Remaining full uploads & 7 & 3,959 & 27,713\\
-Final upload & 1 & 3,587 & 3,587\\
+Remaining full uploads & 9 & 3,959 & 35,631\\
+Final upload & 1 & 3,779 & 3,779\\
 Seal & 1 & 217 & 217\\
 Stage 1, start & 1 & 604 & 604\\
 Stage 1, continue & 8 & 283 & 2,264\\
 Stage 2 & 4 & 283 & 1,132\\
 Funded fill & 1 & 513 & 513\\ \midrule
-Total & 25 & & 40,385\\
+Total & 27 & & 48,495\\
 \bottomrule
 \end{tabular}
 \end{center}
-The same theorem fixes the scratch size at $96+32{,}928+8{,}192=41{,}216$
+The same theorem fixes the scratch size at $96+40{,}520+2{,}048=42{,}664$
 bytes. The payer and a fresh scratch key sign \code{CreateAccount} for that
 space with the guest program as owner. Each Stage 1 continuation visits 4,096
 rows. The 496-byte receipt stores the cursor at 456. Stage 2 replaces the
@@ -1666,30 +1680,30 @@ cone digest at 464 with the folded diagnostic and advances through ranks 1, 3, 5
 
 \subsection*{Metered execution}
 The CLI compared \code{smashies.so} with the Lean build. The image has
-687,584 bytes and 69,465 instruction slots. Its SHA-256 is
-\par{\small\code{c1b6d9790969e74cd255862234eef73b715774de06ee1a0e7365223a077b815a}}\par
-In Agave 4.3.2 LiteSVM~\cite{manual}, 14 release tests with the Lean prover
-logged 11,530 successful transactions and 104 refusals. The table groups
-successful calls. Both Lean and JavaScript provers passed all 14 cases.
+783,056 bytes and 81,399 instruction slots. Its SHA-256 is
+\par{\small\code{4c571471e280ad8f42e8062a03ca8b7ca267717b9dff935f0b18e91388d84ef4}}\par
+In Agave 4.3.2 LiteSVM~\cite{manual}, 18 release tests with the JavaScript prover
+logged 14,823 successful transactions and 150 refusals. The table groups
+successful calls for this run.
 
 {\small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
 \toprule
 Operation & Samples & Signed bytes & CU per transaction\\ \midrule
-Stage 1 start & 89 & 604--700 & 121,163--131,707\\
-Stage 1 continuation & 696 & 283--379 & 1,078,954--1,275,072\\
-Stage 2 part & 343 & 283--379 & 690,683--1,220,276\\
-Funded pool fill & 5 & 513 & 17,176--18,688\\
+Stage 1 start & 118 & 604--700 & 147,648--161,179\\
+Stage 1 continuation & 928 & 283--379 & 1,082,217--1,278,335\\
+Stage 2 part & 459 & 283--379 & 671,217--1,293,879\\
+Funded pool fill & 5 & 513 & 17,192--27,716\\
 \bottomrule
 \end{tabular*}}
 
-\textbf{LiteSVM compute profile.} The peak was below 1.4 million CU. This sample bounds neither
+\textbf{LiteSVM compute profile.} The peak was 1,293,879 CU. This sample bounds neither
 worst-case compute nor time to inclusion.
 
 \clearpage
 \section{Compact scratch and temporary rent}\label{sec:compact}
 \subsection*{Which bytes must survive between calls?}
-The header and sealed proof occupy $96+32{,}928=33{,}024$ bytes in
-either layout. The guest keeps another 8,192 bytes in the account
+The header and sealed proof occupy $96+40{,}520=40{,}616$ bytes.
+The guest keeps another 2,048 bytes in the account
 and rebuilds transient operands from the proof on each continuation.
 The modeled rent exemption is $(n+128)\cdot 2\cdot3{,}480$ lamports
 for an account of $n$ bytes.
@@ -1699,15 +1713,15 @@ for an account of $n$ bytes.
 \toprule
 Scratch layout & Workspace (B) & Account (B) & Lamports\\ \midrule
 Earlier allocation & 1,605,656 & 1,638,680 & 11,406,103,680\\
-Guest scratch & 8,192 & 41,216 & 287,754,240\\
+Guest scratch & 2,048 & 42,664 & 297,832,320\\
 \bottomrule
 \end{tabular}
 \end{center}
 
 \flag{Mechanized} \code{CompactScratch} proves
 \decl{compact_scratch_rent_strictly_below_0_30_sol}. The smaller account
-requires about 0.2878 SOL, below 0.29 SOL. The original rent is more than
-$39.6$ times as large. This is refundable capital for scratch only.
+requires about 0.2978 SOL, below 0.30 SOL. The original rent is more than
+$38.2$ times as large. This is refundable capital for scratch only.
 The guest still checks \code{SpliffPages.scratchLen} on upload.
 
 \subsection*{Reuse one expanded ring}
@@ -1721,18 +1735,18 @@ Heap and account offsets have distinct origins.
 \begin{tabular}{@{}lrrl@{}}
 \toprule
 Space & Begin & End & Contents\\ \midrule
-32 KiB heap & 0 & 12,416 & Reserved guest state\\
+32 KiB heap & 0 & 12,416 & Guest state and transient rows\\
  & 13,312 & 30,720 & Transformed rings\\
  & 30,720 & 32,768 & One expanded ring\\
-8 KiB workspace & 0 & 7,168 & Recovered commitment\\
- & 7,168 & 7,528 & Fifteen cubic challenges\\
- & 7,528 & 7,688 & Auxiliary words\\
+2 KiB workspace & 0 & 32 & Running digest\\
+ & 32 & 392 & Fifteen cubic challenges\\
+ & 392 & 704 & Linear and outer challenges\\
 \bottomrule
 \end{tabular}
 \end{center}
 
-\flag{Mechanized} \decl{compact_stage2_memory_disjoint_in_32k_heap_and_8k_work}
-checks non-overlap. \decl{compactStage2_recovers_identical_T_and_D4}
+\flag{Mechanized} \decl{compact_stage2_memory_disjoint_in_32k_heap_and_2k_work}
+checks non-overlap. \decl{compactStage2_recovers_identical_T_and_ring}
 equates the two Stage 2 models on the same inputs.
 \decl{circular_or_remap_virtual_adjoint_equiv} proves the streamed
 reverse pass equal to \code{Cone.adjoint} given enough weights and a
@@ -1781,9 +1795,9 @@ remains available. Neither implementation changes the guest.
 
 \subsection*{A reproducible invariant}
 The original fourteen deterministic cases, eight perpetual
-cases and three PropVault cases have the same 32,928 proof bytes in Lean
+cases and three PropVault cases have the same 40,520 proof bytes in Lean
 and the browser producer under Node. The public Limit vector has SHA-256
-\par{\small\code{f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07}}\par
+\par{\small\code{32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246}}\par
 The startup vector tests reproducibility. New proofs use fresh randomness.
 Keep setup, proving, verification and worker round-trip times separate.
 Load, JIT behavior, hardware and sampling affect wall time.
@@ -1792,18 +1806,18 @@ These tests supply neither a browser deadline nor a timing-security proof.
 \clearpage
 \section{Resource and benchmark tables}\label{sec:clients}
 \subsection*{Browser and native clients}
-The browser tests ran in Chromium with live WebGPU. The Node prover
+These shared-host samples used Chromium with live WebGPU. The Node prover
 used eight SIMD128 workers. Warm Limit medians cover ten trials.
 
 \begin{center}
 \begin{tabular}{@{}llr@{}}
 \toprule
 Execution path & Operation & Time (ms)\\ \midrule
-Browser WebGPU & Warm Limit proof, median & 73.25\\
- & DCA proof / verification & 74.0 / 1.9\\
- & EpochPIR & 13.4\\
- & Stealth scan, 16,384 candidates & 118.5\\
-Node SIMD128 & Limit prove / verify, median & 103.17 / 1.66\\
+Browser WebGPU & Warm Limit proof, median & 140.30\\
+ & DCA proof / verification & 134.6 / 2.2\\
+ & EpochPIR & 13.3\\
+ & Stealth scan, 16,384 candidates & 115.1\\
+Node SIMD128 & Limit prove / verify, median & 596.14 / 2.62\\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1814,15 +1828,14 @@ Node SIMD128 & Limit prove / verify, median & 103.17 / 1.66\\
 \begin{tabular}{@{}lrrr@{}}
 \toprule
 Reported path & Prove (ms) & Verify (ms) & Footprint (MiB)\\ \midrule
-Earlier transfer & 129.96 & 2.02 & 51.02\\
-Tiled transfer & 113.60 & 1.25 & 47.44\\
+Full suite & 660.74 & 2.21 & 45.88\\
+Fresh process & 189.99 & 1.38 & 32.72\\
 \bottomrule
 \end{tabular}
 \end{center}
 \textbf{Table 2.} Swift 6 release tests on an M2 Max recorded macOS
-\code{phys_footprint} after proving. The earlier run exceeded 48 MiB.
-The revised prover transposes one tile at a time and packs triplets directly
-into blocks. Retrieval uses batches of at most 128 rows and sampled 31.47 MiB
+\code{phys_footprint} after proving. The first process retained earlier test allocations.
+The prover transposes one tile at a time and reuses packed triplets for the leaf. Retrieval uses batches of at most 128 rows and sampled 9.52 MiB in a fresh process
 with buffers live. These snapshots cannot establish peak memory on iOS.
 
 The 25 baseline proofs and three optional order proofs match byte for byte
@@ -1838,16 +1851,16 @@ through the grace period. The forced exit consumes them.
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
 \toprule
 Instruction & Opcode & Signed bytes & CU\\ \midrule
-Rollover & 26 & 379 & 11,250\\
-External fill & 27 & 759 & 26,652\\
-Delegated cancellation & 28 & 447 & 24,058\\
-Request exit & 29 & 447 & 11,621\\
-Force exit & 30 & 488 & 19,498\\
+Rollover & 26 & 379 & 11,275\\
+External fill & 27 & 759 & 31,192\\
+Delegated cancellation & 28 & 447 & 24,098\\
+Request exit & 29 & 447 & 13,146\\
+Force exit & 30 & 488 & 16,538\\
 \bottomrule
 \end{tabular*}
 
 \smallskip
-\textbf{Table 3.} One successful call per instruction on the 30-handler guest.
+\textbf{Table 3.} One successful call per instruction on the 35-handler guest.
 
 \clearpage
 \section{Solvency and replay in a history}\label{sec:life}
@@ -2094,8 +2107,9 @@ executes a single exit on an empty world with padded read-only data.
 
 \flag{Assumed} The trusted host includes the Agave sBPFv3 loader, CPI and
 rollback semantics, native syscalls, Tokenkeg, Clock and authenticated Pyth
-publisher feeds. Delegation also relies on client verification of TEE quotes
-and user custody of unrestricted secret keys. Cryptographic assumptions
+publisher feeds. Delegation relies on trusted issuer keys, current hardware
+policy, authentic registry reads, correct measured code, the client cryptographic
+libraries and user custody of unrestricted secret keys. Cryptographic assumptions
 include Module-SIS binding, Module-LWE hiding, independent entropy,
 SHA-256 collision resistance and the specified random-oracle model.
 Replaying proof terms and identifying an installed image are separate checks.

@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 import Smashies.Guest.SpliffPages
 
-/-! Research verifier. The bridge checks four folded evaluations.
+/-! Research verifier. The guest checks both sumchecks and a full ring projection.
     [Open] Proof of the complete private predicate and stripe reduction. -/
 namespace Smashies.SpliffVerifierAsm
 open Sbpf Stm Layout Custody AccountWalk SpliffPages SpliffAbi
@@ -19,7 +19,7 @@ def sub (d s : Reg) : Insn := .alu64Reg .sub d s
 def mul (d s : Reg) : Insn := .alu64Reg .mul d s
 def muli (d : Reg) (v : Int32) : Insn := .alu64Imm .mul d v
 
-def appendIndex := IX_FORCE_EXIT + 1
+def appendIndex := IX_TACHYON_BURN_AND_SETTLE + 1
 def fpIndex := appendIndex + 1
 def nttIndex := appendIndex + 2
 def normsIndex := appendIndex + 3
@@ -99,11 +99,12 @@ def canonFn : Code := .all [
 private def fpCheck (p : Expr) : Stm := .all <|
   (List.range 3).map fun j => check .lt (rd p (8*j)) (num P61) ERR_NON_CANONICAL_FIELD
 
-/-- Persist the 257 coefficients, round challenges and linear challenge.
+/-- Persist the running digest, round challenges and linear challenge.
     Rebuild the 6+6+3 bit equality tables on each continuation. -/
 private def work := acctDataAddr 1 workOff
-private def rounds := work + 7168
-private def gamma := work + 7528
+private def rounds := work + 32
+private def gamma := work + 392
+private def chunk := ptr 20480
 private def low := ptr 2048
 private def high := ptr 3584
 private def top := ptr 5120
@@ -114,7 +115,8 @@ def stage2Parts := (SPLIFF_KAPPA+1)/2
 
 theorem crank_bounds :
     rowsPerPart * 8 = SPLIFF_M ∧ 1 + 2*(stage2Parts-1) = SPLIFF_KAPPA ∧
-    257*24 ≤ 7168 ∧ 7168 + 15*24 = 7528 ∧ 7528 + 24 ≤ WORKSPACE_LEN ∧
+    32 + 15*24 = 392 ∧ 392 + 24 + SPLIFF_OUTER_ROUNDS*24 ≤ WORKSPACE_LEN ∧
+    13312 + 128*48 ≤ 20480 ∧ 20480 + 257*24 ≤ HEAP_SIZE ∧
     2048 + (64+64+8)*24 ≤ virtualBase ∧ H_TMP_HASH1.toNat + 32 ≤ virtualBase ∧
     virtualBase + 128*24 ≤ H_ACCT_PTRS.toNat ∧
     13312 + 2*SPLIFF_NSIS*4 ≤ HEAP_SIZE ∧
@@ -227,7 +229,7 @@ private def foldVirtual : Stm :=
   .all [save 1152 (ptr (virtualBase+128*24)), save 1200 0, save 1208 0, save 1216 0,
     .whileLoop (.all [save 1152 (q-24), .callFn fpIndex b a gamma q,
       .memcpyWords a b 3]) (test .gt q (ptr virtualBase)),
-    .callFn fpIndex work a gamma work]
+    .callFn fpIndex chunk a gamma chunk]
 
 private def claim := ptr 640
 private def fs := ptr 704
@@ -248,6 +250,44 @@ private def roundStep : Stm :=
     .callFn fpIndex (ptr 832) (f+24) (ptr 800) (ptr 864),
     .callFn fpIndex claim (ptr 832) (ptr 800) f,
     save 744 (f + 48)]
+
+/-- The outer batch uses an independent seed after the third root.
+    Recompute eq(rs[0..12],t) from both sets of round challenges. -/
+private def checkOuter (s p : Expr) : Stm :=
+  let beta := ptr 1280
+  let eq := ptr 1312
+  let factor := ptr 1344
+  let prod := ptr 1376
+  let prev := tmp 1408
+  let batch (out pos : Expr) := Stm.all [
+    .callFn fpIndex (ptr 1440) beta (pos+48) (pos+24),
+    .callFn fpIndex out beta (ptr 1440) pos]
+  .all [
+    .callFn canonIndex (p+num Spliff.Wire.u3) (num (SPLIFF_NSIS/8)) (ptr 13312) 0,
+    digest TAG_FS_U3 [(s,288),(p,Spliff.Wire.outer)] fs,
+    .all ((List.range 3).map fun k => save (1280+8*k)
+      (.bin .mod (.bin .and (rd fs (8*k)) (num P61)) (num P61))),
+    batch claim (p+num Spliff.Wire.terminal),
+    save 1312 1, save 1320 0, save 1328 0, save 1408 rounds,
+    save 744 (p+num Spliff.Wire.outer), save 752 (work+416),
+    .whileLoop (.all [roundStep,
+      .callFn fpIndex prod prev (ptr 800) 0,
+      .all ((List.range 3).map fun i =>
+        let j := i*8
+        save (1344+j) (.bin .mod (rd prod j * 2 + num (2*P61 + if i == 0 then 1 else 0) -
+          rd prev j - rd (ptr 800) j) (num P61))),
+      .callFn fpIndex prod eq factor 0, .memcpyWords eq prod 3, save 1408 (prev+24)])
+      (test .lt roundPtr (p+num Spliff.Wire.post)),
+    .all ((List.range 3).map fun i => fpCheck (p+num (Spliff.Wire.post+i*24))),
+    batch factor (p+num Spliff.Wire.post), .callFn fpIndex prod eq factor 0,
+    .all ((List.range 3).map fun i => check .eq (rd claim (8*i)) (rd prod (8*i)) 202)]
+
+private def clearDigest : Stm :=
+  .all ((List.range 4).map fun i => .store .b8 work (8*i).toUInt16 0)
+
+private def absorbRows (rows : Expr) (n : Nat) : Stm :=
+  .all [descriptor 144 0 work 32, descriptor 144 1 rows (num n),
+    .sha256 144 2 (ptr 1536), copy32 work (ptr 1536)]
 
 private def alpha : Stm :=
   let n := tmp 928
@@ -272,11 +312,14 @@ def stmtCheck (s : Expr) : Stm :=
   .all [
     check .eq (rd s 0 .b4) (.lit SPLIFF_PROOF_MAGIC_U32.toUInt64),
     check .eq (rd s 4 .b1) 0,
-    check .ge act 1, check .le act (num ACT_PROP_AMM), check .lt (rd s S_ASSET .b1) (num NUM_SHIELDED_ASSETS),
+    check .ge act 1, check .le act (num ACT_CROSS_MINI_PROP), check .lt (rd s S_ASSET .b1) (num NUM_SHIELDED_ASSETS),
     .ite (test .eq act (num ACT_FILL_ORDER))
       (.ite (test .ne br 128) (check .le br 1) .nop)
       (.ite (test .eq act (num ACT_PERP_SETTLE)) (check .le br 1)
-        (.ite (test .eq act (num ACT_PROP_AMM)) (check .le br 1) (check .eq br 0))),
+        (.ite (test .eq act (num ACT_PROP_AMM)) (check .le br 1)
+          (.ite (test .eq act (num ACT_CROSS_MINI_PROP))
+            (.all [check .gt (rd s S_PRICE) 0, .ite (test .ne br 128) (check .eq br 0) .nop])
+            (check .eq br 0)))),
     .ite (test .eq act 1) (check .gt (rd s S_IN) 0) (check .eq (rd s S_IN) 0),
     .ite (test .eq act 3) (check .gt (rd s S_OUT) 0) (check .eq (rd s S_OUT) 0),
     check .eq (rd s 272) 0, check .eq (rd s 280) 0,
@@ -293,10 +336,11 @@ private def chooseCone (s : Expr) : Stm :=
   let hash := acctDataAddr 2 PAGE_HASH
   let policy := s + num S_POLICY
   let digest := acctDataAddr 4 PROP_CONE
+  let usesProp := test .ge (rd s S_ACTION .b1) (num ACT_PROP_AMM)
   let pinned := Stm.all [equal hash (num coneOffset) 203,
-    .ite (test .eq (rd s S_ACTION .b1) (num ACT_PROP_AMM)) (check .eq (orWords policy) 0 203) .nop]
+    .ite usesProp (check .eq (orWords policy) 0 203) .nop]
   let custom := Stm.all [
-    check .eq (rd s S_ACTION .b1) (num ACT_PROP_AMM) 203,
+    check .ge (rd s S_ACTION .b1) (num ACT_PROP_AMM) 203,
     typed 4 PROP_LEN MAGIC_PROP, check .eq (rd (acctPtr 4) World.ACCT_WRITABLE_OFF .b1) 0 203,
     check .ne (orWords digest) 0 203, equal hash digest 203, equal policy digest 203]
   .ite (test .eq (.loadHeap .b8 H_NUM_ACCTS) 4) pinned
@@ -328,8 +372,7 @@ def beginStage1 : Stm :=
     digest TAG_FS_LINEAR [(fs,32),(acctDataAddr 2 PAGE_HASH,32)] (ptr 768),
     .all ((List.range 3).map fun k => .store .b8 gamma (8*k).toUInt16
       (.bin .mod (.bin .and (rd (ptr 768) (8*k)) (num P61)) (num P61))),
-    save 1152 0, .whileLoop (.all [.store .b8 (acctDataAddr 1 + (num workOff+tmp 1152)) 0 0, save 1152 (tmp 1152+8)])
-      (test .lt (tmp 1152) 6168),
+    checkOuter s p, clearDigest,
     initReceipt,
     -- RC_LINEAR is overwritten with the adjoint hash only at Stage 2.
     copy32 (acctDataAddr 3 RC_LINEAR) (acctDataAddr 2 PAGE_HASH),
@@ -415,8 +458,8 @@ def macFn : Code :=
 private def transformed := ptr 13312
 private def leaf := ptr 8192
 private def roots := ptr 8192
-private def recovered := work
-private def d4 := ptr 1248
+private def recovered := ptr 2048
+private def ringMask := ptr 5120
 
 private def challenge (col : Nat) : Stm :=
   let n := tmp 1064
@@ -441,20 +484,24 @@ private def bridge : Stm :=
   let s := acctDataAddr 3 RC_STATEMENT
   let h := ptr 1160
   let red (e : Expr) : Expr := .bin .mod e (num P_LS)
+  let k := tmp 1224
   let col (j : Nat) : Stm := .all [
-    save 1200 (rd (roots+rd h j .b1*4) 0 .b4 + rd (roots+1024+rd h (4+j) .b1*4) 0 .b4 +
-      rd h (8+4*j) .b4),
+    save 1200 (rd (roots+rd h j .b1*4) 0 .b4 + rd (roots+1024+rd h (8+j) .b1*4) 0 .b4 +
+      rd (roots+2048+rd h (16+j) .b1*4) 0 .b4 + rd h (4*j) .b4),
     .all ((List.range 3).map fun i =>
       save 1200 (tmp 1200 + red (rd p (Spliff.Wire.terminal+j%2*24+i*8)) * num (15^i))),
-    save 1208 0,
-    .all ((List.range 10).reverse.map fun i =>
-      save 1208 (red (tmp 1208 * 15 + rd transformed (i*1024+128*j) .b4))),
-    save 1216 (red (red (tmp 1200) * rd transformed (16384+128*j) .b4)),
-    .store .b4 d4 (4*j).toUInt16 (red (tmp 1208 + num P_LS - tmp 1216))]
+    save 1200 (red (tmp 1200)), save 1224 (num (128*j)),
+    .whileLoop (.all [save 1208 0,
+      .all ((List.range SPLIFF_LEAF_RINGS).reverse.map fun i =>
+        save 1208 (red (tmp 1208 * 15 + rd (transformed+k) (i*1024) .b4))),
+      save 1216 (red (tmp 1200 * rd (transformed+k) 16384 .b4)),
+      .store .b4 (ringMask+k) 0 (red (tmp 1208 + num P_LS - tmp 1216)), save 1224 (k+4)])
+      (test .lt k (num (128*(j+1))))]
   .all [.callFn canonIndex (p+num Spliff.Wire.u1) 32 roots 0,
     .callFn canonIndex (p+num Spliff.Wire.u2) 32 (roots+1024) 0,
+    .callFn canonIndex (p+num Spliff.Wire.u3) 32 (roots+2048) 0,
     digest TAG_FS_CASCADE [(s,288),(p,Spliff.Wire.leaf0)] h,
-    .all ((List.range 4).map col)]
+    .all ((List.range SPLIFF_SLOT_COUNT).map col)]
 
 def continuation : Stm := .all [
   ownedPage, check .eq (acctDataLen 1) (num scratchLen), check .eq (get 1 PAGE_SEALED) 2 200,
@@ -470,13 +517,13 @@ def resumeStage1 : Stm :=
     .store .b8 low 0 1, .store .b8 top 0 1, weights 0 6 low, weights 12 3 top,
     .memcpyWords high (top + .bin .rsh (cursor-1) 12 * 24) 3,
     weights 6 6 high, expandWeights,
-    .callFn adjointIndex (work+24) expanded (proof 2) cursor, foldVirtual,
+    .callFn adjointIndex (chunk+24) expanded (proof 2) cursor, foldVirtual, absorbRows chunk 6168,
     put 3 RC_CURSOR (cursor - num rowsPerPart),
     .ite (test .eq cursor 0) (put 3 RC_STATUS 1) .nop]
 
 def verifyStage1Fn : Stm := .ite (test .eq ixLen 1) resumeStage1 beginStage1
 
-/-- Hash the folded operator before the first rank row. Reconstruct all
+/-- Seal the operator digest before reusing the accumulator. Reconstruct all
     transient transforms on every transaction from the sealed proof. -/
 def verifyStage2Fn : Stm :=
   let p := proof 1
@@ -492,22 +539,22 @@ def verifyStage2Fn : Stm :=
       .callFn nttIndex (transformed+i*1024) (ptr 6144) 0 0,
       save 1008 (i+1)]) (test .lt i (num SPLIFF_LEAF_RINGS)),
     check .le (tmp 1016) (num SPLIFF_RESP_L2_SQ_MAX) 204]
-  let row := Stm.all [
+  let row (dst : Expr) := Stm.all [
     .callFn canonIndex (p+num Spliff.Wire.leaf0+cursor*992) 32 leaf 0,
     .callFn macIndex transformed (proof 2 + num (SPLIFF_BLK_RINGS*SPLIFF_NSIS*4) + cursor*16384)
-      leaf (recovered+cursor*1024),
+      leaf dst,
     put 3 RC_CURSOR (cursor+1)]
   .all [
     count 4, size 1, continuation, check .eq (get 3 RC_STATUS) 1 207,
     sealedPage 2 1 vkLen, equal (acctDataAddr 2 PAGE_HASH) (num vkOffset) 203,
     sha256Single s 288 (ptr 640), equal (ptr 640) (acctDataAddr 3 RC_DIGEST) 202,
     check .lt cursor (num (SPLIFF_KAPPA-1)) 207,
-    prep, .ite (test .eq cursor 0) (.all [
-      sha256Single work 6168 (acctDataAddr 3 RC_LINEAR),
-      save 1152 0, .whileLoop (.all [.store .b8 (acctDataAddr 1 + (num workOff+tmp 1152)) 0 0, save 1152 (tmp 1152+8)])
-        (test .lt (tmp 1152) 7168)]) row, row,
+    prep, .ite (test .eq cursor 0)
+      (.all [copy32 (acctDataAddr 3 RC_LINEAR) work, clearDigest,
+        row recovered, absorbRows recovered 1024])
+      (.all [row recovered, row (recovered+1024), absorbRows recovered 2048]),
     .ite (test .eq cursor (num SPLIFF_KAPPA)) (.all [
-      bridge, digest TAG_FS_GAUSS [(s,288),(p,Spliff.Wire.challenge),(recovered,SPLIFF_NSIS*4),(d4,16)] (ptr 576),
+      bridge, digest TAG_FS_GAUSS [(s,288),(p,Spliff.Wire.challenge),(work,32),(ringMask,1024)] (ptr 576),
       equal (ptr 576) seed 202, put 3 RC_STATUS 2]) .nop]
 
 end Smashies.SpliffVerifierAsm

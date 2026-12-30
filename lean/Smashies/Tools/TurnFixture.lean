@@ -41,7 +41,7 @@ def prepare (dir : System.FilePath) : IO Unit := do
   let idx := field 10
   let locked := field 11
   let pool := req.extract 96 160
-  let endCtx := if act == ACT_PROP_AMM then 320 else if Perp.isAction act then 160+Perp.contextBytes act else if act == ACT_FILL_ORDER then req.size-16 else req.size
+  let endCtx := if act == ACT_CROSS_MINI_PROP then 432 else if act == ACT_PROP_AMM then 320 else if Perp.isAction act then 160+Perp.contextBytes act else if act == ACT_FILL_ORDER then req.size-16 else req.size
   let ctx := req.extract 160 endCtx
   let domain := sha256 pool
   let key := sha256 (tag 0xa0 ++ pool)
@@ -68,6 +68,14 @@ def prepare (dir : System.FilePath) : IO Unit := do
     else if act == 7 || (act == ACT_FILL_ORDER && ctx.size == externalContextBytes) then
       Spend.mk (Note.mk asset 0 pk (sha256 (tag 0xa3 ++ pool))) key 0 qs
     else dummy (idx+1)
+  -- Exercise sequential openings in a single shard with real receipts.
+  let right ← if act == ACT_SHIELD_TRANSFER && kind == 31 then do
+      let first := (left.nf domain)[0]!
+      let some j := (List.range 16384).find? (fun j =>
+        ((dummy (idx+1000+j)).nf domain)[0]! == first)
+        | throw (IO.userError "test prefix search exhausted")
+      pure (dummy (idx+1000+j))
+    else pure right
   let right := if act == ACT_PERP_EXPIRE then
       -- Relay key is unrelated to the holder's wallet key.
       let relay := sha256 (tag 0xa4 ++ pool ++ le idx 8)
@@ -90,7 +98,7 @@ def prepare (dir : System.FilePath) : IO Unit := do
     | 4 => (note asset (before-locked) idx,note asset locked (idx+1))
     | 8 => if funding then (note 0 0 idx,note 1 0 (idx+1)) else
         (note (1-asset) received idx,note asset (before-sold) (idx+1))
-    | 5 | 7 => (note (1-asset) received idx,note asset (before-sold) (idx+1))
+    | 5 | 7 | 16 => (note (1-asset) received idx,note asset (before-sold) (idx+1))
     | 9 => (note 2 sold idx,note 3 sold (idx+1))
     | _ => (note asset before idx,note asset 0 (idx+1))
   let x := if agent && act == ACT_SHIELD_DEPOSIT then {x with pk := agentPk} else x
@@ -102,13 +110,14 @@ def prepare (dir : System.FilePath) : IO Unit := do
     else if act == 10 then {t with lower := 10, upper := 10}
     else t
   let opening := sha256 (tag 0xa2 ++ pool ++ ctx.extract 0 32)
-  let last := if ctx.size == 80 || act == ACT_FILL_ORDER then getLE ctx 72 8 else 0
+  let last := if act == ACT_CROSS_MINI_PROP then getLE ctx 104 8 else if ctx.size == 80 || act == ACT_FILL_ORDER then getLE ctx 72 8 else 0
   let w : Witness := ⟨pool,ctx,left,right,x,y,t,opening,sold,received,
     if last == 0 then 0 else last+t.interval,tail,(spec,none)⟩
   let s : SpliffStatement := {
     action := act, asset, branch, domain := sha256 (pool ++ ctx), anchor := root,
     nf0 := left.nf domain, nf1 := right.nf domain, cm0 := x.cm domain, cm1 := y.cm domain,
-    policyCommit := if act == ACT_PROP_AMM && ctx.extract 32 64 != zero32 then ctx.extract 120 152
+    policyCommit := if act == ACT_CROSS_MINI_PROP then ctx.extract 232 264
+      else if act == ACT_PROP_AMM && ctx.extract 32 64 != zero32 then ctx.extract 120 152
       else if 4 ≤ act && act ≤ 7 then t.commit opening else zero32,
     amountIn := if act == 1 then sold else 0, amountOut := if act == 3 then sold else 0,
     priceE6 := price, confE6 := if price == 0 then 0 else 100, slot }
@@ -118,12 +127,12 @@ def prepare (dir : System.FilePath) : IO Unit := do
 /-- Reference transpose of the local affine operator. Fold committed
     columns modulo X^256 - 1. Evaluate the virtual columns at
     gamma^(1 + j % 128), retaining the affine coefficient separately. -/
-def foldedOperator (dag : Cone.Dag) (weights : Array Fp3) (gamma : Fp3) : ByteArray := Id.run do
+def foldedOperator (dag : Cone.Dag) (weights : Array Fp3) (gamma : Fp3) (start : Nat) : ByteArray := Id.run do
   let mut powers := #[gamma]
   for _ in [:127] do powers := powers.push (powers.back! * gamma)
   let mut ws := Array.replicate 256 Fp3.zero
   let mut acc := Fp3.zero
-  for i in [:dag.size] do
+  for i in [start:start+4096] do
     let row := dag[i]!
     for (j,a) in (if row.isEmpty then [(i,1)] else row) do
       let t := weights[i]!.scaleInt a
@@ -146,15 +155,23 @@ def checkAdjoint (dir : System.FilePath) : IO Unit := do
     let offset := Wire.rounds + 48*i
     fs := roundHash fs (p.extract offset (offset+48))
   let gamma := fpChallenge (sha256 (tag TAG_FS_LINEAR ++ fs ++ sha256 bytes))
-  let buf := foldedOperator dag (eqWeights rs) gamma
+  let weights := eqWeights rs
+  let mut buf := zero32
+  for i in [:8] do
+    buf := sha256 (buf ++ foldedOperator dag weights gamma ((7-i)*4096))
   let actual ← IO.FS.readBinFile (dir / "operator.bin")
-  unless actual.extract 0 6168 == buf && actual.extract 7528 7552 == gamma.encode do
+  unless actual.extract 0 32 == buf && actual.extract 392 416 == gamma.encode do
     throw (IO.userError "guest operator or linear challenge mismatch")
   for i in [:rs.size] do
-    let offset := 7168 + 24*i
+    let offset := 32 + 24*i
     unless actual.extract offset (offset+24) == rs[i]!.encode do
       throw (IO.userError s!"guest round challenge mismatch at {i}")
-  unless sha256 buf == (← IO.FS.readBinFile (dir / "linear.bin")) do
+  let some ts := checkOuter stmt p rs | throw (IO.userError "invalid outer sumcheck")
+  for i in [:ts.size] do
+    let offset := 416 + 24*i
+    unless actual.extract offset (offset+24) == ts[i]!.encode do
+      throw (IO.userError s!"guest outer challenge mismatch at {i}")
+  unless buf == (← IO.FS.readBinFile (dir / "linear.bin")) do
     throw (IO.userError "guest operator disagrees with the Lean reference")
 
 end Smashies.TurnFixture

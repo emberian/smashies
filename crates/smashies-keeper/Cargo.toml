@@ -5,8 +5,13 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 aes-gcm-siv = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
 base64 = "0.22"
+getrandom = "0.3"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "sha256", "pkcs8", "std"] }
+p384 = { version = "0.13", default-features = false, features = ["ecdsa", "sha384", "pkcs8", "std"] }
+x509-parser = { version = "0.18", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

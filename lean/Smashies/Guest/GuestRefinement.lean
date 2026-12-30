@@ -3,9 +3,9 @@
   Smashies.GuestRefinement
   GNU AGPL-3.0-only
 
-  Mechanized refinement of all 30 production `sBPFv3` guest handlers in `Program.handlers`
+  Mechanized refinement of all 35 production `sBPFv3` guest handlers in `Program.handlers`
   under the 64-bit `GuestMem` + `HostEnv` operational semantics `Stm.Exec`:
-  1. Static + semantic discriminator-guard & write-target safety across all 30 `Program.handlers`
+  1. Static + semantic discriminator-guard & write-target safety across all 35 `Program.handlers`
      (`program_handlers_never_mutate_spent_nullifier`), proving that no handler ever mutates or
      closes an account whose pre-state discriminator equals `MAGIC_NULLIFIER_U64` (or `MAGIC_EPOCH_ROOT`)
      and discharging `ProgramProofs.WritableChange` from `Stm.Exec` + `RuntimeCommitsTurn`.
@@ -52,7 +52,7 @@ open Smashies.ProgramProofs
 open Smashies.CheckTurn
 open Smashies.Coalgebra
 
-/-! ### 1. Static + Semantic Nullifier Finality Across All 30 `Program.handlers` -/
+/-! ### 1. Static + Semantic Nullifier Finality Across All 35 `Program.handlers` -/
 
 /-- Exact syntactic account-pointer recognizer (`acctPtr i`). -/
 def acctPtrIdx? : Expr → Option Nat
@@ -179,7 +179,7 @@ def isMutableTag (v : UInt64) : Bool :=
   v == 0 || v == MAGIC_VAULT_U64 || v == MAGIC_ORDER_U64 ||
   v == MAGIC_POOL || v == MAGIC_MARKET || v == MAGIC_PROP ||
   v == MAGIC_PERP || v == MAGIC_LEASE || v == MAGIC_RECEIPT ||
-  v == MAGIC_SCRATCH_U64 || v == MAGIC_KEEPER_NODE || v == MAGIC_DREGG_LEASE
+  v == MAGIC_SCRATCH_U64 || v == MAGIC_KEEPER_NODE || v == MAGIC_DREGG_LEASE || v == MAGIC_TACHYON
 
 theorem isMutableTag_iff (v : UInt64) : isMutableTag v = true ↔ v ∈ mutableTags := by
   simp only [isMutableTag, mutableTags, Bool.or_eq_true, beq_iff_eq,
@@ -324,7 +324,7 @@ private def checkGuardedLoop : Nat → List GuardJob → UInt64 → List UInt64 
 def checkGuardedWrites (s : Stm) (initMask : UInt64 := 0) : Option UInt64 :=
   checkGuardedLoop 8192 [.stm s] initMask []
 
-/-- Every handler in `Program.handlers` (all 30 production handlers, including `DreggLease` and `rolloverTree`)
+/-- Every handler in `Program.handlers` (all 35 production handlers, including `DreggLease` and `rolloverTree`)
     passes `checkGuardedWrites` starting from `0`! -/
 def allHandlersGuarded : Bool :=
   Program.handlers.all fun h => (checkGuardedWrites h 0).isSome
@@ -704,7 +704,7 @@ def SlotNullifierSafe (id : Pubkey) (W U : World) (ms : List AccountMetaSpec) : 
     (W k).owner ≠ id ∨
     ProgramProofs.tag (record id (W k)) ∈ mutableTags
 
-/-- **[Mechanized] Nullifier Finality Across All 30 `Program.handlers`
+/-- **[Mechanized] Nullifier Finality Across All 35 `Program.handlers`
     (`program_handlers_never_mutate_spent_nullifier`)**:
     Every handler in `Program.handlers` (including `keeperRegister`, `keeperLeaseOpen`,
     `keeperLeaseClaim`, `keeperLeaseClose`, and `rolloverTree`) passes `checkGuardedWrites`,
@@ -2051,5 +2051,61 @@ theorem dregg_close_stm_refines_ownerClose
     hownClose, hrefEq, hsig, ?_, husrPost, hprin0, hrem0, hst2⟩
   rw [hescPost]
   omega
+
+/-! ### 5. Sharded Tachyon, `IX_CROSS_MINI_PROP` Book Conservation & Zero-Salt `ServerlessPerp` Guards -/
+
+theorem tachyon_cross_serverless_dispatch :
+    handlers[IX_INIT_TACHYON_SHARD - 1]? = some TachyonGuest.initShard ∧
+    handlers[IX_ROLLOVER_TACHYON_SHARD - 1]? = some TachyonGuest.rollover ∧
+    handlers[IX_CROSS_MINI_PROP - 1]? = some Venues.crossMiniProp ∧
+    handlers[IX_INIT_SERVERLESS_PERP - 1]? = some PerpGuest.initServerless ∧
+    handlers[IX_TACHYON_BURN_AND_SETTLE - 1]? = some TachyonGuest.burnAndSettle ∧
+    Program.functions[TachyonGuest.splitIndex]? = some (Program.subroutine TachyonGuest.splitPath) ∧
+    (checkGuardedWrites TachyonGuest.initShard 0).isSome = true ∧
+    (checkGuardedWrites TachyonGuest.rollover 0).isSome = true ∧
+    (checkGuardedWrites Venues.crossMiniProp 0).isSome = true ∧
+    (checkGuardedWrites PerpGuest.initServerless 0).isSome = true ∧
+    (checkGuardedWrites TachyonGuest.burnAndSettle 0).isSome = true :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl,
+   by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+
+theorem crossMiniProp_book_and_posting_sound
+    (bookSell bookBuy : ShieldedBook) (reserveSell reserveBuy locked sold remainder received : Nat)
+    (hescrow : locked = sold + remainder)
+    (hlockCov : locked ≤ bookSell.escrow)
+    (hpropCov : received ≤ bookBuy.prop) :
+    let nextSell : ShieldedBook :=
+      { bookSell with escrow := bookSell.escrow - locked + remainder, prop := bookSell.prop + sold }
+    let nextBuy : ShieldedBook :=
+      { bookBuy with notes := bookBuy.notes + received, prop := bookBuy.prop - received }
+    hasNoSmashVaSeed Venues.crossMiniProp = true ∧
+    preservesPoolBalAndNoVaultDebit Venues.crossMiniProp = true ∧
+    nextSell.total = bookSell.total ∧
+    nextBuy.total = bookBuy.total ∧
+    nextSell.escrow + sold = bookSell.escrow ∧
+    Posting bookSell.total reserveSell nextSell.total reserveSell ∧
+    Posting bookBuy.total reserveBuy nextBuy.total reserveBuy := by
+  refine ⟨by decide +kernel, by decide +kernel, ?_, ?_, ?_, ?_, ?_⟩
+  · simp only [ShieldedBook.total]; omega
+  · simp only [ShieldedBook.total]; omega
+  · dsimp only; omega
+  · unfold Posting; right; exact ⟨by simp only [ShieldedBook.total]; omega, Nat.le_refl _⟩
+  · unfold Posting; right; exact ⟨by simp only [ShieldedBook.total]; omega, Nat.le_refl _⟩
+
+theorem serverlessPerp_public_genesis_and_guards_sound (vaultKey : ByteArray) :
+    hasNoInvokeSigned PerpGuest.initServerless = true ∧
+    preservesPoolBalAndNoVaultDebit PerpGuest.initServerless = true ∧
+    PUBLIC_PERP_LEN = 128 ∧ P_PUBLIC = 72 ∧ P_AGGREGATES = 80 ∧
+    Perp.genesis.stateSalt = Spliff.zero32 ∧
+    Perp.genesis.reservedCap ≤ Perp.genesis.lpTotal ∧
+    Perp.genesis.encode = ByteArray.mk (Array.replicate 48 0) ++ Spliff.zero32 ∧
+    Perp.perpStateCommit vaultKey Perp.genesis =
+      Smashies.sha256 (Spliff.frame #[Spliff.tag TAG_PERP_STATE, vaultKey,
+        ByteArray.mk (Array.replicate 48 0) ++ Spliff.zero32]) := by
+  have hgen : Perp.genesis.encode = ByteArray.mk (Array.replicate 48 0) ++ Spliff.zero32 := by
+    decide +kernel
+  refine ⟨by decide +kernel, by decide +kernel, rfl, rfl, rfl, rfl, Nat.le_refl _, hgen, ?_⟩
+  unfold Perp.perpStateCommit Perp.stateMessage
+  rw [hgen]
 
 end Smashies.GuestRefinement

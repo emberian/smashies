@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Full SPLF (288-byte statement, 32,928-byte proof) verifier + Metal-accelerated blockCommit
+// Full SPLF (288-byte statement, 40,520-byte proof) verifier + Metal-accelerated blockCommit
 // matching `lean/Smashies/Spliff/SpliffOpening.lean` and `web/src/smashies-prover.js` byte-for-byte.
 
 import CryptoKit
@@ -23,7 +23,7 @@ public enum SpliffVerifyError: Error, LocalizedError, Sendable {
         case .invalidStatementLength: return "SPLF statement must be exactly 288 bytes"
         case .invalidStatementMagic: return "Invalid SPLF statement magic"
         case .invalidStatementField(let detail): return "Invalid SPLF statement: \(detail)"
-        case .invalidProofLength: return "SPLF proof must be exactly 32,928 bytes"
+        case .invalidProofLength: return "SPLF proof must be exactly 40,520 bytes"
         case .invalidProofMagic: return "Invalid SPLF proof header"
         case .nonCanonicalRoot: return "Noncanonical P_LS residue in packed root"
         case .nonCanonicalFp3: return "Noncanonical Mersenne-61 Fp3 limb"
@@ -252,7 +252,7 @@ public enum SpliffVerifier {
     static func evaluateBridge(_ zHat: [UInt32]) -> [UInt32] {
         var out = [UInt32](repeating: 0, count: SpliffConstants.ringDeg)
         let radix = UInt32(SpliffConstants.radix)
-        for i in stride(from: 9, through: 0, by: -1) {
+        for i in stride(from: C.leafRings - 1, through: 0, by: -1) {
             let base = i * SpliffConstants.ringDeg
             for k in 0..<SpliffConstants.ringDeg {
                 out[k] = PLSArithmetic.add(PLSArithmetic.mul(out[k], radix), zHat[base + k])
@@ -270,9 +270,47 @@ public enum SpliffVerifier {
         return out
     }
 
+    static func rankDigest(_ words: [UInt32]) -> Data {
+        let bytes = encodePLS(words)
+        var acc = Data(count: 32)
+        for start in [0, 1024, 3072, 5120] {
+            acc = H.sha256(acc, bytes.subdata(in: start..<(start + (start == 0 ? 1024 : 2048))))
+        }
+        return acc
+    }
+
+    static func batch(_ beta: Fp3, _ x: Fp3, _ y: Fp3, _ m: Fp3) -> Fp3 {
+        x + beta * (y + beta * m)
+    }
+
+    private static func checkOuter(_ statement: Data, _ proof: Data, _ rs: [Fp3]) throws {
+        var seed = H.sha256Tagged(C.tagFsU3, statement, proof.prefix(C.wireOuter))
+        let beta = Fp3(challenge: seed)
+        func field(_ off: Int) throws -> Fp3 {
+            guard let x = Fp3.decode(from: proof, at: off) else { throw SpliffVerifyError.nonCanonicalFp3 }
+            return x
+        }
+        func readBatch(_ off: Int) throws -> Fp3 {
+            try batch(beta, field(off), field(off + 24), field(off + 48))
+        }
+        var claim = try readBatch(C.wireTerminal)
+        var eq = Fp3.one
+        for j in 0..<C.outerRounds {
+            let pos = C.wireOuter + 48 * j
+            let a = try field(pos)
+            let c = try field(pos + 24)
+            let b = claim - a - a - c
+            seed = H.sha256Tagged(C.tagFsSumcheck, seed, proof.subdata(in: pos..<(pos + 48)))
+            let t = Fp3(challenge: seed)
+            claim = a + t * (b + t * c)
+            eq = eq * (rs[j] * t + (Fp3.one - rs[j]) * (Fp3.one - t))
+        }
+        guard claim == eq * (try readBatch(C.wirePost)) else { throw SpliffVerifyError.sumcheckMismatch }
+    }
+
     // MARK: - Full SPLF Transcript Verification
 
-    /// Verifies a 288-byte `SpliffStatement` and 32,928-byte `SPLF` proof transcript.
+    /// Verifies a 288-byte `SpliffStatement` and 40,520-byte `SPLF` proof transcript.
     /// Throws `SpliffVerifyError` with exact reason on rejection.
     public static func verifyOrThrow(statement: Data, proof: Data) throws {
         _ = try SpliffStatement.decode(statement)
@@ -292,9 +330,10 @@ public enum SpliffVerifier {
             throw SpliffVerifyError.invalidProofMagic
         }
 
-        // 1. Validate canonical roots u1, u2, leaf0
+        // 1. Validate canonical roots u1, u2, u3, leaf0
         let u1Root = try readCanonicalRoot(from: proof, at: SpliffConstants.wireU1)
         let u2Root = try readCanonicalRoot(from: proof, at: SpliffConstants.wireU2)
+        let u3Root = try readCanonicalRoot(from: proof, at: C.wireU3)
         let leaf0Root = try readCanonicalRoot(from: proof, at: SpliffConstants.wireLeaf0)
 
         // 2. Verify 15 Mersenne-61 Fp3 sumcheck rounds
@@ -309,6 +348,7 @@ public enum SpliffVerifier {
             proof.subdata(in: SpliffConstants.wireU2..<SpliffConstants.wireRounds)
         )
         var claim = Fp3.zero
+        var rs: [Fp3] = []
 
         for pos in stride(from: SpliffConstants.wireRounds, to: SpliffConstants.wireTerminal, by: 48) {
             guard let a = Fp3.decode(from: proof, at: pos),
@@ -323,6 +363,7 @@ public enum SpliffVerifier {
                 b: SmashiesCrypto.readLE64(next, at: 8) & SpliffConstants.p61,
                 c: SmashiesCrypto.readLE64(next, at: 16) & SpliffConstants.p61
             )
+            rs.append(r)
             claim = a + (r * (b + (c * r)))
             seed = next
         }
@@ -336,6 +377,8 @@ public enum SpliffVerifier {
             throw SpliffVerifyError.sumcheckMismatch
         }
 
+        try checkOuter(statement, proof, rs)
+
         // 3. Verify terminal response bounds and cascade bridge targets
         let challengeSeed = proof.subdata(in: SpliffConstants.wireChallenge..<SpliffConstants.wireResponse)
         guard let z = unpackSigned22(
@@ -346,18 +389,16 @@ public enum SpliffVerifier {
             throw SpliffVerifyError.responseOutOfBounds
         }
 
-        let (_, targets) = bridge(statement, proof, u1Root, u2Root, term0, term1)
+        let (_, targets) = bridge(statement, proof, u1Root, u2Root, u3Root, term0, term1)
 
-        // 4. Partial NTT on sparse challenge c and 16-ring response z; reconstruct T and D4
+        // 4. Partial NTT on sparse challenge c and 16-ring response z; recover all rank and projection coefficients
         let cPoly = try expandSparseChallenge(seed32: challengeSeed)
         let cHat = PLSArithmetic.ntt(cPoly)
         let zHat = PLSArithmetic.nttAll(z)
 
         let bridge = evaluateBridge(zHat)
-        var d4 = [UInt32](repeating: 0, count: 4)
-        for j in 0..<4 {
-            let slotIdx = SpliffConstants.slotDeg * j
-            d4[j] = PLSArithmetic.sub(bridge[slotIdx], PLSArithmetic.mul(cHat[slotIdx], targets[j]))
+        let d = bridge.indices.map { i in
+            PLSArithmetic.sub(bridge[i], PLSArithmetic.mul(cHat[i], targets[i / C.slotDeg]))
         }
 
         let az = PLSArithmetic.matVec(key: PLSArithmetic.leafKey, v: zHat)
@@ -371,29 +412,30 @@ public enum SpliffVerifier {
             SpliffConstants.tagFsGauss,
             statement,
             proof.subdata(in: 0..<SpliffConstants.wireChallenge),
-            encodePLS(tVec),
-            encodePLS(d4)
+            rankDigest(tVec),
+            encodePLS(d)
         )
         guard SmashiesCrypto.constantTimeEqual(challengeSeed, expectedSeed) else {
             throw SpliffVerifyError.challengeMismatch
         }
     }
 
-    static func bridge(_ statement: Data, _ proof: Data, _ u1Root: [UInt32], _ u2Root: [UInt32],
+    static func bridge(_ statement: Data, _ proof: Data, _ u1Root: [UInt32], _ u2Root: [UInt32], _ u3Root: [UInt32],
                        _ term0: Fp3, _ term1: Fp3) -> (Data, [UInt32]) {
         let cascadeH = SmashiesCrypto.sha256Tagged(
             SpliffConstants.tagFsCascade,
             statement,
             proof.subdata(in: 0..<SpliffConstants.wireLeaf0)
         )
-        var targets = [UInt32](repeating: 0, count: 4)
+        var targets = [UInt32](repeating: 0, count: C.slotCount)
         let p = PLSArithmetic.pLS64
-        for j in 0..<4 {
+        for j in targets.indices {
             let term = (j % 2 == 0) ? term0 : term1
             let u1w = UInt64(u1Root[Int(cascadeH[j])])
-            let u2w = UInt64(u2Root[Int(cascadeH[4 + j])])
-            let hWord = UInt64(SmashiesCrypto.readLE32(cascadeH, at: 8 + 4 * j))
-            var x = (u1w + u2w + hWord) % p
+            let u2w = UInt64(u2Root[Int(cascadeH[8 + j])])
+            let u3w = UInt64(u3Root[Int(cascadeH[16 + j])])
+            let hWord = UInt64(SmashiesCrypto.readLE32(cascadeH, at: 4 * j))
+            var x = (u1w + u2w + u3w + hWord) % p
             x = (x + (term.a % p)) % p
             x = (x + 15 * (term.b % p)) % p
             x = (x + 225 * (term.c % p)) % p

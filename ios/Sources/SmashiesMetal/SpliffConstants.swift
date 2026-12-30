@@ -89,6 +89,7 @@ public enum SpliffConstants {
     public static let tagTeeAttest: UInt8 = 0x3C
     public static let tagFsU1: UInt8 = 0x41
     public static let tagFsU2: UInt8 = 0x42
+    public static let tagFsU3: UInt8 = 0x48
     public static let tagFsAlpha: UInt8 = 0x43
     public static let tagFsSumcheck: UInt8 = 0x44
     public static let tagFsCascade: UInt8 = 0x45
@@ -136,7 +137,7 @@ public enum SpliffConstants {
 
     public static let spendBytes = 73 + 32 + 4 + treeDepth * 128
     public static let witnessPrefixBytes = 64 + 2 * spendBytes + 2 * 73 + 185 + 32 + 24
-    public static let scratchLen = 41_216
+    public static let scratchLen = 96 + wireSize + 2_048
     public static let scratchRentEstimate: UInt64 = UInt64(scratchLen + 128) * 6_960
 
     public static let wireU1: Int = 8
@@ -144,10 +145,15 @@ public enum SpliffConstants {
     public static let wireRounds: Int = 13_896
     public static let wireTerminal: Int = 14_616
     public static let wireMask: Int = 14_664
-    public static let wireLeaf0: Int = 14_688
-    public static let wireChallenge: Int = 21_632
-    public static let wireResponse: Int = 21_664
-    public static let wireSize: Int = 32_928
+    public static let outerRounds = 12
+    public static let rootBytes = nsis * rootBits / 8
+    public static let wireU3 = wireMask + 24
+    public static let wireOuter = wireU3 + rootBytes
+    public static let wirePost = wireOuter + 48 * outerRounds
+    public static let wireLeaf0 = wirePost + 72
+    public static let wireChallenge = wireLeaf0 + rootBytes
+    public static let wireResponse = wireChallenge + 32
+    public static let wireSize = wireResponse + leafScalars * responseBits / 8
 
     // MARK: - DiversifiedStealth Wire Sizes
     public static let stealthDiversifierBytes: Int = 16

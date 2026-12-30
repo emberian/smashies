@@ -5,6 +5,7 @@ use smashies_keeper::{
     crank::{resume_crank, resume_matcher, Crank, Route},
     hex,
     http::Router,
+    pir,
     pir_server::{Epoch, Tachyon},
     sha,
     stealth::decapsulate,
@@ -31,6 +32,9 @@ const HELP: &str = "smashies-keeper
   tachyon-prove-gap SPENT NF_HEX
   stealth-unseal KEY CIPHERTEXT SECRET DIVERSIFIER
   serve --bind ADDRESS [--epoch ID ROOT EPOCH]... [--spent SPENT] [--inbox DIR]
+    [--notes ID FIRST PROGRAM VAULT ACCOUNT LEAVES RPC]...
+    [--page ID FIRST PROGRAM VAULT ACCOUNT RECORDS RPC]...
+    [--gaps WINDOW SHARD PROGRAM VAULT ACCOUNT SPENT RPC]...
 
 Keys, roots, leaf lists and spent lists are binary. Plans are unsigned v1 JSON.
 Use fresh output files. The server defaults to the local keeper-inbox directory.";
@@ -162,9 +166,49 @@ fn serve(bind: &str, mut options: &[String]) -> Result<()> {
     let mut inbox = Path::new("keeper-inbox");
     while !options.is_empty() {
         options = match options {
+            [flag, id, page, program, vault, account, file, url, tail @ ..]
+                if matches!(flag.as_str(), "--notes" | "--page" | "--gaps") =>
+            {
+                let id = id.parse()?;
+                let program = program.parse()?;
+                let account = account.parse()?;
+                let vault = vault.parse()?;
+                let data = pir::finalized_account(program, account, |q| post(url, q))?;
+                let (first, db) = if flag == "--page" {
+                    let first = page.parse()?;
+                    (
+                        first,
+                        pir::archived(fs::read(file)?, first, id, vault, account, &data)?,
+                    )
+                } else if flag == "--notes" {
+                    let first = page.parse()?;
+                    (
+                        first,
+                        pir::notes(&read_keys(file)?, first, id, vault, account, &data)?,
+                    )
+                } else {
+                    let shard = page.parse()?;
+                    if account != smashies_keeper::settlement::shard_address(program, vault, shard)
+                    {
+                        return Err("wrong shard account".into());
+                    }
+                    (
+                        pir::gap_selector(shard),
+                        pir::gaps(&read_keys(file)?, id, shard, vault, &data)?,
+                    )
+                };
+                if (first == 0 && router.epochs.contains_key(&id))
+                    || router.pages.insert((id, first), db).is_some()
+                {
+                    return Err("duplicate page".into());
+                }
+                tail
+            }
             [flag, id, root, path, tail @ ..] if flag == "--epoch" => {
                 let epoch = Epoch::load(digest(fs::read(root)?)?, fs::read(path)?)?;
-                if router.epochs.insert(id.parse()?, epoch).is_some() {
+                if router.pages.contains_key(&(id.parse()?, 0))
+                    || router.epochs.insert(id.parse()?, epoch).is_some()
+                {
                     return Err("duplicate epoch".into());
                 }
                 tail

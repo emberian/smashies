@@ -44,13 +44,15 @@ def SPLIFF_BLK_RINGS : Nat := 256
 def SPLIFF_BLK_DATA_RINGS : Nat := 250
 def SPLIFF_LEAF_RINGS : Nat := 16
 def SPLIFF_LEAF_SCALARS : Nat := SPLIFF_LEAF_RINGS * SPLIFF_RING_DEG -- 4,096
+def SPLIFF_OUTER_ROUNDS : Nat := 12
 def SPLIFF_LEAF_COLS : Nat := 1
 def SPLIFF_CHAL_WEIGHT : Nat := 23
 
 /-- Exact integer CDT radix-3 variance recurrence `v_0 = 64, v_{j+1} = 9 * v_j + 64` at Level 9. -/
-def cdtVariance : Nat → Nat
-  | 0 => 64
-  | n + 1 => 9 * cdtVariance n + 64
+def cdtVariance (n : Nat) := go n 64 where
+  go : Nat → Nat → Nat
+    | 0, v => v
+    | i+1, v => go i (9*v + 64)
 
 def SPLIFF_CDT_LEVEL : Nat := 9
 def SPLIFF_CDT_VAR : Nat := cdtVariance SPLIFF_CDT_LEVEL -- 27,894,275,200
@@ -97,6 +99,7 @@ def TAG_PERP_POS    : UInt8 := 0x36
 def TAG_PERP_STATE  : UInt8 := 0x37
 def TAG_FS_U1       : UInt8 := 0x41
 def TAG_FS_U2       : UInt8 := 0x42
+def TAG_FS_U3       : UInt8 := 0x48
 def TAG_FS_ALPHA    : UInt8 := 0x43
 def TAG_FS_SUMCHECK : UInt8 := 0x44
 def TAG_FS_CASCADE  : UInt8 := 0x45
@@ -119,6 +122,7 @@ def ACT_PERP_OPEN         : Nat := 12
 def ACT_PERP_SETTLE       : Nat := 13
 def ACT_PERP_EXPIRE       : Nat := 14
 def ACT_PROP_AMM          : Nat := 15
+def ACT_CROSS_MINI_PROP   : Nat := 16
 
 def PERP_LEASE_SLOTS : Nat := 60
 def PERP_MM_BPS : Nat := 500
@@ -172,9 +176,10 @@ theorem fold_error :
     romPerQueryGramError SPLIFF_K (2*SPLIFF_ALPHA_MAX+1) SPLIFF_TAU < Frac.twoNeg 104 ∧
     ¬ CertifiedStrictProfile smashiesGramParams := by decide
 
-private def falling (n : Nat) : Nat → Nat
-  | 0 => 1
-  | i+1 => (n-i) * falling n i
+private def falling (n k : Nat) := go k 1 where
+  go : Nat → Nat → Nat
+    | 0, acc => acc
+    | i+1, acc => go i ((n-i)*acc)
 
 theorem challenge_space :
     2^131 * falling SPLIFF_CHAL_WEIGHT SPLIFF_CHAL_WEIGHT <
@@ -186,7 +191,15 @@ theorem spliff_abi_arithmetic_sound :
     smashiesGramParams.q = P_LS ∧ smashiesGramParams.tau = 14 ∧
     SPLIFF_SHA_ROWS + SPLIFF_ARITH_ROWS = SPLIFF_M ∧
     2 * SPLIFF_M * ((SPLIFF_MAX_CONE_L1 * SPLIFF_Z_MAX) ^ 2 + SPLIFF_Z_MAX ^ 2) < P61 ∧
-    SPLIFF_Z_MAX ≤ (SPLIFF_RADIX ^ 4 - 1) / 2 ∧
+    SPLIFF_Z_MAX = 16256 ∧ SPLIFF_Z_MAX ≤ (SPLIFF_RADIX ^ 4 - 1) / 2 ∧
+    SPLIFF_LEAF_SCALARS = 2^SPLIFF_OUTER_ROUNDS ∧
+    SPLIFF_M = 8*SPLIFF_LEAF_SCALARS ∧
+    -- The projection and Gram dot products fit three quotient digits,
+    -- even when signed Euclidean division rounds down.
+    SPLIFF_K*1687*(SPLIFF_TAU*SPLIFF_ALPHA_MAX^2) ≤ 1687*P_LS ∧
+    SPLIFF_M*SPLIFF_K*(SPLIFF_TAU*SPLIFF_ALPHA_MAX^2)*
+      (SPLIFF_K*SPLIFF_TAU*SPLIFF_ALPHA_MAX^2 + SPLIFF_ALPHA_MAX) ≤ 1687*P61 ∧
+    2*1687+1 = SPLIFF_RADIX^3 ∧
     (P_LS - 1) / 2 ≤ (SPLIFF_RADIX ^ SPLIFF_PB_DIGITS - 1) / 2 ∧
     3 * (2 ^ 64 - 1) < 2 ^ 66 ∧
     (2 ^ 64 - 1) ^ 2 < 2 ^ 128 ∧

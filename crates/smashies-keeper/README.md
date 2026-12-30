@@ -18,7 +18,7 @@ The tests use Node for the browser comparison and hashing the local CLI. They ca
 
 ## Plan or resume
 
-Pass a version-1 `.smashrelay` containing only `version`, `statement` and `proof`. The latter two are lowercase hex for the 288-byte statement and 32,928-byte proof. Check the proof with `smashies-cli verify-proof-relay` before funding a run. Parsing only checks the envelope and frame structure. Never upload a private witness, policy or viewing key.
+Pass a version-1 `.smashrelay` containing only `version`, `statement` and `proof`. The latter two are lowercase hex for the 288-byte statement and 40,520-byte proof. Check the proof with `smashies-cli verify-proof-relay` before funding a run. Parsing only checks the envelope and frame structure. Never upload a private witness, policy or viewing key.
 
 ```sh
 "$keeper" crank-plan job.smashrelay route.json --rent "$SCRATCH_RENT" > templates.json
@@ -61,7 +61,7 @@ Omit `payload` for empty instruction tails. Otherwise supply just the bytes afte
 
 Include `pyth` for 5, 7, 10–15 and priced 2, 3, 4, 6, 8, 9. A cross needs the other party's independently prepared receipt and signature. A custom PropVault start adds the read-only registered vault before the optional System Program. Its policy, registry and sealed matcher digests must agree. Use a free kind-2 uploader PDA to install the matcher. The planner checks row boundaries against the guest, prefunds rent, continues contiguous writes and resumes 512-row validation from the page hash field.
 
-Offline planning assumes fresh scratch and ready shared pages. Pass rent for 41,216 bytes in lamports. `packets[].unsigned` is base64 SIMD-0296 v1 with zero signature slots and a 4,096-byte signed limit. Zero-blockhash templates require a new blockhash before signing. Supply `--hashes FILE` after rent for one base58 recent blockhash per line in transaction order. Duplicate messages are rejected in this mode.
+Offline planning assumes fresh scratch and ready shared pages. Pass rent for 42,664 bytes in lamports. `packets[].unsigned` is base64 SIMD-0296 v1 with zero signature slots and a 4,096-byte signed limit. Zero-blockhash templates require a new blockhash before signing. Supply `--hashes FILE` after rent for one base58 recent blockhash per line in transaction order. Duplicate messages are rejected in this mode.
 
 RPC mode uses curl for read-only JSON-RPC at confirmed commitment. Choose a trusted endpoint. Only `next` carries a recent blockhash. Verify its expiry, sign externally, confirm and replan after each submission. Repeated continuations need distinct recent blockhashes. No network signing, system deployment or cluster feature activation is assumed.
 
@@ -79,9 +79,9 @@ Settlement refunds scratch and receipt automatically. `Spent` means both records
 
 `Policy::evaluate` selects a Limit or OCO branch, schedules a DCA successor, or calculates marked equity using signed funding, rounded gross notional and the 500 bps maintenance rule. Heartbeats extend to slot + 60. Expiry starts strictly after maturity. Set the policy window to cover the intended expiry. Use a new job with the updated generation, remaining slices or lease after a successful transition. The prover still checks private amounts, beneficiary, slippage and openings.
 
-For local enclave jobs, verify the platform evidence and freshness challenge in an implementation of `QuoteVerifier`. Both local and registered jobs bind the platform, expected image and derived address with `SHA256(0x3c || platformLE8 || measurement48 || address2096)`. Pass the same platform ID (1–3) and 48-byte measurement to `Bundle::seal` and `Runner::attest`. Recreate any local bundles sealed without the platform word. `Runner::attest` requires the verifier to succeed. A test verifier exercises the boundary. Hardware verification, key protection, rollback resistance and trusted inputs remain the host's responsibility.
+For [attested jobs](../../docs/guide/TEE_ATTESTATION.md), create a `tee::Challenge`, send the nonce and load the operator’s response. Read the account with `tee::registered_node`, then call `RegisteredNode::verify_quote` with your independent image and TCB policy. A successful check yields a `VerifiedKeeper`. Use `seal_minismash` for a recipient-encrypted opening. Inside the enclave use `Runner::from_registered` and `Runner::with_minismash` to process it. Offline validation with alternate trust anchors cannot authorize delegation.
 
-`Bundle::seal` delivers a fresh random 32-byte secret with the 3,088-byte stealth ciphertext. Its local AES-256-GCM-SIV envelope uses a fresh 12-byte nonce and the binding as associated data. Plaintext is a little-endian u32 policy length, JSON policy and opaque job bytes. Keep execution and the `Runner::tick` callback inside the measured process. Only invoke the prover on a qualifying observation. Export only the resulting public relay. This wrapper is independent of the existing relay wire. Avoid logging secrets or accepting arbitrary host-supplied hypothetical prices. Timing can disclose eligibility.
+`Bundle::seal_registered` delivers a fresh random 32-byte secret with the 3,088-byte stealth ciphertext. Its local AES-256-GCM-SIV envelope uses a fresh 12-byte nonce and the binding as associated data. Plaintext is a little-endian u32 policy length, JSON policy and opaque job bytes. Keep execution and the `Runner::tick` callback inside the measured process. Only invoke the prover on a qualifying observation. Export only the resulting public relay. This wrapper is independent of the existing relay wire. Avoid logging secrets or accepting arbitrary host-supplied hypothetical prices. Timing can disclose eligibility.
 
 ## Private sync and HTTP
 
@@ -99,8 +99,22 @@ Files are binary. Use exactly 256 concatenated 32-byte commitments and any numbe
 |---|---|
 | GET `/health` | JSON availability |
 | GET `/epoch/7` | 401,408 bytes, 256 records of 1,568 bytes each |
-| POST `/pir-query` | Binary masked response described below |
+| POST `/pir/epoch` | Seeded, cached hint for one page |
+| POST `/pir/query` | 1,965-byte cached reply or 4,229-byte stateless note reply |
+| POST `/pir-query` | Legacy full-polynomial response described below |
 | GET `/tachyon-gap/<nf_hex>` | JSON root, depth, index, 33-byte little-endian lo and hi, bottom-up sibling hashes. HTTP 409 for a spent key. This direct lookup reveals the key. |
 | POST `/relay` | Strict public relay JSON. HTTP 202 after idempotent local publication under its content digest. No signing or execution. |
 
-POST requests require Content-Length. The local PIR transport uses little-endian u64 epoch ID, one rotation byte, then setup polynomials a and b and the masked query. Each polynomial is 256 canonical little-endian u32 residues. Each of 1,568 responses has the full polynomial u = row × a and one u32 value = row · query − (row × b)[rotation] modulo P_LS. Use fresh client randomness and never reuse a rotation under the same setup. Keep the index, secret and mask client-side. Authenticate the recovered record with `verify_shard`. The direct epoch endpoint serves the identical packed bytes used by Lean and the browser.
+For a live snapshot, use one or more of the following `serve` options. Supply base58 addresses, a trusted RPC URL, and binary records in ledger order. The keeper checks account ownership and finalized roots before listening. The wallet checks the account again through its own RPC.
+
+```sh
+"$keeper" serve --bind 127.0.0.1:8787 \
+  --notes "$ID" "$FIRST" "$PROGRAM" "$VAULT" "$ACCOUNT" leaves.bin "$RPC" \
+  --gaps "$WINDOW" "$SHARD" "$PROGRAM" "$VAULT" "$GAP_ACCOUNT" active-spends.bin "$RPC"
+```
+
+For notes, `FIRST` is a multiple of 256 and `leaves.bin` starts at leaf zero of the tree. The account is the vault or a sealed epoch. Include all leaves up to the intended root so every upper sibling can be built. For a large archive use `--page ID FIRST PROGRAM VAULT ACCOUNT RECORDS RPC` with 256 complete records in a 401,408-byte file. This checks all paths at their global indices without loading the full tree. For gaps, supply the active window's chronological nullifiers for a single shard, up to 255. Each pair of epoch and page or window and shard must be unique on this listener. Restart with a fresh snapshot when the root changes. The keeper does not continuously index chain events.
+
+The [frame specification](../../docs/guide/MARKETS_AND_PRIVATE_SYNC.md#epochpir-and-local-verification) lists setup and online costs. Use `smashies-cli pir-reply records.epoch query.bin reply.bin` for a reference response to a cached query. With the debug keeper built, `node web/test/verify_pir.mjs --swift` exercises the Privacy tab and native transport using local Chromium, a real keeper, and simulated RPC accounts.
+
+POST requests require Content-Length. The legacy PIR transport uses little-endian u64 epoch ID, one rotation byte, then setup polynomials a and b and the masked query. Each polynomial is 256 canonical little-endian u32 residues. Each of 1,568 responses has the full polynomial u = row × a and one u32 value = row · query − (row × b)[rotation] modulo P_LS. Use fresh client randomness and never reuse a rotation under the same setup. Keep the index, secret and mask client-side. Authenticate the recovered record with `verify_shard`. The direct epoch endpoint serves the identical packed bytes used by Lean and the browser.

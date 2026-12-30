@@ -4,42 +4,24 @@ import Foundation
 @available(iOS 18, macOS 15, *)
 extension SmashiesProver {
     private func foldStripes(
-        _ z: [Int16], _ meta: [Int8], _ bank: [Int8],
-        _ h: Data, _ targets: [UInt32], _ seed: Data
-    ) throws -> [Int32] {
-        let length = 10 * C.ringDeg
-        let total = 4 * z.count + meta.count + bank.count
-        let weights = PLSArithmetic.randomSmall(seed: h + Data([0]), count: (total + length - 1) / length, base: 3)
-        var coeff = [Int32](repeating: 0, count: length)
-        // Stream the column-major digits directly into the ten folded rings.
-        var pos = 0
-        func push(_ digit: Int32) {
-            coeff[pos % length] += weights[pos / length] * digit
-            pos += 1
+        _ digits: [Int8], _ h: Data, _ targets: [UInt32], _ seed: Data
+    ) -> [Int32] {
+        let length = C.leafScalars
+        let weights = PLSArithmetic.randomSmall(
+            seed: h + Data([0]), count: (digits.count + length - 1) / length, base: 3)
+        var coeff = [Int32](repeating: 0, count: length - 1536)
+        coeff += PLSArithmetic.randomSmall(seed: seed + Data([0]), count: 1536, base: C.radix)
+        for pos in digits.indices {
+            coeff[pos % length] += weights[pos / length] * Int32(digits[pos])
         }
-        for k in 0..<C.spliffTau {
-            for row in 0..<C.spliffM {
-                var x = Int32(z[14 * row + k])
-                try requireProof(abs(x) <= C.zMax, "folded coefficient")
-                for _ in 0..<4 {
-                    let r = (x + 7) % 15
-                    let d = r + ((r >> 31) & 15) - 7
-                    push(d)
-                    x = (x - d) / 15
-                }
-            }
-        }
-        for digit in meta { push(Int32(digit)) }
-        for digit in bank { push(Int32(digit)) }
         let current = SpliffVerifier.evaluateBridge(PLSArithmetic.nttAll(coeff))
         var delta = [UInt32](repeating: 0, count: 256)
-        for i in 0..<128 {
+        for i in 0..<C.ringDeg {
             delta[i] = PLSArithmetic.sub(i % 32 == 0 ? targets[i / 32] : 0, current[i])
         }
         for (k, x) in PLSArithmetic.ntt(delta, inverse: true).enumerated() {
             for (i, d) in PLSArithmetic.balancedDigits15(x).enumerated() { coeff[256 * i + k] += d }
         }
-        coeff += PLSArithmetic.randomSmall(seed: seed + Data([0]), count: 1536, base: 15)
         return coeff
     }
 
@@ -91,14 +73,14 @@ extension SmashiesProver {
     }
 
     func openLeaf(
-        _ statement: Data, _ proof: inout Data, _ seed: Data, _ z: [Int16],
-        _ meta: [Int8], _ bank: [Int8], _ h: Data, _ targets: [UInt32],
+        _ statement: Data, _ proof: inout Data, _ seed: Data, _ digits: [Int8],
+        _ h: Data, _ targets: [UInt32],
         _ cuts: [UInt128]
     ) throws -> Int {
-        let coeff = try foldStripes(z, meta, bank, h, targets, H.sha256(seed, Data([3])))
+        let coeff = foldStripes(digits, h, targets, H.sha256(seed, Data([3])))
         let values = PLSArithmetic.nttAll(coeff)
         let bridge = SpliffVerifier.evaluateBridge(values)
-        for i in 0..<128 {
+        for i in 0..<C.ringDeg {
             try requireProof(bridge[i] == (i % 32 == 0 ? targets[i / 32] : 0), "bridge correction")
         }
         let key = PLSArithmetic.leafKey
@@ -112,7 +94,7 @@ extension SmashiesProver {
             let t = PLSArithmetic.matVec(key: key, v: mask)
             let challenge = H.sha256Tagged(
                 C.tagFsGauss, statement, proof,
-                SpliffVerifier.encodePLS(t), SpliffVerifier.encodePLS([d[0], d[32], d[64], d[96]]))
+                SpliffVerifier.rankDigest(t), SpliffVerifier.encodePLS(d))
             guard let c = try? SpliffVerifier.expandSparseChallenge(seed32: challenge) else { continue }
             var response = y
             for k in c.indices where c[k] != 0 {

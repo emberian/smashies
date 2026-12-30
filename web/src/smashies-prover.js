@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// SPLF research transcript. The bridge checks four linear projections. It
+// SPLF research transcript. The bridge checks one full ring projection. It
 // does not establish the full private relation or authorize spending.
 import * as C from './constants.js';
 import {turboEnabled,scratch} from '../wasm/turbo.js';
 import {initial,roundK,concat,hex,unhex,le,sha,shortHash,random,check,utf8,un64} from './bytes.js';
-import {magic,decodeStatement,asKey,decodeWitness,checkWitness} from './spliff-wire.js';
+import {magic,checkProofFrame,decodeStatement,asKey,decodeWitness,checkWitness} from './spliff-wire.js';
 import {ntt,commitDigits,matVec,mul,add,sub,m61,fpEq,fpAdd,fpMul,fpSub,normOK,digits,
   sampleLevel9,entropyBytes,acceptShift} from './spliff-field.js';
 import {parseCone,buildTrace,gram,fold,packColumns,popcount32} from './spliff-cone.js';
@@ -13,10 +13,10 @@ const {P_LS:P,SPLIFF_SLOT_DEG:D,P61,SPLIFF_RING_DEG:N,SPLIFF_NSIS:R,SPLIFF_LEAF_
   SPLIFF_BLK_RINGS:BLOCK,SPLIFF_K:K,SPLIFF_TAU:TAU,SPLIFF_M:M,
   SPLIFF_Z_MAX:ZMAX,SPLIFF_DIGIT_BOUND:BOUND,SPLIFF_RADIX:RADIX}=C;
 const {WIRE_U1:u1,WIRE_U2:u2,WIRE_ROUNDS:rounds,WIRE_TERMINAL:pair,
-  WIRE_MASK:mask,WIRE_LEAF0:leaf0,WIRE_CHALLENGE:seedOff,
+  WIRE_MASK:mask,WIRE_U3:u3,WIRE_OUTER:outer,WIRE_POST:post,WIRE_LEAF0:leaf0,WIRE_CHALLENGE:seedOff,
   WIRE_RESPONSE:zOff}=C;
 export const PROOF_BYTES=C.WIRE_SIZE;
-export const offsets=Object.freeze({u1,u2,rounds,pair,mask,leaf0,seedOff,zOff});
+export const offsets=Object.freeze({u1,u2,rounds,pair,mask,u3,outer,post,leaf0,seedOff,zOff});
 const view=b=>new DataView(b.buffer,b.byteOffset,b.length);
 const zero3=[0n,0n,0n];
 
@@ -146,10 +146,10 @@ function roundChallenge(seed,round) {
 }
 function bridge(statement,proof,data) {
   const h=sha([C.TAG_FS_CASCADE],statement,proof.subarray(0,leaf0));
-  const a=readRoot(proof,u1),b=readRoot(proof,u2);
-  const targets=Int32Array.from({length:4},(_,j)=>{
+  const a=readRoot(proof,u1),b=readRoot(proof,u2),d=readRoot(proof,u3);
+  const targets=Int32Array.from({length:C.SPLIFF_SLOT_COUNT},(_,j)=>{
     const terminal=readFp(data,pair+(j%2)*24);
-    let x=BigInt(a[h[j]]+b[h[4+j]]+view(h).getUint32(8+4*j,true));
+    let x=BigInt(a[h[j]]+b[h[8+j]]+d[h[16+j]]+view(h).getUint32(4*j,true));
     for (let i=0;i<3;i++) x+=terminal[i]*BigInt(RADIX)**BigInt(i);
     return Number(x%BigInt(P));
   });
@@ -157,25 +157,46 @@ function bridge(statement,proof,data) {
 }
 function evaluateBridge(values) {
   const out=new Int32Array(N);
-  for (let i=9;i>=0;i--) for (let k=0;k<N;k++)
+  for (let i=L-1;i>=0;i--) for (let k=0;k<N;k++)
     out[k]=add(mul(out[k],RADIX),values[i*N+k]);
   return out;
 }
-function gaussianSeed(statement,proof,t,d4) {
-  return sha([C.TAG_FS_GAUSS],statement,proof.subarray(0,seedOff),encodePLS(t),encodePLS(d4));
+function gaussianSeed(statement,proof,t,d) {
+  const words=encodePLS(t);
+  let acc=new Uint8Array(32);
+  for (const start of [0,1024,3072,5120])
+    acc=sha(acc,words.subarray(start,start+(start===0?1024:2048)));
+  return sha([C.TAG_FS_GAUSS],statement,proof.subarray(0,seedOff),acc,encodePLS(d));
 }
 
+const one3=[1n,0n,0n];
+const batch3=(beta,x,y,m)=>fpAdd(x,fpMul(beta,fpAdd(y,fpMul(beta,m))));
+const outerSeed=(s,p)=>sha([C.TAG_FS_U3],s,p.subarray(0,outer));
 function verifyRounds(statement,proof,data) {
-  let claim=zero3,seed=firstChallenge(statement,proof);
-  for (let pos=rounds;pos<pair;pos+=48) {
-    const a=readFp(data,pos),c=readFp(data,pos+24);
-    const b=fpSub(fpSub(claim,fpAdd(a,a)),c);
-    const {next,r}=roundChallenge(seed,proof.subarray(pos,pos+48));
-    claim=fpAdd(a,fpMul(r,fpAdd(b,fpMul(c,r))));
-    seed=next;
+  function replay(seed,claim,start,end) {
+    const rs=[];
+    for (let pos=start;pos<end;pos+=48) {
+      const a=readFp(data,pos),c=readFp(data,pos+24);
+      const b=fpSub(fpSub(claim,fpAdd(a,a)),c);
+      const {next,r}=roundChallenge(seed,proof.subarray(pos,pos+48));
+      claim=fpAdd(a,fpMul(r,fpAdd(b,fpMul(c,r))));
+      seed=next;
+      rs.push(r);
+    }
+    return {claim,rs};
   }
+  const first=replay(firstChallenge(statement,proof),zero3,rounds,pair);
   const final=fpMul(readFp(data,pair),readFp(data,pair+24));
-  check(fpEq(claim,fpAdd(final,readFp(data,mask))),'Inconsistent terminal evaluation');
+  check(fpEq(first.claim,fpAdd(final,readFp(data,mask))),'Inconsistent terminal evaluation');
+  const seed=outerSeed(statement,proof),beta=fpChallenge(seed);
+  const batch=pos=>batch3(beta,readFp(data,pos),readFp(data,pos+24),readFp(data,pos+48));
+  const second=replay(seed,batch(pair),outer,post);
+  let eq=one3;
+  for (const [i,t] of second.rs.entries()) {
+    const r=first.rs[i];
+    eq=fpMul(eq,fpAdd(fpMul(t,r),fpMul(fpSub(one3,t),fpSub(one3,r))));
+  }
+  check(fpEq(second.claim,fpMul(eq,batch(post))),'Inconsistent outer evaluation');
 }
 function verifyTerminal(statement,proof,data) {
   const seed=proof.subarray(seedOff,zOff);
@@ -184,18 +205,17 @@ function verifyTerminal(statement,proof,data) {
   const {targets}=bridge(statement,proof,data);
   const leaf=readRoot(proof,leaf0),c=ntt(challenge(seed)),Z=nttAll(z);
   const b=evaluateBridge(Z);
-  const d4=targets.map((target,j)=>sub(b[D*j],mul(c[D*j],target)));
+  const d=b.map((x,i)=>sub(x,mul(c[i],targets[i>>>5])));
   leafKey??=deriveKey('A_leaf',L);
   const t=matVec(leafKey,Z),product=matVec(leaf,c);
   for (let i=0;i<R;i++) t[i]=sub(t[i],product[i]);
-  const expected=gaussianSeed(statement,proof,t,d4);
+  const expected=gaussianSeed(statement,proof,t,d);
   check(seed.every((x,i)=>x===expected[i]),'Challenge mismatch');
 }
 export function verifySpliff(statement,proof) {
   try {
     decodeStatement(statement);
-    check(proof instanceof Uint8Array && proof.length===PROOF_BYTES &&
-      magic.every((x,i)=>x===proof[i]) && !(proof[5]|proof[6]|proof[7]));
+    checkProofFrame(proof);
     const data=view(proof);
     verifyRounds(statement,proof,data);
     verifyTerminal(statement,proof,data);
@@ -242,7 +262,8 @@ export function blockCommit(values,seed) {
   return commitDigits(blockKey,data,beginRing*N,endRing*N);
 }
 function foldStripes(stripes,{h,targets},seed) {
-  const n=10*N,coeff=new Int32Array(S);
+  const n=S,coeff=new Int32Array(S);
+  coeff.set(randomSmall(concat(seed,[0]),6*N,RADIX),S-6*N);
   const weights=randomSmall(concat(h,[0]),Math.ceil(stripes.length/n),3);
   for (let k=0;k<weights.length;k++) {
     const weight=weights[k];
@@ -250,8 +271,7 @@ function foldStripes(stripes,{h,targets},seed) {
     const start=n*k,count=Math.min(n,stripes.length-start);
     for (let i=0;i<count;i++) coeff[i]+=weight*stripes[start+i];
   }
-  // Correct all coefficients of the four selected slots. The other
-  // four slots get a zero delta. Decompose only after inverse NTT.
+  // Apply the public ring target before signing the leaf.
   const current=evaluateBridge(nttAll(coeff.subarray(0,n))),delta=new Int32Array(N);
   for (let j=0;j<targets.length;j++) for (let k=0;k<D;k++)
     delta[j*D+k]=sub(k===0 ? targets[j] : 0,current[j*D+k]);
@@ -260,7 +280,7 @@ function foldStripes(stripes,{h,targets},seed) {
     const ds=digits(corrections[k]);
     for (let i=0;i<ds.length;i++) coeff[i*N+k]+=ds[i];
   }
-  coeff.set(randomSmall(concat(seed,[0]),S-n,RADIX),n);
+
   return coeff;
 }
 // Add v*c in Z[X]/(X^256+1), independently for each of the 16 rings.
@@ -278,14 +298,13 @@ function openLeaf(statement,proof,stripes,master,noise) {
   const constraints=bridge(statement,proof,view(proof));
   const coeff=foldStripes(stripes,constraints,sha(master,[3]));
   const values=nttAll(coeff),b=evaluateBridge(values);
-  for (let j=0;j<4;j++) for (let k=0;k<D;k++)
+  for (let j=0;j<constraints.targets.length;j++) for (let k=0;k<D;k++)
     check(b[D*j+k]===(k===0 ? constraints.targets[j] : 0),'Bridge correction mismatch');
   packFixed(proof,leaf0,matVec(leafKey,values),C.SPLIFF_ROOT_BITS);
   for (let attempt=0;attempt<128;attempt++) {
     const y=noise[attempt]??sampleLevel9(stream(sha(master,[4],le(attempt)),entropyBytes));
     const maskValues=nttAll(y),d=evaluateBridge(maskValues);
-    const d4=Int32Array.of(d[0],d[D],d[2*D],d[3*D]);
-    const challengeBytes=gaussianSeed(statement,proof,matVec(leafKey,maskValues),d4),z=y.slice();
+    const challengeBytes=gaussianSeed(statement,proof,matVec(leafKey,maskValues),d),z=y.slice();
     shiftBy(z,coeff,challenge(challengeBytes));
     const u=view(sha(master,[5],le(attempt)));
     if (!acceptShift(y,z,u.getBigUint64(0,true)+(u.getBigUint64(8,true)<<64n))) continue;
@@ -331,7 +350,7 @@ function* commitLayer(values,seed,layers,used=values.length) {
   for (const root of roots) for (const x of root) pos=pushDigits(out,pos,x-((((P>>>1)-x)>>31)&P),8);
   return out;
 }
-function* witnessRoot(columns,bank,seed,scheduled,batch) {
+function packedWitness(columns) {
   const packed=new Int8Array(Math.ceil(K*M/3));
   let triplet=0,n=0,k=0;
   for (const word of columns) for (let i=0;i<32;i++) {
@@ -339,8 +358,11 @@ function* witnessRoot(columns,bank,seed,scheduled,batch) {
     if (++n===3) {packed[k++]=triplet;triplet=0;n=0;}
   }
   if (n) packed[k]=triplet;
+  return packed;
+}
+function* columnRoot(packed,bank,seed,used,batch) {
   const layers=batch?[]:null;
-  const a=yield* commitLayer(packed,concat(seed,[0]),layers,Math.ceil(scheduled*M/3));
+  const a=yield* commitLayer(packed,concat(seed,[0]),layers,used);
   const b=yield* commitLayer(a,concat(seed,[1]),layers);
   const c=yield* commitLayer(b,concat(seed,[2]),layers);
   const merged=new Int8Array(c.length+bank.length);
@@ -549,7 +571,7 @@ function collapseTiles(xs,weights) {
   return out;
 }
 function proveRounds(proof,seed,z,weights,g,y,j,masks,used) {
-  const data=view(proof);
+  const data=view(proof),rs=[];
   const rho=randomSmall(concat(seed,[0]),TAU,255),sigma=randomSmall(concat(seed,[1]),TAU,255);
   const lambda=randomSmall(concat(seed,[2]),1,255)[0];
   const u=combine(weights,rho), v=combine(weights,sigma);
@@ -591,7 +613,7 @@ function proveRounds(proof,seed,z,weights,g,y,j,masks,used) {
     const pos=rounds+round*48;
     writeFp(data,pos,a);writeFp(data,pos+24,c);
     const {next,r}=roundChallenge(seed,proof.subarray(pos,pos+48));
-    seed=next;
+    seed=next;rs.push(r);
     expected=fpAdd(a,fpMul(r,fpAdd(b,fpMul(c,r))));
     correction=fpAdd(carry,fpAdd(fpMul(m,fpSub(fpAdd(r,r),one)),fpMul(n,fpSub(fpMul(r,r),r))));
     if (width>1) {
@@ -609,6 +631,90 @@ function proveRounds(proof,seed,z,weights,g,y,j,masks,used) {
   const xEnd=fpAdd(x[0],masks[30]),yEnd=fpAdd(ry[0],masks[31]);
   writeFp(data,pair,xEnd);writeFp(data,pair+24,yEnd);
   writeFp(data,mask,fpSub(expected,fpMul(xEnd,yEnd)));
+  return {rs,xs,ys,correction,u,claim};
+}
+
+function foldedDigits(z,y,{u,claim},pads) {
+  const stripes=new Int8Array(z.length*4+3*257+48*pads.length);
+  if (turboEnabled && M===32768 && TAU===14 && RADIX===15 && ZMAX<=25312) {
+    scratch(z.byteLength+4*z.length,(kernel,put,bytes,base)=>{
+      const off=base+z.byteLength;
+      check(!kernel.stripes(put(z),off,ZMAX),'Folded coefficient out of bounds');
+      stripes.set(new Int8Array(bytes.buffer,off,4*z.length));
+    });
+  } else for (let i=0,p=0;i<M;i++) for (let k=0;k<TAU;k++) {
+    const x=z[p++];
+    check(Math.abs(x)<=ZMAX,'Folded coefficient out of bounds');
+    pushDigits(stripes,4*(k*M+i),x,4);
+  }
+
+  let pos=4*z.length;
+  for (let i=0;i<256;i++) {
+    let dot=0;
+    for (let k=0;k<K;k++) dot+=y[k*256+i]*u[k];
+    pos=pushDigits(stripes,pos,Math.floor(dot/P),3);
+  }
+  pos=pushDigits(stripes,pos,Number((claim-m61(claim))/P61),3);
+  for (const pad of pads) pos=pushFp(stripes,pos,pad);
+  check(pos===stripes.length);
+  return stripes;
+}
+
+function proveOuter(statement,proof,{rs,xs,ys,correction},masks,pads) {
+  const data=view(proof),l=masks[30],r=masks[31];
+  let seed=outerSeed(statement,proof);
+  const beta=fpChallenge(seed);
+  let expected=batch3(beta,readFp(data,pair),readFp(data,pair+24),readFp(data,mask));
+  function weights(point) {
+    let w=[one3];
+    for (const t of point) {
+      const high=w.map(x=>fpMul(x,t));
+      w=w.map((x,i)=>fpSub(x,high[i])).concat(high);
+    }
+    return w;
+  }
+  const count=C.SPLIFF_OUTER_ROUNDS;
+  function pad(offset) {
+    let w=[zero3];
+    for (let j=0;j<count;j++) {
+      const a=pads[offset+j],b=fpMul(a,rs[j]);
+      w=w.map(x=>fpSub(x,b));
+      w=w.concat(w.map(x=>fpAdd(x,a)));
+    }
+    return w;
+  }
+  const high=weights(rs.slice(count)),w=weights(rs.slice(0,count));
+  const x=pad(0),y=pad(count),m=pad(2*count),f=[];
+  for (let i=0;i<S;i++) {
+    let u=zero3,v=zero3;
+    for (let k=0;k<high.length;k++) {
+      const index=k*S+i;
+      u=fpAdd(u,high[k].map(t=>m61(t*BigInt(xs[index]))));
+      v=fpAdd(v,high[k].map(t=>m61(t*BigInt(ys[index]))));
+    }
+    x[i]=fpAdd(x[i],fpAdd(u,l));
+    y[i]=fpAdd(y[i],fpAdd(v,r));
+    m[i]=fpSub(fpAdd(m[i],correction),fpAdd(fpMul(l,v),fpAdd(fpMul(r,u),fpMul(l,r))));
+    f.push(batch3(beta,x[i],y[i],m[i]));
+  }
+  for (let pos=outer,n=S;pos<post;pos+=48,n>>>=1) {
+    let a=zero3,b=zero3,c=zero3;
+    for (let i=0;i<n;i+=2) {
+      const du=fpSub(w[i+1],w[i]),dv=fpSub(f[i+1],f[i]);
+      a=fpAdd(a,fpMul(w[i],f[i]));
+      b=fpAdd(b,fpAdd(fpMul(du,f[i]),fpMul(w[i],dv)));
+      c=fpAdd(c,fpMul(du,dv));
+    }
+    check(fpEq(fpAdd(fpAdd(a,a),fpAdd(b,c)),expected),'Outer endpoint mismatch');
+    writeFp(data,pos,a);writeFp(data,pos+24,c);
+    const {next,r:t}=roundChallenge(seed,proof.subarray(pos,pos+48));
+    seed=next;
+    expected=fpAdd(a,fpMul(t,fpAdd(b,fpMul(c,t))));
+    for (const col of [x,y,m,w,f]) for (let i=0;i<n;i+=2)
+      col[i>>>1]=fpAdd(col[i],fpMul(t,fpSub(col[i+1],col[i])));
+  }
+  check(fpEq(fpMul(w[0],batch3(beta,x[0],y[0],m[0])),expected),'Outer terminal mismatch');
+  writeFp(data,post,x[0]);writeFp(data,post+24,y[0]);writeFp(data,post+48,m[0]);
 }
 
 // An explicit seed is for reproducible compatibility tests only. The
@@ -624,7 +730,8 @@ function* transcript(statement,witness,seed,workerCount,batch=false) {
   const masks=Array.from({length:32},(_,i)=>fpChallenge(sha(seed,[1],le(i))));
   const bank=new Int8Array(32*48);
   masks.forEach((x,i)=>pushFp(bank,i*48,x));
-  packFixed(proof,u1,yield* witnessRoot(packed,bank,sha(seed,[0]),trace.scheduled,batch),C.SPLIFF_ROOT_BITS);
+  const bits=packedWitness(packed);
+  packFixed(proof,u1,yield* columnRoot(bits,bank,sha(seed,[0]),Math.ceil(trace.scheduled*M/3),batch),C.SPLIFF_ROOT_BITS);
   const t=sha([C.TAG_FS_U1],statement,proof.subarray(0,u2));
   const g=gram(trace.v,trace.scheduled),{j,y}=yield* bin1Projection(t,packed,workerCount,trace.scheduled);
   const meta=metadata(g,y,trace,fpChallenge(sha(t,[1])));
@@ -634,20 +741,15 @@ function* transcript(statement,witness,seed,workerCount,batch=false) {
   packFixed(proof,u2,root,C.SPLIFF_ROOT_BITS);
   const h=firstChallenge(statement,proof),weights=alpha(h);
   const z=batch ? yield {rows:trace.w,weights,scheduled:trace.scheduled} : fold(trace.w,weights,trace.scheduled);
-  proveRounds(proof,h,z,weights,g,y,j,masks,trace.used);
-  const stripes=new Int8Array(z.length*4+meta.length+bank.length);
-  if (turboEnabled && M===32768 && TAU===14 && RADIX===15 && ZMAX<=25312) {
-    scratch(z.byteLength+4*z.length,(kernel,put,bytes,base)=>{
-      const off=base+z.byteLength;
-      check(!kernel.stripes(put(z),off,ZMAX),'Folded coefficient out of bounds');
-      stripes.set(new Int8Array(bytes.buffer,off,4*z.length));
-    });
-  } else for (let i=0,p=0;i<M;i++) for (let k=0;k<TAU;k++) {
-    const x=z[p++];
-    check(Math.abs(x)<=ZMAX,'Folded coefficient out of bounds');
-    pushDigits(stripes,4*(k*M+i),x,4);
-  }
-  stripes.set(meta,z.length*4);stripes.set(bank,z.length*4+meta.length);
+  const first=proveRounds(proof,h,z,weights,g,y,j,masks,trace.used);
+  const pads=Array.from({length:36},(_,i)=>fpChallenge(sha(seed,[8],le(i))));
+  const digits=foldedDigits(z,y,first,pads);
+  const third=yield* columnRoot(digits,new Int8Array(0),sha(seed,[9]),digits.length,batch);
+  packFixed(proof,u3,third,C.SPLIFF_ROOT_BITS);
+  proveOuter(statement,proof,first,masks,pads);
+  const stripes=new Int8Array(digits.length+meta.length+bank.length+bits.length);
+  let pos=0;
+  for (const values of [digits,meta,bank,bits]) {stripes.set(values,pos);pos+=values.length;}
   const noise=yield [];
   openLeaf(statement,proof,stripes,seed,noise);
   return proof;

@@ -30,9 +30,7 @@ def commitLayer (data : Array Int) (seed : ByteArray) (used := data.size) : Arra
     for x in u do out := pushDigits out (centered x) 8
   return out
 
-/-- Reduce 22 chunks to five children, then two before adding the mask bank.
-    Three bits per data coefficient. Each child residue occupies eight digits. -/
-def witnessRoot (tr : Trace) (bank : Array Int) (seed : ByteArray) : ByteArray := Id.run do
+def packedWitness (tr : Trace) : Array Int := Id.run do
   let mut data := Array.emptyWithCapacity ((SPLIFF_K*SPLIFF_M+2)/3)
   let mut x := 0
   let mut n := 0
@@ -45,10 +43,15 @@ def witnessRoot (tr : Trace) (bank : Array Int) (seed : ByteArray) : ByteArray :
         x := 0
         n := 0
   if n != 0 then data := data.push x
-  let a := commitLayer data (seed.push 0) ((tr.scheduled*SPLIFF_M+2)/3)
-  let b := commitLayer a (seed.push 1)
-  let c := commitLayer b (seed.push 2)
-  return encodeRoot (blockCommit (c ++ bank) (seed.push 3))
+  return data
+
+/-- The witness and folded columns both reduce to two child commitments.
+    Keep the counter stream independent at each height. -/
+def columnRoot (data bank : Array Int) (seed : ByteArray) (used : Nat) : ByteArray := Id.run do
+  let a := commitLayer data (seedDomain seed 0) used
+  let b := commitLayer a (seedDomain seed 1)
+  let c := commitLayer b (seedDomain seed 2)
+  return encodeRoot (blockCommit (c ++ bank) (seedDomain seed 3))
 
 private def pack (w : Array Int) : Array UInt64 := Id.run do
   let mut out := Array.emptyWithCapacity 512

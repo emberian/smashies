@@ -179,7 +179,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
         let stmtHash = SmashiesCrypto.hexEncode(SmashiesCrypto.sha256(stmtBytes))
         XCTAssertEqual(
             proofHash,
-            "f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07",
+            "32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246",
             "Limit fixture proof SHA-256 mismatch"
         )
         XCTAssertEqual(
@@ -196,7 +196,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
         print(String(format: "[METRIC] spliff_verify_limit_ms=%.3f proof_sha256=%@", vMs, proofHash))
 
         // Verify tamper rejection across proof sections and statement
-        for offset in [0, 4, 8, 6_952, 13_896, 14_688, 21_632, 21_664, 32_927] {
+        for offset in [0, 4, 8, 6_952, 13_896, 14_688, 21_632, 22_208, 22_280, 29_224, 29_256, 40_519] {
             var badProof = proofBytes
             badProof[offset] ^= 0x01
             XCTAssertFalse(SpliffVerifier.verify(statement: stmtBytes, proof: badProof),
@@ -607,6 +607,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
     // MARK: - 6. iMessage / App-Clip Extension Jetsam Budget (< 48 MiB)
 
     func testExtensionJetsamFootprintUnder48MiB() throws {
+        if try measureInFreshProcess() { return }
         let before = try XCTUnwrap(MemoryMetrics.currentFootprint())
 
         // Simulate full iMessage / App Clip Extension session without allocating desktop-scale batch buffers

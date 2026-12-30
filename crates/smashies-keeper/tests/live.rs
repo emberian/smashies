@@ -209,7 +209,7 @@ fn funded(run: &Run) -> (Bank, Route, Relay) {
     };
     let domain = hex(&[program.as_ref(), v.as_ref(), p.as_ref()].concat());
     let anchor = Epoch::build(&[[0; 32]; 256]).unwrap().root();
-    // Reuse only the public proof input. Every test still executes all 25
+    // Reuse only the public proof input. Every test still executes all 27
     // signed transactions on a new bank with fresh scratch and token keys.
     let fingerprint = sha(&[
         b"deposit 0 0 0",
@@ -270,11 +270,11 @@ fn crash_resume_deposit() -> Result<()> {
     let payer = route.payer.0;
     let initial = bank.vm.get_balance(&payer).unwrap();
     let expected = Crank::new(&route, &relay)?.initial_plan(bank.rent(SCRATCH_LEN)?)?;
-    assert_eq!(expected.len(), 25);
+    assert_eq!(expected.len(), 27);
     for (stop, phase) in [
         (6, Phase::WriteProof(4 * UPLOAD_CHUNK)),
-        (16, Phase::Continue(20480)),
-        (22, Phase::Terminal(2)),
+        (18, Phase::Continue(20480)),
+        (24, Phase::Terminal(2)),
     ] {
         bank.stop = Some(stop);
         let err = resume_crank(&mut bank, &Crank::new(&route, &relay)?).unwrap_err();

@@ -73,6 +73,10 @@ pub enum Venue {
         order: Key,
         pool: Key,
     },
+    CrossMiniProp {
+        order: Key,
+        market: Key,
+    },
     ExternalDex {
         order: Key,
         reserve_sell: Key,
@@ -187,11 +191,12 @@ impl Route {
             .map(|n| spent_address(self.program.0, self.vault.0, &n))
     }
     fn matcher(&self, r: &Relay) -> Result<Option<Address>> {
-        if r.action() as usize == ACT_PROP_AMM && r.policy() != [0; 32] {
+        if matches!(r.action() as usize, ACT_PROP_AMM | ACT_CROSS_MINI_PROP) && r.policy() != [0; 32] {
             if let Venue::Market {
                 market,
                 fresh: false,
             }
+            | Venue::CrossMiniProp { market, .. }
             | Venue::RequestExit { market }
             | Venue::ForceExit { market } = self.venue
             {
@@ -213,7 +218,7 @@ impl Route {
         let feed = self.pyth.map(|k| ro(k.0));
         let mut opcode = IX_SETTLE_BASE as u8 + a;
         let priced = !matches!(self.venue, Venue::ForceExit { .. })
-            && (matches!(a, 5 | 7 | 10..=15)
+            && (matches!(a, 5 | 7 | 10..=16)
                 || (matches!(a, 2 | 3 | 4 | 6 | 8 | 9) && r.price() != 0));
         require(priced == feed.is_some(), "wrong Pyth account selection")?;
         let mut accounts = vec![sign(self.payer.0), rw(self.vault.0), rw(self.receipt())];
@@ -320,6 +325,13 @@ impl Route {
                     40
                 }
             }
+            (16, Venue::CrossMiniProp { order, market }) => {
+                opcode = IX_CROSS_MINI_PROP as u8;
+                accounts.push(rw(order.0));
+                accounts.extend(feed);
+                accounts.push(rw(market.0));
+                32
+            }
             (5, Venue::Fill { order, pool }) => {
                 accounts.push(rw(order.0));
                 accounts.extend(feed);
@@ -371,8 +383,15 @@ impl Route {
             }
             _ => return Err("venue does not match statement action".into()),
         };
+        if matches!(a, 11..=14) && payload.len() == payload_len + 48 {
+            let state = crate::settlement::Aggregates::read(&payload[payload_len..])?;
+            require(state.slot == r.slot() && state.commitment(self.vault.0) == payload[..32],
+                "wrong public market successor")?;
+        } else {
+            require(payload.len() == payload_len, "invalid settlement length")?;
+        }
         require(
-            payload.len() == payload_len && (payload.is_empty() || payload[..32] != [0; 32]),
+            payload.is_empty() || payload[..32] != [0; 32],
             "invalid settlement payload",
         )?;
         if matches!(a, 12..=14) {

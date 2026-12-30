@@ -5,7 +5,9 @@ namespace Smashies.Roots
 open Sbpf Stm Layout AccountWalk Custody SpliffAbi SpliffPages SpliffVerifierAsm
 
 def initVault : Stm := .all [
-  count 7, size 33, requireSigner 0, fresh 1 VAULT_DATA_LEN,
+  count 7, requireSigner 0, fresh 1 VAULT_DATA_LEN,
+  .ite (test .eq ixLen 33) (.store .b1 (acctDataAddr 1) V_TACHYON.toUInt16 0)
+    (.all [size 34, check .eq (byte 33) 1, .store .b1 (acctDataAddr 1) V_TACHYON.toUInt16 1]),
   authority 2, mint 3, mint 5, check .le (get 3 44 .b1) 18, check .le (get 5 44 .b1) 18,
   check .le (get 3 44 .b1) (get 5 44 .b1 + 12), check .le (get 5 44 .b1) (get 3 44 .b1 + 12),
   .store .b1 (acctDataAddr 1) V_DECIMALS_A.toUInt16 (get 3 44 .b1),
@@ -75,8 +77,13 @@ def spend (sys i : Nat) (nf : Expr) : Stm := .all [
   createPda i sys NULLIFIER_DATA_LEN, put i 0 (.lit MAGIC_NULLIFIER_U64),
   put i N_OFF_SPENT 1, copy32 (acctDataAddr i N_OFF_NULLIFIER) nf]
 
-def burnPair (r nf sys : Nat) : Stm := .all [
-  spend sys nf (statement r + num S_NF0), spend sys (nf+1) (statement r + num S_NF1)]
+/-- Only the shard wrapper shortens the instruction while retaining the
+original program pointer. It authenticated both receipt nullifiers first. -/
+def burnPair (r nf sys : Nat) : Stm :=
+  .ite (test .eq (get 1 V_TACHYON .b1) 1)
+    (check .lt (ixPtr 0 + ixLen) progIdPtr ERR_NULLIFIER_SMASHED)
+    (.all [check .eq (ixPtr 0 + ixLen) progIdPtr,
+      spend sys nf (statement r + num S_NF0), spend sys (nf+1) (statement r + num S_NF1)])
 
 def finishPair (payer r scratch : Nat) : Stm := .all [
   .callFn appendIndex (acctDataAddr 1) (statement r + num S_CM0) 0 0,

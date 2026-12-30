@@ -14,6 +14,9 @@ extension Fp3 {
         return Self(a: Self.mul61(a, t), b: Self.mul61(b, t), c: Self.mul61(c, t))
     }
 
+}
+
+extension Fp3 {
     init(challenge: Data) {
         self.init(
             a: challenge.word(0) & Self.p61, b: challenge.word(8) & Self.p61,
@@ -96,7 +99,8 @@ public struct SmashiesProver: Sendable {
         for mask in masks { appendFp(mask, to: &bank) }
         let packed = columns(tr.w)
         var gpu = true
-        let u1 = try witnessRoot(packed, tr.scheduled, bank, H.sha256(seed, Data([0])), &gpu)
+        let bits = packedWitness(packed)
+        let u1 = try columnRoot(bits, (tr.scheduled * C.spliffM + 2) / 3, bank, H.sha256(seed, Data([0])), &gpu)
         var proof = Data(C.proofMagic + [0, 0, 0])
         proof.append(pack(u1, width: C.rootBits))
         let t = H.sha256Tagged(C.tagFsU1, statement, proof)
@@ -115,9 +119,17 @@ public struct SmashiesProver: Sendable {
             try engine.fold(rows: tr.w, weights: alpha, scheduled: tr.scheduled)
         }
         gpu = gpu && foldedOnGPU
-        let terminals = try rounds(&proof, cone, tr.active, h, z, alpha, g, y, j, masks)
-        let (bridge, targets) = SpliffVerifier.bridge(statement, proof, u1, u2, terminals.0, terminals.1)
-        let attempts = try openLeaf(statement, &proof, seed, z, meta, bank, bridge, targets, cone.cuts)
+        let first = try rounds(&proof, cone, tr.active, h, z, alpha, g, y, j, masks)
+        let pads = (0..<36).map { Fp3(challenge: H.sha256(seed, Data([8]), H.le32(UInt32($0)))) }
+        var digits = try foldedDigits(z, y, first, pads)
+        let u3 = try columnRoot(digits, digits.count, [], H.sha256(seed, Data([9])), &gpu)
+        proof.append(pack(u3, width: C.rootBits))
+        try outerRounds(statement, &proof, first, masks, pads)
+        let (bridge, targets) = SpliffVerifier.bridge(statement, proof, u1, u2, u3, first.xEnd, first.yEnd)
+        digits += meta
+        digits += bank
+        digits += bits
+        let attempts = try openLeaf(statement, &proof, seed, digits, bridge, targets, cone.cuts)
         let built = DispatchTime.now().uptimeNanoseconds
         try SpliffVerifier.verifyOrThrow(statement: statement, proof: proof)
         let end = DispatchTime.now().uptimeNanoseconds
@@ -221,22 +233,21 @@ public struct SmashiesProver: Sendable {
         return out
     }
 
-    private func witnessRoot(
-        _ packed: [UInt64], _ scheduled: Int, _ bank: [Int8],
-        _ seed: Data, _ gpu: inout Bool
-    ) throws -> [UInt32] {
-        // Read triplets by absolute bit position. A triplet can straddle
-        // words, and the final one is short. No full digit copy is needed.
+    private func packedWitness(_ packed: [UInt64]) -> [Int8] {
         let bitCount = C.spliffK * C.spliffM
-        let a = try layer(count: (bitCount + 2) / 3, used: (scheduled * C.spliffM + 2) / 3,
-                          seed: seed + Data([0]), gpu: &gpu) { index in
-            let start = 3 * index
-            var digit: Int32 = 0
+        return stride(from: 0, to: bitCount, by: 3).map { start in
+            var digit: Int8 = 0
             for bit in start..<min(start + 3, bitCount) {
-                digit = 2 * digit + Int32((packed[bit >> 6] >> (bit & 63)) & 1)
+                digit = 2 * digit + Int8((packed[bit >> 6] >> (bit & 63)) & 1)
             }
             return digit
         }
+    }
+
+    private func columnRoot(
+        _ data: [Int8], _ used: Int, _ bank: [Int8], _ seed: Data, _ gpu: inout Bool
+    ) throws -> [UInt32] {
+        let a = try layer(data, used, seed + Data([0]), &gpu)
         let b = try layer(a, a.count, seed + Data([1]), &gpu)
         let c = try layer(b, b.count, seed + Data([2]), &gpu)
         return try commit(c + bank, seed + Data([3]), &gpu)
@@ -324,11 +335,18 @@ public struct SmashiesProver: Sendable {
         }
     }
 
+    private struct First {
+        let xs, ys, rs: [Fp3]
+        let correction, xEnd, yEnd, mEnd: Fp3
+        let u: [Int]
+        let claim: Int128
+    }
+
     private func rounds(
         _ proof: inout Data, _ cone: ConeEvaluator, _ active: Int, _ h: Data,
         _ z: [Int16], _ alpha: [Int32], _ g: [Int], _ y: [Int], _ j: [UInt64],
         _ masks: [Fp3]
-    ) throws -> (Fp3, Fp3) {
+    ) throws -> First {
         func draw(_ i: UInt8, _ n: Int) -> [Int32] {
             PLSArithmetic.randomSmall(seed: h + Data([i]), count: n, base: 255)
         }
@@ -353,6 +371,7 @@ public struct SmashiesProver: Sendable {
         }
         var xs = cone.evaluate(left, one: leftOne).map { Fp3.scalar(Int128($0)) }
         var ys = cone.evaluate(right, one: rightOne).map { Fp3.scalar(Int128($0 + lambda)) }
+        let inputs = (xs, ys)
         var seed = h
         var expected = Fp3.zero
         var correction = Fp3.scalar(-claim)
@@ -400,6 +419,100 @@ public struct SmashiesProver: Sendable {
         let l = x + masks[30]
         let r = y + masks[31]
         proof += l.bytes + r.bytes + (expected - l * r).bytes
-        return (l, r)
+        return First(xs: inputs.0, ys: inputs.1, rs: challenges, correction: correction,
+                     xEnd: l, yEnd: r, mEnd: expected - l * r, u: u, claim: claim)
+    }
+
+    private func foldedDigits(_ z: [Int16], _ y: [Int], _ first: First, _ pads: [Fp3]) throws -> [Int8] {
+        var data: [Int8] = []
+        data.reserveCapacity(4 * z.count + 3 * 257 + 48 * pads.count)
+        for k in 0..<C.spliffTau {
+            for i in 0..<C.spliffM {
+                let x = Int(z[C.spliffTau * i + k])
+                try requireProof(abs(x) <= C.zMax, "folded coefficient")
+                appendDigits(x, 4, to: &data)
+            }
+        }
+        func quotient(_ n: Int128, _ p: UInt64) -> Int {
+            let d = Int128(p)
+            return Int((n - ((n % d + d) % d)) / d)
+        }
+        for i in 0..<C.bin1Rows {
+            var dot = 0
+            for k in 0..<C.spliffK { dot += y[k * C.bin1Rows + i] * first.u[k] }
+            appendDigits(quotient(Int128(dot), C.pLS64), 3, to: &data)
+        }
+        appendDigits(quotient(first.claim, C.p61), 3, to: &data)
+        for pad in pads { appendFp(pad, to: &data) }
+        return data
+    }
+
+    private func outerRounds(_ statement: Data, _ proof: inout Data, _ first: First,
+                             _ masks: [Fp3], _ pads: [Fp3]) throws {
+        var seed = H.sha256Tagged(C.tagFsU3, statement, proof)
+        let beta = Fp3(challenge: seed)
+        var expected = SpliffVerifier.batch(beta, first.xEnd, first.yEnd, first.mEnd)
+        func weights(_ rs: ArraySlice<Fp3>) -> [Fp3] {
+            var w = [Fp3.one]
+            for t in rs {
+                let high = w.map { $0 * t }
+                for i in w.indices { w[i] = w[i] - high[i] }
+                w += high
+            }
+            return w
+        }
+        let count = C.outerRounds
+        func pad(_ start: Int) -> [Fp3] {
+            var v = [Fp3.zero]
+            for i in 0..<count {
+                let a = pads[start + i]
+                let b = a * first.rs[i]
+                v = v.map { $0 - b }
+                v += v.map { $0 + a }
+            }
+            return v
+        }
+        var x = pad(0), y = pad(count), m = pad(2 * count)
+        var w = weights(first.rs.prefix(count))
+        let high = weights(first.rs.dropFirst(count))
+        let l = masks[30], r = masks[31]
+        var f: [Fp3] = []
+        for i in w.indices {
+            var u = Fp3.zero, v = Fp3.zero
+            for j in high.indices {
+                u = u + first.xs[j * C.leafScalars + i] * high[j]
+                v = v + first.ys[j * C.leafScalars + i] * high[j]
+            }
+            x[i] = x[i] + u + l
+            y[i] = y[i] + v + r
+            m[i] = m[i] + first.correction - l * v - r * u - l * r
+            f.append(SpliffVerifier.batch(beta, x[i], y[i], m[i]))
+        }
+        for j in 0..<count {
+            let pairs = stride(from: 0, to: C.leafScalars >> j, by: 2)
+            var a = Fp3.zero, b = Fp3.zero, c = Fp3.zero
+            for i in pairs {
+                let du = w[i + 1] - w[i], dv = f[i + 1] - f[i]
+                a = a + w[i] * f[i]
+                b = b + du * f[i] + w[i] * dv
+                c = c + du * dv
+            }
+            try requireProof(a + a + b + c == expected, "outer endpoint")
+            let msg = a.bytes + c.bytes
+            proof.append(msg)
+            seed = H.sha256Tagged(C.tagFsSumcheck, seed, msg)
+            let t = Fp3(challenge: seed)
+            expected = a + t * (b + t * c)
+            func collapse(_ values: inout [Fp3]) {
+                for i in pairs { values[i / 2] = values[i] + (values[i + 1] - values[i]) * t }
+            }
+            collapse(&w)
+            collapse(&f)
+            collapse(&x)
+            collapse(&y)
+            collapse(&m)
+        }
+        try requireProof(w[0] * SpliffVerifier.batch(beta, x[0], y[0], m[0]) == expected, "outer terminal")
+        proof += x[0].bytes + y[0].bytes + m[0].bytes
     }
 }

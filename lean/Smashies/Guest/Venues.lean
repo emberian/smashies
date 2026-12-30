@@ -64,6 +64,26 @@ def propTransition : Stm :=
     context 2 [(acctKeyAddr 7,32),(old,32),(ixPtr 1,32),(acctDataAddr 7 PROP_FAIRNESS,56),(ptr 1104,8)],
     copy32 old (ixPtr 1), settle 0 2 3 4 6]
 
+/-- S_POLICY selects the registered matcher. The contiguous order snapshot
+also includes the maker policy, escrow and both replay counters. -/
+def crossMiniProp : Stm :=
+  let old := acctDataAddr 9 VENUE_STATE
+  let branch := rd (statement 2) S_BRANCH .b1
+  .all [
+    requireCountGe 10, size 33, ready ACT_CROSS_MINI_PROP 0 2 3, countOrEpoch 10,
+    activeOrder 7, requireWritable 9, typed 9 PROP_LEN MAGIC_PROP, bindVault 9,
+    equal (acctDataAddr 1 V_PROP) (acctKeyAddr 9),
+    equal (statement 2 + num S_POLICY) (acctDataAddr 9 PROP_CONE) 203,
+    check .eq (get 1 V_DECIMALS_A .b1) (get 1 V_DECIMALS_B .b1),
+    check .le (rd (statement 2) S_ASSET .b1) 1,
+    .ite (test .ne branch 128) (check .eq branch 0) .nop,
+    check .ne (orWords old) 0, check .ne (orWords (ixPtr 1)) 0,
+    SpliffVerifierAsm.distinctHash old (ixPtr 1) 208,
+    clock, oracle 8, observation 2, save 1104 (now - published),
+    context 2 [(acctDataAddr 7 O_ID,112),(acctKeyAddr 9,32),(old,32),(ixPtr 1,32),
+      (acctDataAddr 9 PROP_FAIRNESS,56),(ptr 1104,8)],
+    copy32 old (ixPtr 1), finishOrder 2 7 false, settle 0 2 3 4 6]
+
 /-- Check an LP redemption against the exact venue snapshot. Posting
     authenticates the price and age once. The ticket binds that statement
     and cannot authorize a different state, owner, amount or successor. -/

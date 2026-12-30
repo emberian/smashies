@@ -16,14 +16,14 @@ def COMPACT_SCRATCH_LEN := SpliffPages.scratchLen
 def solanaRentExemptLamports (bytes : Nat) := (bytes + 128) * (2 * 3480)
 
 theorem compact_scratch_rent_strictly_below_0_30_sol :
-    COMPACT_WORKSPACE_LEN = 8192 ∧ SpliffPages.proofOff = 96 ∧
-    SpliffPages.proofLen = 32928 ∧ COMPACT_SCRATCH_LEN = 41216 ∧
-    solanaRentExemptLamports COMPACT_SCRATCH_LEN = 287754240 ∧
+    COMPACT_WORKSPACE_LEN = 2048 ∧ SpliffPages.proofOff = 96 ∧
+    SpliffPages.proofLen = 40520 ∧ COMPACT_SCRATCH_LEN = 42664 ∧
+    solanaRentExemptLamports COMPACT_SCRATCH_LEN = 297832320 ∧
     solanaRentExemptLamports COMPACT_SCRATCH_LEN < 300000000 ∧
     solanaRentExemptLamports 1638680 = 11406103680 ∧
-    39 * solanaRentExemptLamports COMPACT_SCRATCH_LEN <
+    38 * solanaRentExemptLamports COMPACT_SCRATCH_LEN <
       solanaRentExemptLamports 1638680 ∧
-    396 * solanaRentExemptLamports COMPACT_SCRATCH_LEN <
+    382 * solanaRentExemptLamports COMPACT_SCRATCH_LEN <
       10 * solanaRentExemptLamports 1638680 := by decide
 
 /-- For half-open regions in one address space, compare *each* end with
@@ -38,9 +38,9 @@ def recoveredBytes := SPLIFF_NSIS * 4
 def rsBytes := 15 * 24
 
 theorem compact_stage1_memory :
-    LayoutFits COMPACT_WORKSPACE_LEN [(0,257*24),(7168,rsBytes),(7528,24)] ∧
+    LayoutFits COMPACT_WORKSPACE_LEN [(0,32),(32,rsBytes),(392,24),(416,12*24)] ∧
     LayoutFits Sbpf.HEAP_SIZE [(0,2048),(2048,(64+64+8)*24),(8208,64),
-      (9216,128*24),(12288,16*8),(13312,128*48)] ∧
+      (9216,128*24),(12288,16*8),(13312,128*48),(20480,257*24)] ∧
     13312 + 2 * SPLIFF_NSIS * 4 = 27648 := by
   simp [LayoutFits, COMPACT_WORKSPACE_LEN, Layout.WORKSPACE_LEN, rsBytes, Sbpf.HEAP_SIZE,
     SPLIFF_NSIS, SPLIFF_KAPPA, SPLIFF_RING_DEG]
@@ -57,14 +57,18 @@ theorem commitment_byte_budget :
     SPLIFF_Z_MAX = 16256 ∧ SPLIFF_K*SPLIFF_TAU = 1792 ∧
     a = 315392 ∧ b = 71680 ∧ capacity < b ∧ c + 32*48 = 30208 ∧ c + 32*48 ≤ capacity ∧
     metadata = 145728 ∧ layer metadata = 43008 ∧ layer metadata ≤ capacity ∧
-    Wire.rootBytes = 6944 ∧ Wire.size = 32928 := by decide
+    let z := 4*SPLIFF_M*SPLIFF_TAU + 3*(SPLIFF_BIN1_ROWS+1) + 36*48
+    z = 1837507 ∧ layer z = 415744 ∧ layer (layer z) = 100352 ∧
+    layer (layer (layer z)) = 28672 ∧ layer (layer (layer z)) ≤ capacity ∧
+    Wire.rootBytes = 6944 ∧ Wire.size = 40520 := by decide
 
-theorem compact_stage2_memory_disjoint_in_32k_heap_and_8k_work :
-    LayoutFits 32768 [(0,12416), (13312,nttBytes), (30720,windowBytes)] ∧
-    LayoutFits COMPACT_WORKSPACE_LEN [(0,recoveredBytes), (7168,rsBytes), (7528,160)] ∧
+theorem compact_stage2_memory_disjoint_in_32k_heap_and_2k_work :
+    LayoutFits 32768 [(0,2048),(2048,2048),(4096,1024),(5120,1024),(6144,1024),
+      (8192,3072),(12288,128),(13312,nttBytes),(30720,windowBytes)] ∧
+    LayoutFits COMPACT_WORKSPACE_LEN [(0,32)] ∧
     13312 + nttBytes = 30720 ∧ 30720 + windowBytes = 32768 ∧
-    recoveredBytes = 7168 ∧ 7168 + rsBytes = 7528 ∧ 7528 + 160 = 7688 := by
-  simp [LayoutFits, nttBytes, windowBytes, recoveredBytes, rsBytes, COMPACT_WORKSPACE_LEN, Layout.WORKSPACE_LEN,
+    recoveredBytes = 1024 + 3*2048 ∧ recoveredBytes = 7168 := by
+  simp [LayoutFits, nttBytes, windowBytes, recoveredBytes, COMPACT_WORKSPACE_LEN, Layout.WORKSPACE_LEN,
     SPLIFF_LEAF_RINGS, SPLIFF_RING_DEG, SPLIFF_NSIS, SPLIFF_KAPPA]
 
 /-! Stage 2. Index the convolution exactly as expandFn and macFn do.
@@ -148,18 +152,18 @@ def wideStage2 (stmt p : ByteArray) (c v : Array Nat) : ByteArray × ByteArray :
   let t := (Array.range SPLIFF_KAPPA).flatMap fun row =>
     (List.finRange (SPLIFF_LEAF_RINGS + 1)).foldl
       (fun acc col => macColumn leafKey p row acc col wide[col.val]!) #[]
-  (encodePLS t, encodePLS (recoverD4 stmt p c v))
+  (encodePLS t, encodePLS (recoverRing stmt p c v))
 
 def compactStage2 (stmt p : ByteArray) (c v : Array Nat) : ByteArray × ByteArray :=
   let t := (Array.range SPLIFF_KAPPA).flatMap fun row =>
     (List.finRange (SPLIFF_LEAF_RINGS + 1)).foldl
       (fun acc col => macColumn leafKey p row acc col (expandOneRing c v col)) #[]
   -- The bridge reads the original NTT inputs, never an expanded column.
-  (encodePLS t, encodePLS (recoverD4 stmt p c v))
+  (encodePLS t, encodePLS (recoverRing stmt p c v))
 
 /-- Equality of the serialized commitment and bridge words. This isolates the
 scheduling change from correctness of the machine multiplication routine. -/
-theorem compactStage2_recovers_identical_T_and_D4 (stmt p : ByteArray) (c v : Array Nat) :
+theorem compactStage2_recovers_identical_T_and_ring (stmt p : ByteArray) (c v : Array Nat) :
     compactStage2 stmt p c v = wideStage2 stmt p c v := by
   have read (col : Column) : (Array.ofFn (expandOneRing c v))[col.val]! = expandOneRing c v col := by
     rw [getElem!_pos _ _ (by simp), Array.getElem_ofFn]
@@ -193,9 +197,9 @@ private theorem rank_width (p : ByteArray) (c v : Array Nat) (row : Nat) :
   exact tail _ _ (by simp [macColumn])
 
 theorem compactStage2_widths (stmt p : ByteArray) (c v : Array Nat) :
-    (compactStage2 stmt p c v).1.size = 7168 ∧ (compactStage2 stmt p c v).2.size = 16 := by
+    (compactStage2 stmt p c v).1.size = 7168 ∧ (compactStage2 stmt p c v).2.size = 1024 := by
   simp only [compactStage2, encodePLS_width, Array.size_flatMap, rank_width,
-    recoverD4, Array.size_map, Array.size_range, ← Array.sum_toList, Array.toList_map, Array.toList_range]
+    recoverRing, Array.size_map, Array.size_range, ← Array.sum_toList, Array.toList_map, Array.toList_range]
   decide
 
 /-! Reverse walk. The register file stores only virtual coordinates that

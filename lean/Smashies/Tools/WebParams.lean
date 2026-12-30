@@ -9,7 +9,7 @@ open Smashies.SpliffAbi Smashies.Layout
 
 namespace Smashies.WebParams
 
-def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ [
+def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ settlementParameters ++ [
   ("P_LS", P_LS),
   ("ZETA16", ZETA16),
   ("SPLIFF_SLOT_COUNT", SPLIFF_SLOT_COUNT),
@@ -63,6 +63,8 @@ def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("TAG_CROSS_LOT", TAG_CROSS_LOT.toNat),
   ("TAG_AMM_STATE", TAG_AMM_STATE.toNat),
   ("TAG_FS_U1", TAG_FS_U1.toNat),
+  ("TAG_FS_U3", TAG_FS_U3.toNat),
+  ("SPLIFF_OUTER_ROUNDS", SPLIFF_OUTER_ROUNDS),
   ("TAG_FS_U2", TAG_FS_U2.toNat),
   ("TAG_FS_ALPHA", TAG_FS_ALPHA.toNat),
   ("TAG_FS_SUMCHECK", TAG_FS_SUMCHECK.toNat),
@@ -90,6 +92,9 @@ def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("WIRE_TERMINAL", Smashies.Spliff.Wire.terminal),
   ("WIRE_MASK", Smashies.Spliff.Wire.mask),
   ("WIRE_LEAF0", Smashies.Spliff.Wire.leaf0),
+  ("WIRE_U3", Smashies.Spliff.Wire.u3),
+  ("WIRE_OUTER", Smashies.Spliff.Wire.outer),
+  ("WIRE_POST", Smashies.Spliff.Wire.post),
   ("WIRE_CHALLENGE", Smashies.Spliff.Wire.challenge),
   ("WIRE_RESPONSE", Smashies.Spliff.Wire.response),
   ("WIRE_SIZE", Smashies.Spliff.Wire.size),
@@ -216,6 +221,7 @@ def main : IO Unit := do
   IO.println s!"export const P61 = {P61}n;"
   for (key, value) in Smashies.WebParams.parameters do
     IO.println s!"export const {key} = {value};"
+  IO.println s!"export const MAGIC_TACHYON = {MAGIC_TACHYON}n;"
   IO.println s!"export const MAGIC_PROP = {MAGIC_PROP}n;"
   IO.println s!"export const MAGIC_PERP = {MAGIC_PERP}n;"
   IO.println s!"export const MAGIC_LEASE = {MAGIC_LEASE}n;"

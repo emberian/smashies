@@ -72,6 +72,7 @@ struct Pool {
     supply: u64,
     hw: u128,
     sell: u64,
+    slot: u64,
     salt: u8,
 }
 
@@ -82,7 +83,7 @@ impl Pool {
             b.extend(x.to_le_bytes());
         }
         b.extend(self.hw.to_le_bytes());
-        for x in [if self.salt == 1 { 0 } else { START }, 0, self.sell] {
+        for x in [if self.salt == 1 { 0 } else { self.slot }, 0, self.sell] {
             b.extend(x.to_le_bytes());
         }
         b.extend(Sha256::digest(curve()));
@@ -216,6 +217,7 @@ fn prop_amm_and_custom_covenants() {
         supply: 0,
         hw: 0,
         sell: 0,
+        slot: START,
         salt: 1,
     };
     let start = Pool {
@@ -224,6 +226,7 @@ fn prop_amm_and_custom_covenants() {
         supply: 10000,
         hw: 40_000_000_000,
         sell: 0,
+        slot: START,
         salt: 2,
     };
     let funding = h.deposit(0, start.a);
@@ -374,4 +377,100 @@ fn prop_amm_and_custom_covenants() {
     h.settle(&cash, &[ro(h.feed)], &[], &[]);
     assert_eq!(h.word(h.v(), V_OFF_POOL_BAL), 0);
     h.check_root();
+}
+
+#[test]
+fn cross_mini_prop_limit_and_dca() {
+    let mut h = Harness::connected();
+    let (cone, digest) = register_cone(&mut h);
+    let market = Market {
+        key: h.blank(PROP_LEN),
+        cone,
+        digest,
+    };
+    let key = market.key.pubkey();
+    let empty = Pool {
+        a: 0,
+        b: 0,
+        supply: 0,
+        hw: 0,
+        sell: 0,
+        slot: START,
+        salt: 1,
+    };
+    let mut pool = Pool {
+        a: 10000,
+        b: 20000,
+        supply: 10000,
+        hw: 40_000_000_000,
+        salt: 2,
+        ..empty
+    };
+    let funding = h.deposit(0, pool.a);
+    h.deposit(1, pool.b);
+    let mut charter = market.config();
+    // 10 atoms at 2 with one atom of rounding needs 1/19 of headroom.
+    charter[..8].copy_from_slice(&600u64.to_le_bytes());
+    let mut mint = market.request(empty, pool, funding, pool.a);
+    mint.context[96..152].copy_from_slice(&charter);
+    let p = h.prove(mint);
+    h.verify(&p, None);
+    let payload = [pool.hash().as_slice(), &charter].concat();
+    h.settle(&p, &[sign(key), ro(h.feed)], &payload, &[&market.key]);
+    for (kind, locked) in [(0, 52), (2, 20)] {
+        let mut order = h.create(0, kind, locked);
+        let mut generation = 0;
+        loop {
+            let branch = if kind == 2 && generation == 0 { 128 } else { 0 };
+            let mut q = h.leg(&order, ACT_CROSS_MINI_PROP as u64, branch);
+            q.received = if kind == 2 { 19 } else { 100 };
+            let mut next = pool.fill(q.sold, q.received);
+            if generation > 0 {
+                next.slot += 5;
+                next.sell = q.received;
+                h.time(next.slot, 1_800_000_000);
+            }
+            let context = |after: Pool| {
+                let mut ctx = h.data(order.key)[O_ID..O_LAST_SLOT + 8].to_vec();
+                ctx.extend(market.request(pool, after, order.input, q.before).context);
+                ctx[208..264].copy_from_slice(&charter);
+                ctx
+            };
+            q.context = context(next);
+            let mut toxic = q.clone();
+            toxic.received = q.sold * 2;
+            toxic.context = context(pool.fill(q.sold, toxic.received));
+            assert!(!h.prepare(&toxic).invoke(true));
+            let proof = h.prove(q);
+            market.verify_custom(&mut h, &proof);
+            let extra = [rw(order.key), ro(h.feed), rw(key)];
+            let mut all = h.accounts(&proof);
+            all.extend_from_slice(&extra);
+            let mut wrong = vec![IX_CROSS_MINI_PROP as u8];
+            wrong.extend(next.hash());
+            wrong[1] ^= 1;
+            h.reject(all.clone(), wrong.clone(), &[], 208);
+            wrong[1] ^= 1;
+            h.time(next.slot + 21, 1_800_000_000);
+            h.reject(all, wrong, &[], 117);
+            h.time(next.slot, 1_800_000_000);
+            let reserves = h.reserves.map(|k| h.word(k, SPL_OFF_AMOUNT));
+            h.settle(&proof, &extra, &next.hash(), &[]);
+            assert_eq!(reserves, h.reserves.map(|k| h.word(k, SPL_OFF_AMOUNT)));
+            assert_eq!(&h.data(key)[VENUE_STATE..PROP_FAIRNESS], &next.hash());
+            pool = next;
+            generation += 1;
+            assert_eq!(h.word(order.key, O_GENERATION), generation);
+            if branch == 0 {
+                assert_eq!(h.word(order.key, O_OFF_STATUS), ORDER_STATUS_SMASHED as u64);
+                break;
+            }
+            order.input = h.leaves.len() - 1;
+            assert_eq!(h.word(order.key, O_OFF_STATUS), ORDER_STATUS_ACTIVE as u64);
+            assert_eq!(
+                &h.data(order.key)[O_ESCROW..O_GENERATION],
+                &h.leaves[order.input]
+            );
+        }
+    }
 }

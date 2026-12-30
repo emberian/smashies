@@ -246,7 +246,7 @@ theorem valid_payment (p : Inputs) (ctx : ByteArray) (a b : Recipient)
   rcases mode with ⟨rfl,rfl⟩|⟨rfl,pos⟩ <;>
     simp [SpliffStatement.valid, statement, Inputs.witness, Witness.domain,
       input_anchor_size, ACT_SHIELD_TRANSFER,
-      ACT_SHIELD_WITHDRAW, ACT_SHIELD_DEPOSIT, ACT_PROP_AMM, ACT_FILL_ORDER,
+      ACT_SHIELD_WITHDRAW, ACT_SHIELD_DEPOSIT, ACT_PROP_AMM, ACT_CROSS_MINI_PROP, ACT_FILL_ORDER,
       ACT_CREATE_ORDER, ACT_CROSS_PAIR, *]
 
 theorem check_payment (p : Inputs) (ctx : ByteArray) (a b : Recipient)
@@ -266,11 +266,12 @@ theorem check_payment (p : Inputs) (ctx : ByteArray) (a b : Recipient)
     omega
   have noPerp : Perp.isAction act = false := by rcases mode with rfl|rfl <;> decide
   have noFill : act ≠ ACT_FILL_ORDER := by rcases mode with rfl|rfl <;> decide
+  have noCross : act ≠ ACT_CROSS_MINI_PROP := by rcases mode with rfl|rfl <;> decide
   have noProp : act ≠ ACT_PROP_AMM := by rcases mode with rfl|rfl <;> decide
   have hctx : (ctx.size == contextLength act ctx.size) = true := beq_iff_eq.mpr ctxSize
   simp only [checkWitness, valid, pred]
   simp [statement, Inputs.witness, Witness.covenantsOK, Witness.domain, Recipient.note,
-    Note.valid, noPerp, noFill, noProp, hctx, p.poolSize, p.leftOK, p.rightOK,
+    Note.valid, noPerp, noFill, noProp, noCross, hctx, p.poolSize, p.leftOK, p.rightOK,
     ordinary, p.ordinary, mint, z, hx, hy, Recipient.keySize, Recipient.saltSize]
 
 theorem transfer_witness_always_enabled (p : Inputs) (a b : Recipient) (x y : Nat)

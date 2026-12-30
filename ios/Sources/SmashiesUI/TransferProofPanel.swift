@@ -60,7 +60,7 @@ public struct TransferProofPanel: View {
                     } catch { status = error.localizedDescription }
                 }
             } label: {
-                Label("Prove 32,928-B Shielded Transfer on Metal", systemImage: "lock.shield")
+                Label("Prove 40,520-B Shielded Transfer on Metal", systemImage: "lock.shield")
                     .multilineTextAlignment(.leading)
             }
             .buttonStyle(.borderedProminent)

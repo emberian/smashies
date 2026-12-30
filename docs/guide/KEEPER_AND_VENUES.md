@@ -26,7 +26,7 @@ shasum -a 256 "$run/spliff_vk.bin" "$run/spliff_cone.bin"
 wc -c "$run/limit/statement.bin" "$run/fresh.bin"
 ```
 
-Expect 288 statement bytes and 32,928 SPLF proof bytes. Fresh proving uses new randomness. Compare verification results across randomized proofs. The `limit` fixture uses public test keys and deterministic randomness. Never reuse them. Restrict access to `witness.bin` and any prover seeds. A deterministic test seed is never a production secret source. `verify-spliff` takes the statement first, while `prove-spliff` takes the witness first.
+Expect 288 statement bytes and 40,520 SPLF proof bytes. Fresh proving uses new randomness. Compare verification results across randomized proofs. The `limit` fixture uses public test keys and deterministic randomness. Never reuse them. Restrict access to `witness.bin` and any prover seeds. A deterministic test seed is never a production secret source. `verify-spliff` takes the statement first, while `prove-spliff` takes the witness first.
 
 ### Rehearse delegation
 
@@ -67,7 +67,7 @@ Expect `eligible branch=0 index=193 remaining=0 next_slot=0`. The CLI tries `Ter
 | File | Receiver | Contents and limits |
 |---|---|---|
 | `.smashrelay` | Proof relayer | JSON with exactly `version` (1), `statement` (576 hex characters) and `proof` (65,856 hex characters). No witness, seed, opening or policy table field. Supply account routing separately. |
-| `.minismash` | Explicitly trusted delegated watcher | Private policy, salt, opening and commitment under version 1. This exposes the terms. A policy opening alone does not contain a full note membership witness. |
+| Local CLI `.minismash` | Local rehearsal | Plaintext policy, salt, opening and commitment. Keep this file private. The [encrypted delegation file](TEE_ATTESTATION.md) wraps the same JSON for one verified keeper. |
 | `witness.bin` | Local prover only | Input notes, owner secrets, paths, output notes, policy, private amounts, context and the old reserve pair for fills. Never upload as a proof. |
 | `spliff_cone.bin`, `spliff_vk.bin` | Anyone checking or preparing parameter pages | Deterministic public artifacts. Check [byte counts and digests](WIRE_SPEC.md#key-and-cone-artifacts). |
 
@@ -107,7 +107,7 @@ For an A-side DCA that fills to completion, [ChainedProtocolLife](../../lean/Sma
 
 ## From a file to settlement
 
-The uploader derives the program addresses and supplies rent. Prepare sealed key and cone pages once for the selected deployment. Check their hashes against the compiled references. Create a 41,216-byte program-owned scratch account (about 0.2878 SOL refundable at the model rate) with a fresh signer. Send nine consecutive proof writes and seal. The scratch key signs creation and the first write. Begin `VerifyStage1` with the statement. Check the receipt after each of eight 4,096-row continuations. At status 1, send four `VerifyStage2` calls and check that the completed row count advances through 1, 3, 5 and 7. Status 2 is the guest’s research receipt state. With one settlement this takes 25 transactions after shared setup.
+The uploader derives the program addresses and supplies rent. Prepare sealed key and cone pages once for the selected deployment. Check their hashes against the compiled references. Create a 42,664-byte program-owned scratch account (about 0.2978 SOL refundable at the model rate) with a fresh signer. Send eleven consecutive proof writes and seal. The scratch key signs creation and the first write. Begin `VerifyStage1` with the statement. Check the receipt after each of eight 4,096-row continuations. At status 1, send four `VerifyStage2` calls and check that the completed row count advances through 1, 3, 5 and 7. Status 2 is the guest’s research receipt state. With one settlement this takes 27 transactions after shared setup.
 
 Use [the account lists and packet sizes](WIRE_SPEC.md#instructions) to build the corresponding settlement instruction. The browser’s unsigned templates reserve signature space. Sign only after independently checking the program, payer, PDAs, accounts, recent blockhash and full payload. Reconcile the transaction result, spent markers, leaf count, output commitments and any reserve changes. Close abandoned scratch using the uploader, including the linked receipt when required. Earlier successful page transactions remain committed if a later call fails.
 
@@ -115,7 +115,7 @@ Use [the account lists and packet sizes](WIRE_SPEC.md#instructions) to build the
 
 For example, selling 10 A into (100 A, 220 B) permits at most 20 B from the pool. At that output the successor is (110 A, 200 B). A smaller positive output can also satisfy the pool inequality, subject to the maker’s limits. The private witness supplies both previous balances after its 176-byte context. Keep these openings off the relay. The CLI eligibility check alone has no authenticated reserve input. **[Mechanized]** `Spliff.fill_debit` and `PlsUnitsAndDerived.zero_rug_order_fill_guarantees` assume a checked pool-fill witness. They link the pool debit, order cap, slippage, minimum output and inbox. Treat the public path as research settlement.
 
-**Sponsor a withdrawal.** Use the [nine-byte form of opcode 9](WIRE_SPEC.md#sponsored-withdrawal). Negotiate the fee in raw units of the chosen mint. Verify both token accounts and the payer’s control of the fee account. Bind the fee and addresses before proving. Compare the debit to the gross amount and both credits to the quote. Quote the bank for `SpliffPages.scratchLen` (41,216 bytes). A zero-SOL recipient still needs a ready token account.
+**Sponsor a withdrawal.** Use the [nine-byte form of opcode 9](WIRE_SPEC.md#sponsored-withdrawal). Negotiate the fee in raw units of the chosen mint. Verify both token accounts and the payer’s control of the fee account. Bind the fee and addresses before proving. Compare the debit to the gross amount and both credits to the quote. Quote the bank for `SpliffPages.scratchLen` (42,664 bytes). A zero-SOL recipient still needs a ready token account.
 
 For a priced spend, check the slot again before settlement. Clock must fall within the inclusive interval from the statement slot to 20 slots later. A controlled test clock cannot establish that live upload and verification will finish within this window.
 
@@ -148,7 +148,7 @@ For eligible common midpoint lots with demand `B` and supply `S` in A atoms, mat
 | Clock | Observation slot through slot + 20 | `s ≤ clock ≤ s + 20` and publication age in `[0,30]` seconds |
 | State change | Registered pool commitment | Measured reserve deltas and order update at actual settlement slot |
 
-For wSOL(9) and USDC(6), the normalized equality is `a × priceE6 = b × 10⁹`. At 165,000,000 one billion wSOL atoms exchange for 165 million USDC atoms. `decimal_scale_coprime_and_exact_ratio` and `wsol_usdc_9_6_canonical_lots_and_slippage_no_overflow` justify the normalization and bounded products. `staging_window_blocks_stale_replay_and_preserves_dca_cadence` uses the actual clock as the previous execution time. A model admitting the whole 25-transaction sequence within both clocks does not guarantee inclusion.
+For wSOL(9) and USDC(6), the normalized equality is `a × priceE6 = b × 10⁹`. At 165,000,000 one billion wSOL atoms exchange for 165 million USDC atoms. `decimal_scale_coprime_and_exact_ratio` and `wsol_usdc_9_6_canonical_lots_and_slippage_no_overflow` justify the normalization and bounded products. `staging_window_blocks_stale_replay_and_preserves_dca_cadence` uses the actual clock as the previous execution time. A model admitting the whole 27-transaction sequence within both clocks does not guarantee inclusion.
 
 **MiniSmashie against PropVault.** The atomic model checks the order, quote and vault risk conditions together. `CrossVenue.fill_eight_asset_conservation` preserves each of the eight totals. `partial_fill_preserves_escrow_owner_and_capability` preserves the successor authority. `atomic_cross_venue_always_safe` starts with an empty payment list and safe vault. This model and the external router are separate from opcode 11.
 
@@ -194,7 +194,7 @@ The optional [registry and lease handlers](../../lean/Smashies/Guest/DreggLease.
 ### Register and verify an enclave
 
 1. Allocate a fresh, program-owned 224-byte node and an empty token account controlled by the PDA derived from `["smash-dr", nodeKey]`. The token account must have no delegate or close authority. Use `KeeperNode::register` with both the operator and node signatures. Opcode 22 mode 0 locks at least 1,000 tokens and writes `SPLFKPR1`. Mode 1 returns the recorded bond to the operator and permanently retires that node.
-2. Check the program owner and node key against a trusted account read. Decode the record and check its active status, terms and endpoint descriptor digest. Platform IDs 1, 2 and 3 denote SEV-SNP, Nitro and TDX. Call `KeeperNode::verify_quote` with the endpoint bytes, address, fresh challenge, evidence and a trusted platform-specific `QuoteVerifier`. Its report data must bind `SHA256(0x3c || platformLE8 || measurement48 || stealthAddress2096)`. Independently pin the accepted image and validate the certificate chain and freshness. **[Assumed]** The verifier and enclave protect the job. The guest checks the platform range and nonzero fields. A registry entry alone provides no hardware authentication.
+2. Pick the program, account, image measurement and minimum TCB independently. Request a fresh quote and verify the account through a trusted RPC. The [client procedure](TEE_ATTESTATION.md) covers SEV-SNP, Nitro and TDX, their pinned certificate paths and the address binding. The guest checks the platform range and nonzero fields. The client checks the hardware evidence before encrypting the opening.
 3. Use `Bundle::seal_registered` with fresh random delivery material. Hash exactly the 3,088-byte DiversifiedStealth delivery ciphertext with `sealed_job_digest`. Keep the encrypted policy and job off chain. The digest covers the delivery ciphertext only. The registered runner checks that its address matches the verified binding.
 
 ### Fund, claim and exit

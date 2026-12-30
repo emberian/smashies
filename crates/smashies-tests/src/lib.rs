@@ -109,6 +109,9 @@ fn submit(
             n => format!("ix-{n}"),
         }
     };
+    if op == "page-3" {
+        assert!(size <= 4050, "proof upload is {size} bytes");
+    }
     if matches!(op.as_str(), "adjoint" | "ix-5" | "ix-6") && result.is_ok() {
         assert!(
             meta.compute_units_consumed < 1_300_000,
@@ -257,6 +260,9 @@ impl Harness {
         Self::with_mints(false)
     }
     fn with_mints(wrapped_sol: bool) -> Self {
+        Self::with_store(wrapped_sol, false)
+    }
+    fn with_store(wrapped_sol: bool, sharded: bool) -> Self {
         let mut bank = LiteSVM::new();
         let program = Address::new_unique();
         bank.add_program_from_file(program, workspace().join("target/deploy/smashies.so"))
@@ -354,7 +360,7 @@ impl Harness {
             Instruction {
                 program_id: program,
                 accounts,
-                data: [&[1][..], &[7; 32]].concat(),
+                data: [&[1][..], &[7; 32], if sharded { &[1] } else { &[] }].concat(),
             },
         ];
         h.checked_submit(&[&h.vault.insecure_clone()], &ixs)
@@ -481,8 +487,12 @@ impl Harness {
             if let Some(key) = scratch.as_ref().filter(|_| offset == 0) {
                 keys.push(key);
             }
-            // On a paired cross the first packet also signs for the second payer.
-            let chunk = if keys.len() == 2 { 3600 } else { 3700 };
+            // Paired settlement adds a second payer and its signature.
+            let chunk = match (other.is_some(), offset == 0) {
+                (true, true) => 3600,
+                (true, false) => 3695,
+                (false, _) => 3700,
+            };
             let end = (offset + chunk).min(bytes.len());
             submit(
                 &mut self.bank,
@@ -495,7 +505,7 @@ impl Harness {
             packets += 1;
         }
         if kind == 3 {
-            assert_eq!(packets, 9);
+            assert_eq!(packets, 11);
         }
         let data = self.data(page);
         assert_eq!(data.len(), len);
@@ -541,8 +551,8 @@ impl Harness {
 #[test]
 fn artifact_pages_and_scratch() {
     let mut h = Harness::new();
-    assert_eq!(SCRATCH_LEN, 41_216);
-    assert_eq!((SCRATCH_LEN + 128) * 6960, 287_754_240);
+    assert_eq!(SCRATCH_LEN, 42_664);
+    assert_eq!((SCRATCH_LEN + 128) * 6960, 297_832_320);
     h.artifacts(true);
     let scratch = h.upload(3, &vec![0; PROOF_LEN], None);
     let accounts = vec![sign(h.p()), rw(scratch)];
@@ -749,7 +759,7 @@ impl Harness {
         }
         assert_eq!(self.word(rc, RC_STATUS), 1);
     }
-    // Stage 2 hashes the folded operator before reusing the workspace.
+    // Stage 2 seals the operator digest before reusing the workspace.
     fn first_terminal(&mut self, proof: &Proof, other: Option<&Keypair>) {
         let payer = other.map_or(self.p(), |k| k.pubkey());
         let extra = other.into_iter().collect::<Vec<_>>();
@@ -842,7 +852,11 @@ impl Harness {
     fn settle(&mut self, p: &Proof, more: &[AccountMeta], payload: &[u8], extra: &[&Keypair]) {
         let mut accounts = self.accounts(p);
         accounts.extend_from_slice(more);
-        let mut data = vec![p.statement[S_ACTION] + IX_SETTLE_BASE as u8];
+        let mut data = vec![if p.statement[S_ACTION] as usize == ACT_CROSS_MINI_PROP {
+            IX_CROSS_MINI_PROP as u8
+        } else {
+            p.statement[S_ACTION] + IX_SETTLE_BASE as u8
+        }];
         data.extend(payload);
         let balance = |bank: &LiteSVM| {
             accounts
@@ -932,7 +946,9 @@ fn shielded_cash_and_refusals() {
         before: 100,
         ..Default::default()
     });
-    for i in [4, 7, 8, WIRE_ROUNDS] {
+    for i in [
+        4, 7, 8, WIRE_ROUNDS, WIRE_U3, WIRE_OUTER, WIRE_POST, WIRE_POST + 24, WIRE_POST + 48,
+    ] {
         proof.bytes[i] ^= 1;
         h.start_proof(&proof, None, Some(202));
         proof.bytes[i] ^= 1;
@@ -943,7 +959,7 @@ fn shielded_cash_and_refusals() {
     h.start_proof(&proof, None, Some(201));
     proof.bytes[8..12].copy_from_slice(&root_word);
 
-    // A changed seed must fail when the implicit T and D4 are hashed.
+    // A changed seed must fail when the rank digest and ring projection are hashed.
     proof.bytes[WIRE_CHALLENGE] ^= 1;
     h.start_proof(&proof, None, None);
     h.continue_proof(None);
@@ -1457,20 +1473,36 @@ struct PerpTurn<'a> {
 }
 
 impl PerpTurn<'_> {
-    fn apply(self, h: &mut Harness, market: &Keypair, pool: &mut PerpPool) -> usize {
+    fn apply(mut self, h: &mut Harness, market: &Keypair, pool: &mut PerpPool) -> usize {
+        use smashies_keeper::settlement::Aggregates;
         let key = market.pubkey();
-        let init = pool.salt == 0;
+        let public = h.data(key).len() == PUBLIC_PERP_LEN;
+        let init = pool.supply == 0;
+        let register = init && !public;
+        let decode = |h: &Harness| Aggregates::decode(h.v(), &h.data(key)).unwrap();
+        if public {
+            let state = decode(h);
+            *pool = PerpPool {
+                total: state.total, reserved: state.reserved, supply: state.supply, slot: state.slot, salt: 0,
+            };
+            assert_eq!(state.encode().as_slice(), pool.encode());
+            self.next.salt = 0;
+        }
         let lp = self.action == ACT_PERP_LP;
         let open = self.action == ACT_PERP_OPEN;
         let heartbeat = self.action == ACT_PERP_SETTLE && self.after.salt != 0;
         let roll = open || heartbeat;
-        let fresh = self.next.commit(h.v());
-        assert_eq!(&h.data(key)[VENUE_STATE..], &pool.commit(h.v()));
-        let mut ctx = [key.as_ref(), &pool.commit(h.v()), &fresh].concat();
+        let commit = |state: PerpPool| if public {
+            Aggregates {total:state.total, reserved:state.reserved, supply:state.supply,
+                slot:state.slot, ..Default::default()}.commitment(h.v())
+        } else { state.commit(h.v()) };
+        let fresh = commit(self.next);
+        assert_eq!(&h.data(key)[VENUE_STATE..PERP_LEN], &commit(*pool));
+        let mut ctx = [key.as_ref(), &commit(*pool), &fresh].concat();
         let mut payload = fresh.to_vec();
-        let mut accounts = vec![if init { sign(key) } else { rw(key) }, ro(h.feed)];
+        let mut accounts = vec![if register { sign(key) } else { rw(key) }, ro(h.feed)];
         let mut signers = Vec::new();
-        if init {
+        if register {
             signers.push(market);
         }
         let sk = Sha256::digest([&[0xa0][..], h.program.as_ref(), h.v().as_ref()].concat());
@@ -1492,6 +1524,9 @@ impl PerpTurn<'_> {
                 assert_eq!(&old[L_POSITION..L_BENEFICIARY], &h.leaves[self.input]);
             }
             payload.extend(self.after.maturity.to_le_bytes());
+        }
+        if public {
+            payload.extend(&self.next.encode()[..48]);
         }
         assert_eq!(ctx.len(), if lp { 96 } else { 208 });
         ctx.extend(pool.encode());
@@ -1515,6 +1550,18 @@ impl PerpTurn<'_> {
         };
         let proof = h.prove(q);
         h.verify(&proof, None);
+        if public && heartbeat {
+            let mut all = h.accounts(&proof);
+            all.extend_from_slice(&accounts);
+            let mut wrong = vec![(IX_SETTLE_BASE + self.action) as u8];
+            wrong.extend(&payload);
+            let start = wrong.len() - 48;
+            h.reject(all.clone(), wrong[..start].to_vec(), &[], 100);
+            wrong[start + 16] ^= 1;
+            h.reject(all.clone(), wrong.clone(), &[], 208);
+            wrong[start + 8..start + 16].fill(255);
+            h.reject(all, wrong, &[], 118);
+        }
         if heartbeat {
             // Even a valid proof cannot be applied to a different successor.
             let mut wrong = vec![(IX_SETTLE_BASE + self.action) as u8];
@@ -1540,7 +1587,10 @@ impl PerpTurn<'_> {
         assert_eq!(h.word(h.v(), V_OFF_POOL_BAL), reserve);
         assert_eq!(&h.data(h.v())[V_PERP..V_PERP + 32], key.as_ref());
         assert_eq!(h.word(key, 0), MAGIC_PERP as u64);
-        assert_eq!(&h.data(key)[VENUE_STATE..], &fresh);
+        assert_eq!(&h.data(key)[VENUE_STATE..PERP_LEN], &fresh);
+        if public {
+            assert_eq!(decode(h).encode().as_slice(), self.next.encode());
+        }
         if let Some(lease) = self.lease {
             let id = lease.pubkey();
             let data = h.data(id);
@@ -1570,7 +1620,15 @@ impl PerpTurn<'_> {
 }
 
 fn funded_perp(h: &mut Harness) -> (Keypair, PerpPool, usize) {
-    let market = h.blank(PERP_LEN);
+    funded_perp_mode(h, false)
+}
+
+fn funded_perp_mode(h: &mut Harness, public: bool) -> (Keypair, PerpPool, usize) {
+    let market = h.blank(if public { PUBLIC_PERP_LEN } else { PERP_LEN });
+    if public {
+        let ix = smashies_keeper::settlement::init_serverless(h.program, h.p(), h.v(), market.pubkey());
+        h.ok(ix.accounts, ix.data, &[&market]);
+    }
     let mut pool = PerpPool::default();
     let empty = Long::default();
     let funded = h.deposit(0, 100_000);
@@ -1634,8 +1692,17 @@ fn open_perp(
 
 #[test]
 fn private_perps_lifecycle_and_zero_bad_debt() {
+    perp_lifecycle(false)
+}
+
+#[test]
+fn serverless_perp_lifecycle() {
+    perp_lifecycle(true)
+}
+
+fn perp_lifecycle(public: bool) {
     let mut h = Harness::connected();
-    let (market, mut pool, shares) = funded_perp(&mut h);
+    let (market, mut pool, shares) = funded_perp_mode(&mut h, public);
     let empty = Long::default();
     let withdraw = |h: &mut Harness, input, amount| {
         let balance = h.word(h.wallets[0], SPL_OFF_AMOUNT);
@@ -1736,3 +1803,4 @@ mod dregg;
 mod paymaster_rollover;
 mod prop;
 mod settlement;
+mod tachyon;

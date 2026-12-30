@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {concat,le,hex,check,hash,un64,sha,utf8} from './bytes.js';
-import {isPerp} from './markets.js';
-import {asKey as key,zero,decodeStatement,unsigned} from './spliff-wire.js';
-import {PROOF_BYTES,verifySpliff} from './smashies-prover.js';
+import {isPerp,marketHash,marketBytes} from './markets.js';
+import {asKey as key,zero,checkProofFrame,decodeStatement,unsigned} from './spliff-wire.js';
+import {verifySpliff} from './smashies-prover.js';
 import * as C from './constants.js';
 import {PACKET,VERSION,PROGRAMDATA,CLOCK_TIME,IX_WRITE_PAGE,IX_SEAL,IX_ABORT,
   IX_STAGE1,IX_STAGE2,IX_SETTLE_BASE,MAX_ACCOUNTS,
@@ -52,7 +52,7 @@ export function createScratch(route) {
     data:concat(le(0),le(lamports,8),le(C.SCRATCH_LEN,8),key(route.program))});
 }
 export function stage(proof,route) {
-  check(proof instanceof Uint8Array && proof.length===PROOF_BYTES,'Wrong proof size');
+  checkProofFrame(proof);
   const writes=[];
   for (let offset=0;offset<proof.length;offset+=UPLOAD_CHUNK) {
     const bytes=proof.subarray(offset,offset+UPLOAD_CHUNK);
@@ -67,7 +67,7 @@ export const abort=(route,started=false)=>tx(route,[rw(route.scratch),...(starte
   Uint8Array.of(IX_ABORT));
 export function verifyStage1(statement,route) {
   const s=decodeStatement(statement);
-  const custom=s.action===C.ACT_PROP_AMM && s.terms.some(Boolean);
+  const custom=[C.ACT_PROP_AMM,C.ACT_CROSS_MINI_PROP].includes(s.action) && s.terms.some(Boolean);
   const receipt=route.preallocatedReceipt?payer(route.receipt):rw(route.receipt);
   const accounts=[rw(route.scratch),ro(route.cone),receipt];
   if (custom) accounts.push(ro(route.venue));
@@ -86,6 +86,7 @@ export function settlement(statement,route) {
       hex(ctx.subarray(0,32))===hex(key(r.order)),'Order context mismatch');
     check((action===C.ACT_CREATE_ORDER && ctx.length===128) ||
       (action===C.ACT_FILL_ORDER && ctx.length===184) ||
+      (action===C.ACT_CROSS_MINI_PROP && ctx.length===272) ||
       (action===C.ACT_CANCEL_ORDER && ctx.length===112),'Unexpected order extension');
   }
   if (r.exit) {
@@ -101,7 +102,8 @@ export function settlement(statement,route) {
       opcode=C.IX_FORCE_EXIT;
     }
     if (r.epochRoot) accounts.push(ro(r.epochRoot));
-    return tx(r,accounts,concat([opcode],r.newState,r.exit==='force'?le(unsigned(r.age),8):[]));
+    const inner=concat([opcode],r.newState,r.exit==='force'?le(unsigned(r.age),8):[]);
+    return tx(r,accounts,r.exit==='force'?wrapSettlement(inner,r.openings):inner);
   }
   if (action===C.ACT_SHIELD_DEPOSIT || action===C.ACT_SHIELD_WITHDRAW)
     accounts.push(rw(r.wallet),rw(r.reserve),ro(r.mint),ro(r.authority),ro(r.token));
@@ -138,6 +140,14 @@ export function settlement(statement,route) {
       payload=key(r.lot);
     }
   }
+  if (action===C.ACT_CROSS_MINI_PROP) {
+    check(!r.initialize && key(r.newState).some(Boolean),'Missing PropVault successor');
+    if (ctx) check(hex(ctx.subarray(112,144))===hex(key(r.venue)) &&
+      hex(ctx.subarray(176,208))===hex(key(r.newState)),'Wrong PropVault snapshot');
+    opcode=C.IX_CROSS_MINI_PROP;
+    accounts.push(rw(r.order),ro(r.feed),rw(r.venue));
+    payload=r.newState;
+  }
   if (action>=C.ACT_AMM_SWAP && action<=C.ACT_PARTITION_REDEEM) {
     accounts.push({...rw(r.venue),signer:!!r.initialize});
     if (action===C.ACT_PARTITION_REDEEM) accounts.push(ro(r.feed));
@@ -164,16 +174,27 @@ export function settlement(statement,route) {
       payload=concat(payload,open?key(r.beneficiary):[],le(next,8));
     }
   }
+  if (r.aggregates) {
+    const n=r.aggregates;
+    check(isPerp(action) && !r.initialize && n.salt.length===32 && !n.salt.some(Boolean) &&
+      n.reserved<=n.total && n.slot===slot && hex(marketHash(key(r.vault),n))===hex(key(r.newState)),
+      'Invalid public market successor');
+    payload=concat(payload,marketBytes(n).subarray(0,48));
+  }
   // Priced covenant spends on otherwise unpriced paths bind a live
   // observation. The presence of the price is public in the statement.
   if (priceE6 && [C.ACT_SHIELD_TRANSFER,C.ACT_SHIELD_WITHDRAW,C.ACT_CREATE_ORDER,
     C.ACT_CANCEL_ORDER,C.ACT_AMM_SWAP,C.ACT_PARTITION_MINT].includes(action)) accounts.push(ro(r.feed));
   if (r.epochRoot) accounts.push(ro(r.epochRoot));
-  return tx(route,accounts,concat([opcode],payload));
+  return tx(route,accounts,wrapSettlement(concat([opcode],payload),r.openings));
 }
 // Extract only public routing fields. The private tail never enters a packet.
 export function marketRoute(statement,ctx) {
   const {action}=decodeStatement(statement);
+  if (action===C.ACT_CROSS_MINI_PROP) {
+    check(ctx.length===272);
+    return {order:ctx.slice(0,32),orderContext:ctx,venue:ctx.slice(112,144),newState:ctx.slice(176,208)};
+  }
   check(isPerp(action) || action===C.ACT_PROP_AMM);
   check(ctx.length===(action===C.ACT_PERP_LP?96:action===C.ACT_PROP_AMM?160:208));
   const route={venue:ctx.slice(0,32),initialize:!ctx.subarray(32,64).some(Boolean),newState:ctx.slice(64,96)};
@@ -249,4 +270,19 @@ export async function snapshot(url,pyth) {
   const priceE6=price/scale;
   check(priceE6>0n,'Price rounds to zero');
   return {slot:BigInt(slot),clock:time,priceE6,confE6:(conf+price%scale+scale-1n)/scale};
+}
+
+export function initTachyonShard(r,shard,depth) {
+  check(Number.isInteger(shard) && shard>=0 && shard<256 && Number.isInteger(depth) && depth>=1 && depth<=24);
+  return tx(r,[ro(r.vault),rw(r.shard),system],Uint8Array.of(C.IX_INIT_TACHYON_SHARD,shard,depth));
+}
+export const rolloverTachyonShard=r=>tx(r,[ro(r.vault),rw(r.shard)],Uint8Array.of(C.IX_ROLLOVER_TACHYON_SHARD));
+export const initServerlessPerp=r=>tx(r,[rw(r.vault),payer(r.venue)],Uint8Array.of(C.IX_INIT_SERVERLESS_PERP));
+
+export function wrapSettlement(inner,openings) {
+  if (!openings) return inner;
+  check(openings.length===(inner[0]===C.IX_SETTLE_BASE+C.ACT_CROSS_PAIR?4:2),'Missing shard openings');
+  const data=concat([C.IX_TACHYON_BURN_AND_SETTLE],le(inner.length,2),inner,...openings);
+  check(data.length<=PACKET,'Shard paths exceed packet limit');
+  return data;
 }

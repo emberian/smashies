@@ -18,7 +18,7 @@ let run = try prover.measured(statement: example.statement, witness: example.wit
 print(run.digest, run.proveMs, run.verifyMs, run.usedGPU)
 ```
 
-Pass the 288-byte statement and canonical private witness to `prove(statement:witness:)` for arbitrary actions. A typed overload accepts `SpliffStatement` and `Witness`. The prover checks the private inputs, routed SHA and arithmetic values, projection, Gram sumcheck, adjoint, ring opening and public verification before returning. The research verifier only checks the public transcript and four bridge projections. Full private-relation soundness remains open. Do not use success as spend authorization.
+Pass the 288-byte statement and canonical private witness to `prove(statement:witness:)` for arbitrary actions. A typed overload accepts `SpliffStatement` and `Witness`. The prover checks the private inputs, routed SHA and arithmetic values, projection, Gram sumcheck, adjoint, ring opening and public verification before returning. The research verifier only checks the public transcript and the ring projection. Full private-relation soundness remains open. Do not use success as spend authorization.
 
 `SmashiesMetal` owns the shared protocol code, bundled parameters and CPU fallback. `SmashiesCore` preserves its previous public type names and supplies transport, key custody, stealth and PIR. `SmashiesUI` supplies both app and extension views. Each row uses one `UInt128` for 128 columns. A depth-16 path has 48 siblings. Both proof and statement start with `SPLF\x00`. Matrix labels start with `Smashies/SPLIFF/`. Priced covenant slots remain scheduled even when unused. The prover transposes one 64-row tile at a time and reads each triplet directly from the packed words. It submits up to three blocks at a time with all blinders. Local EpochPIR recovery processes at most 128 rows per submission, keeping the same rotation for all 1,568 bytes. No constant-time claim is made for the runtime, witness checks, sampler, rejection loop or GPU execution.
 
@@ -26,10 +26,12 @@ Use `proveWithSeed` only for public compatibility tests. The Lean seed is SHA-25
 
 ## Network and delivery
 
+For a private keeper opening, create a `TeeQuoteVerifier` and send its `nonce`. Decode the [quote bundle](../docs/guide/TEE_ATTESTATION.md) as `TeeQuoteVerifier.Bundle` and call `delegateMinismash` with the trusted RPC, program, account, endpoint, image and TCB policy. It returns encrypted file bytes. This API never sends the opening to the RPC.
+
 - Set a session RPC URL and optional keeper base URL in **Vault → RPC and relay settings**. The client accepts HTTPS and loopback HTTP at `127.0.0.1`. **Check latest blockhash** reads the configured RPC. Relay publication is a separate explicit action. Direct HTTP reveals connection metadata to the keeper. The client has no built-in OHTTP gateway or keys.
-- `SolanaV1TransactionBuilder.packetPlan` validates a proof and builds 25 unsigned packets. Supply real account addresses and a bank quote for 41,216 bytes of refundable scratch (about 0.2878 SOL). See the [optional route fields](../docs/guide/WIRE_SPEC.md#optional-order-and-exit-instructions) for delegated cancellation, external fills and redemption tickets. `SolanaRpcClient.submit` refreshes blockhashes, hands each exact message and ordered signer list to the caller’s signer, then waits for confirmation. The callback reports confirmed steps. After an interruption, inspect the on-chain scratch and receipt state before resuming. The receiving RPC and validator must support these v1 packets.
+- `SolanaV1TransactionBuilder.packetPlan` validates a proof and builds 27 unsigned packets. Supply real account addresses and a bank quote for 42,664 bytes of refundable scratch (about 0.2978 SOL). See the [optional route fields](../docs/guide/WIRE_SPEC.md#optional-order-and-exit-instructions) for delegated cancellation, external fills and redemption tickets. `SolanaRpcClient.submit` refreshes blockhashes, hands each exact message and ordered signer list to the caller’s signer, then waits for confirmation. The callback reports confirmed steps. After an interruption, inspect the on-chain scratch and receipt state before resuming. The receiving RPC and validator must support these v1 packets.
 - A sponsored withdrawal binds the recipient token account, relayer token account and little-endian fee in the 72-byte context before proving. The quote in the app is illustrative. Wallet links use the adapter’s callback and encryption public key. The adapter owns session encryption and transaction signing.
-- `submitRelay` sends only version, statement and proof and checks the returned digest. Keeper acceptance is a publication receipt. `fetchShard` sends a fresh masked query to `/pir-query` and checks the recovered 1,568-byte shard against the independently supplied Merkle root.
+- `submitRelay` sends only version, statement and proof and checks the returned digest. Keeper acceptance is a publication receipt. `SolanaRpcClient.fetchShard` uses a separate finalized RPC and a pinned program, vault and optional account. It caches one public hint from `/pir/epoch`, sends a fresh query to `/pir/query` and checks the full 1,568-byte record at `first + index` locally. Set `gapShard` for an active gap window or `stateless` for a note page without a hint. See [wire costs](../docs/guide/MARKETS_AND_PRIVATE_SYNC.md#epochpir-and-local-verification).
 - Open a binary `.smashdrop` file, paste `smashies://drop?data=<base64url>` or use the existing `smashies://drop/v1/<base64url>` form. Messages cards use [Apple’s supported data URL format](https://developer.apple.com/documentation/messages/msmessage/url). Claiming validates recipient re-encryption and any memo before storing the encrypted frame. A memo requires the 128-byte context in hex. A successful claim opens local data and conveys no evidence of chain settlement. The app and Messages extension have separate device-only Keychain identities. Open replies in the same target that generated the receiving address.
 
 ## Native Apple Metal (`MSL 3.0+`) Kernels
@@ -115,15 +117,15 @@ xcrun -sdk iphoneos metallib SmashiesPLS.air -o default.metallib
 
 ## Measured Performance (Apple M2 Max, 38-Core GPU, Swift 6 Release)
 
-The release tests sampled the following operations on macOS. The transfer proof took 113.60 ms with 1.25 ms for verification in one run. Runtime varies with rejection sampling and load.
+The release tests sampled the following operations on macOS. The transfer proof took 189.99 ms with 1.38 ms for verification in one run. Runtime varies with rejection sampling and load.
 
 | Operation | GPU kernel (ms) | Metal wall (ms) | Swift CPU (ms) |
 |---|---:|---:|---:|
-| 16,384 stealth candidates | 7.22 | 14.05 | 295.96 |
-| 64 block commitments | 5.81 | 11.13 | 589.54 |
-| 1,568 × 256 EpochPIR | 0.07 | 0.92 | 1.24 |
+| 16,384 stealth candidates | 10.89 | 16.46 | 277.07 |
+| 64 block commitments | 5.91 | 10.87 | 568.53 |
+| 1,568 × 256 EpochPIR | 0.07 | 0.97 | 1.20 |
 
-The release suite sampled 47.44 MiB after proving and 31.47 MiB during retrieval. An earlier implementation reached 51.02 MiB before the packing and batching changes. These macOS snapshots cannot establish peak usage on an iOS device.
+Fresh release test processes sampled 32.72 MiB after proving and 9.52 MiB with retrieval buffers live. The combined suite previously measured 45.88 and 30.24 MiB respectively. These macOS snapshots cannot establish peak usage on an iOS device.
 
 The [extension measurements](AppStore/APP_STORE_REVIEW_NOTES.md#4-extension-memory-measurements) separate the CPU and Metal paths, live buffer use and post-purge footprint.
 

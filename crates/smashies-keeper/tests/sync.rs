@@ -176,3 +176,118 @@ fn tachyon_lean_materialize_and_opening() {
         .unwrap()
         .verify(&empty.root(), 1, &[255; 32]));
 }
+
+#[test]
+fn compressed_keeper_lean_browser() {
+    use smashies_keeper::{http::Router, pir};
+    use std::{net::TcpListener, process::Command, sync::mpsc, thread, time::Duration};
+    let run = Run::new();
+    let db = epoch();
+    run.write("records", db.bytes());
+    run.write("anchor", &db.root());
+    let mut request = b"EPQQ\0".to_vec();
+    request.resize(pir::HEADER + 1024, 0);
+    assert_eq!(pir::handle_pir_query(&db, &request).unwrap().len(), 1965);
+    request[pir::HEADER..pir::HEADER + 4].copy_from_slice(&(P_LS as u32).to_le_bytes());
+    assert!(pir::handle_pir_query(&db, &request).is_err());
+    assert!(pir::handle_pir_query(&db, &request[1..]).is_err());
+    assert!(pir::handle_pir_epoch(&db, &request[..17]).is_err());
+    let mut router = Router::default();
+    router.epochs.insert(0, db);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (done, stop) = mpsc::channel();
+    let server = thread::spawn(move || {
+        while stop.try_recv().is_err() {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    stream.set_nonblocking(false).unwrap();
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(15)))
+                        .unwrap();
+                    router
+                        .handle(&stream, &stream, |_| Err("unexpected relay".into()))
+                        .unwrap();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5))
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
+    });
+    let result = Command::new("node")
+        .current_dir(support::root())
+        .arg("web/test/keeper_pir.mjs")
+        .arg(&run.0)
+        .arg(url)
+        .status();
+    done.send(()).unwrap();
+    server.join().unwrap();
+    assert!(result.unwrap().success());
+    run.cli(&["pir-reply", "records", "request", "lean"]);
+    let reply = run.read("reply");
+    assert_eq!(&reply[..5], b"EPQR\0");
+    assert_eq!(reply.len() - 5, 1960);
+    assert_eq!(reply, run.read("lean"));
+}
+
+#[test]
+fn finalized_pages_and_gap_order() {
+    use smashies_keeper::{abi::*, pir};
+    use solana_address::Address;
+    let vault = Address::new_from_array([13; 32]);
+    let sealed = Address::new_from_array([14; 32]);
+    let leaves: Vec<_> = (0u32..512).map(|i| sha(&[&i.to_le_bytes()])).collect();
+    let partial = Epoch::from_leaves(&leaves[..257], 256).unwrap();
+    assert_eq!(
+        verify_at(&partial.root(), 511, &partial.bytes()[255 * SHARD_BYTES..]).unwrap(),
+        [0; 32]
+    );
+    let page = Epoch::from_leaves(&leaves, 256).unwrap();
+    assert_eq!(page.root(), Epoch::from_leaves(&leaves, 0).unwrap().root());
+    assert_eq!(
+        verify_at(&page.root(), 256, &page.bytes()[..SHARD_BYTES]).unwrap(),
+        leaves[256]
+    );
+    assert!(verify_at(&page.root(), 0, &page.bytes()[..SHARD_BYTES]).is_err());
+    let mut data = vec![0; EPOCH_ROOT_LEN];
+    data[..8].copy_from_slice(b"SPLFEPC1");
+    data[8..40].copy_from_slice(vault.as_ref());
+    data[40] = 3;
+    data[48..].copy_from_slice(&page.root());
+    assert!(pir::notes(&leaves, 256, 3, vault, sealed, &data).is_ok());
+    let mut records = page.bytes().to_vec();
+    assert!(pir::archived(records.clone(), 256, 3, vault, sealed, &data).is_ok());
+    assert!(pir::archived(records.clone(), 0, 3, vault, sealed, &data).is_err());
+    records[EPOCH_BYTES - 1] ^= 1;
+    assert!(pir::archived(records, 256, 3, vault, sealed, &data).is_err());
+    assert!(pir::notes(&leaves, 256, 4, vault, sealed, &data).is_err());
+    let mut data = vec![0; VAULT_DATA_LEN];
+    data[..8].copy_from_slice(b"SPLFVLT1");
+    data[V_HISTORY + 32..V_HISTORY + 64].copy_from_slice(&page.root());
+    assert!(pir::notes(&leaves, 256, 0, vault, vault, &data).is_ok());
+    let mut gap = vec![0; TACHYON_LEN];
+    gap[..8].copy_from_slice(b"SPLFTCH1");
+    gap[8..40].copy_from_slice(vault.as_ref());
+    gap[T_SHARD] = 5;
+    gap[T_DEPTH] = 1;
+    let mut cut = [0; 33];
+    cut[0] = 6;
+    let mut top = [0; 33];
+    top[0] = 1;
+    top[32] = 1;
+    let l = sha(&[&[TAG_TACHYON], &[0; 33], &cut]);
+    let r = sha(&[&[TAG_TACHYON], &cut, &top]);
+    let h = sha(&[&[TAG_TACHYON, 1], &l, &r]);
+    let root = sha(&[&[TAG_TACHYON, 1], &h, &sha(&[&[TAG_TACHYON]])]);
+    gap[T_ACTIVE..T_UNION].copy_from_slice(&root);
+    let mut nf = [0; 32];
+    nf[0] = 5;
+    let db = pir::gaps(&[nf], 0, 5, vault, &gap).unwrap();
+    assert_eq!(&db.bytes()[..32], &l);
+    assert_eq!(&db.bytes()[SHARD_BYTES..SHARD_BYTES + 32], &r);
+    gap[T_ACTIVE] ^= 1;
+    assert!(pir::gaps(&[nf], 0, 5, vault, &gap).is_err());
+}

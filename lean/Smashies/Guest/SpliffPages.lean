@@ -34,10 +34,10 @@ def workOff := proofOff + proofLen
 def scratchLen := workOff + WORKSPACE_LEN
 def proof (i := 1) := acctDataAddr i proofOff
 
-theorem page_bounds : scratchLen = 41216 ∧ vkLen = 1949696 ∧
+theorem page_bounds : scratchLen = 42664 ∧ vkLen = 1949696 ∧
     scratchLen ≤ SPLIFF_MAX_ACCT_DATA_LEN ∧
     SCRATCH_HEADER_LEN + vkLen ≤ SPLIFF_MAX_ACCT_DATA_LEN ∧ proofLen ≤ SPLIFF_MAX_PROOF_BYTES ∧
-    workOff % 8 = 0 ∧ workOff = 33024 ∧ WORKSPACE_LEN = 8192 := by decide
+    workOff % 8 = 0 ∧ workOff = 40616 ∧ WORKSPACE_LEN = 2048 := by decide
 
 def pagePda (i payer : Nat) (kind : Expr) : Stm := .all [
   save 13216 (.lit (strToU64LE "spl-page")), save 13224 kind,

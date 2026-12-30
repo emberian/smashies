@@ -6,6 +6,7 @@ import Spliff.AdaptiveQrom
 import Smashies.Spliff.ConeSemantics
 import Smashies.Spliff.PlsUnitsAndDerived
 import Smashies.Spliff.SpliffProofs
+import Smashies.Spliff.OuterEvaluation
 
 /-! The descriptor below uses the core codec. The executable Smashies DAG uses
 a different numbering convention and encodes identity rows as empty lists.
@@ -403,7 +404,7 @@ def PrivateChecks (s : SpliffStatement) (w : Witness) : Prop :=
   s.valid ∧ w.covenantsOK s ∧
   (Perp.isAction s.action || [w.left.note,w.right.note,w.out0,w.out1].all (·.asset != ASSET_PERP_POS)) ∧
   w.reserves.size = (if s.action == ACT_FILL_ORDER then 16 else if Perp.isAction s.action then Perp.tailBytes
-    else if s.action == ACT_PROP_AMM then 256 else 0) ∧ w.context.size = contextLength s.action w.context.size ∧
+    else if s.action == ACT_PROP_AMM || s.action == ACT_CROSS_MINI_PROP then 256 else 0) ∧ w.context.size = contextLength s.action w.context.size ∧
   [w.terms.allow,w.terms.alternative,w.terms.inbox].all (·.size == 32) ∧
   w.pool.size = 64 ∧ w.opening.size = 32 ∧ [w.sold,w.received,w.earliest].all (· < 2^64) ∧
   w.left.valid w.domain s.anchor w.covenants.1 ∧ w.right.valid w.domain s.anchor w.covenants.2 ∧
@@ -457,6 +458,27 @@ theorem fork_opening (f : Fork) (valid : f.Valid) :
   obtain ⟨opened,bound,_⟩ := PlsUnitsAndDerived.pls_unconditional_two_transcript_opening_extraction
     f.key f.root _ _ _ _ SPLIFF_RESP_LINF_MAX a b c d e g h i
   exact ⟨opened,fun k hk => Nat.lt_of_le_of_lt (bound k hk) (by decide)⟩
+
+/-- The same extracted vector opens the leaf and its full radix projection.
+    The second hypothesis concerns the reconstructed words themselves.
+    Obtaining both equalities by rewinding a hash transcript remains separate. -/
+theorem fork_ring_opening (f : Fork) (stmt pre : ByteArray) (valid : f.Valid)
+    (common : recoverRing stmt pre (transform f.c₀) (transform f.z₀) =
+      recoverRing stmt pre (transform f.c₁) (transform f.z₁)) :
+    f.Opens ∧
+    (∀ row s, slotMatVec radixKey f.opening row s = slotReduce (radixRoot stmt pre row s)) ∧
+    (∀ i < SPLIFF_LEAF_SCALARS, (vecSubInt f.z₀ f.z₁)[i]!.natAbs ≤ 2*SPLIFF_RESP_LINF_MAX) := by
+  have opened := (fork_opening f valid).1
+  obtain ⟨a,b,c,d,e,g,h,_⟩ := valid
+  have same : slotRecoverT radixKey (radixRoot stmt pre)
+      (toSlotRing (transform f.c₀)) (toSlotVec (transform f.z₀)) =
+      slotRecoverT radixKey (radixRoot stmt pre)
+      (toSlotRing (transform f.c₁)) (toSlotVec (transform f.z₁)) := by
+    funext row s k
+    rw [radix_recovery,radix_recovery,common]
+  obtain ⟨ring,bounded,_⟩ := PlsUnitsAndDerived.pls_unconditional_two_transcript_opening_extraction
+    radixKey (radixRoot stmt pre) _ _ _ _ SPLIFF_RESP_LINF_MAX a b c d e g h same
+  exact ⟨opened,ring,bounded⟩
 
 /-- The strict profile is an input to the imported extraction theorem.
 The ABI gives a specific obstruction to specializing it to the deployed fold. -/
@@ -713,7 +735,7 @@ def anchorFor (c : ConeDesc) (pub : Nat → Bool) (z : Mat) (den : Nat → Nat)
 /-- The descriptor has no primary public inputs. -/
 noncomputable abbrev anchor := anchorFor (descriptor Cone.template.2) default
 
-def fsDomains := [TAG_FS_U1,TAG_FS_U2,TAG_FS_ALPHA,TAG_FS_SUMCHECK,
+def fsDomains := [TAG_FS_U1,TAG_FS_U2,TAG_FS_U3,TAG_FS_ALPHA,TAG_FS_SUMCHECK,
   TAG_FS_CASCADE,TAG_FS_GAUSS,TAG_FS_LINEAR]
 
 /-- The two openings have different moduli. Q36 needs the scalar gcd

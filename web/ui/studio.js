@@ -46,7 +46,7 @@ function propPreview() {
   }
 }
 
-export function mountStudio({vault,observation,table,compute,bind,download}) {
+export function mountStudio({networkEpoch,vault,observation,table,compute,bind,download}) {
   let desk,last,side='long',busy=false,version=0;
   const mark=()=>({slot:read('perpSlot'),priceE6:amount('mark'),confE6:0n});
   const entry=price=>V.entryPosition(amount('collateral'),amount('cap'),side,read('leverage'),price);
@@ -162,14 +162,31 @@ export function mountStudio({vault,observation,table,compute,bind,download}) {
 
   function resetSync() {
     epoch=null;
-    $('externalEpoch').hidden=$('shardSet').value!=='file';
+    const set=$('shardSet').value;
+    $('externalEpoch').hidden=set!=='file';
+    $('keeperEpoch').hidden=!set.startsWith('live');
+    $('pirModeLabel').hidden=set==='liveGaps';
+    show('pageLabel',set==='liveGaps'?'Gap shard · 0–255':'First leaf · multiple of 256');
     show('syncResult','');
   }
+  $('keeperEpoch').oninput=resetSync;
   $('shardSet').onchange=$('epochFile').onchange=$('epochRoot').oninput=resetSync;
   $('shard').oninput=()=>show('syncResult','');
   for (const id of ['sync','badSync']) bind(id,async()=>{
     const v=vault(),set=$('shardSet').value,notes=set==='notes',index=Number(read('shard'));
     check(index<256,'Choose an index from 0 to 255');
+    if (set.startsWith('live')) {
+      const value=id=>$(id).value.trim(),gaps=set==='liveGaps',page=Number(read('pirPage'));
+      if (!epoch) epoch=networkEpoch({keeper:value('pirKeeper'),rpc:value('pirRpc'),program:value('pirProgram'),
+        vault:value('pirVault'),account:value('pirAccount')||value('pirVault'),epoch:read('pirId'),
+        first:gaps?0:page,shard:gaps?page:null,stateless:!gaps && value('pirMode')==='packed'});
+      const retrieve=epoch;
+      show('syncResult','Checking finalized account and requesting page…');
+      const {leaf,root,bytes}=await retrieve(index,id==='badSync');
+      if (retrieve===epoch && index===Number(read('shard')))
+        show('syncResult','Verified · '+bytes+' B reply · root '+brief(root)+'\nShard '+hex(leaf));
+      return;
+    }
     const external=set==='file',key=external?$('epochFile').files[0]:v.roots.at(-1)+notes;
     if (!epoch || epochKey!==key || epoch.rotations===256) {
       if (external) {
@@ -186,7 +203,7 @@ export function mountStudio({vault,observation,table,compute,bind,download}) {
       epochKey=key;
     }
     const record=epoch.retrieve(index,epoch.root,id==='badSync');
-    show('syncResult',record?'Verified · rotation '+(epoch.rotations-1)+' · root '+brief(epoch.root)+'\nShard '+hex(record):
+    show('syncResult',record?'Verified · 1,960 B payload · root '+brief(epoch.root)+'\nShard '+hex(record):
       'Local abort · no retry sent');
   },'syncResult');
 

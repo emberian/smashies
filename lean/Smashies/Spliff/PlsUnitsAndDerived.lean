@@ -129,7 +129,7 @@ theorem stealth_decaps_o1_diversifier_invariant (sk : Stealth.ViewingKey)
   · cases h
 
 theorem splf_frame_kib_ratio_exact :
-    Wire.size = 32928 ∧ 32 * Wire.size = 1029 * 1024 ∧ 2 * Wire.size < 68 * 1024 := by decide
+    Wire.size = 40520 ∧ 128 * Wire.size = 5065 * 1024 ∧ Wire.size < 40 * 1024 := by decide
 
 theorem projection_subtract (z y c b : Nat)
     (h : z % P_LS = (y + c*b) % P_LS) :
@@ -137,12 +137,12 @@ theorem projection_subtract (z y c b : Nat)
   unfold P_LS at *
   omega
 
-theorem d4_slot_projection_cancels_secret_exact (stmt p : ByteArray) (c z y : Array Nat)
-    (h : ∀ j < 4, bridgeEval z (32*j) % P_LS =
-      (bridgeEval y (32*j) + c[32*j]! * target (bridgeHash stmt p) p j) % P_LS) :
-    ∀ j < 4, (recoverD4 stmt p c z)[j]! = bridgeEval y (32*j) % P_LS := by
+theorem ring_projection_cancels_secret_exact (stmt p : ByteArray) (c z y : Array Nat)
+    (h : ∀ j < SPLIFF_RING_DEG, bridgeEval z j % P_LS =
+      (bridgeEval y j + c[j]! * target (bridgeHash stmt p) p (j/32)) % P_LS) :
+    ∀ j < SPLIFF_RING_DEG, (recoverRing stmt p c z)[j]! = bridgeEval y j % P_LS := by
   intro j hj
-  rw [recoverD4_get stmt p c z j hj]
+  rw [recoverRing_get stmt p c z j hj]
   exact projection_subtract _ _ _ _ (h j hj)
 
 /-- Fixed-width sections in the order used by the single-instruction serializer. -/
@@ -157,21 +157,21 @@ theorem v1_bytes_formula (n m b s : Nat) :
 def upload (n signatures : Nat) := v1Bytes 4 3 (2+4+4+n) signatures
 
 def limitPlan : List (Nat × Nat) :=
-  [(1, v1Bytes 3 2 (4+8+8+32) 2), (1, upload 3700 2), (7, upload 3700 1),
-   (1, upload (Wire.size - 8*3700) 1), (1, v1Bytes 3 2 1 1),
+  [(1, v1Bytes 3 2 (4+8+8+32) 2), (1, upload 3700 2), (9, upload 3700 1),
+   (1, upload (Wire.size - 10*3700) 1), (1, v1Bytes 3 2 1 1),
    (1, v1Bytes 6 5 (1+SPLIFF_STATEMENT_BYTES) 1), (8, v1Bytes 5 4 1 1),
    (4, v1Bytes 5 4 1 1), (1, v1Bytes 11 10 (1+32) 1)]
 
 def planTotals (xs : List (Nat × Nat)) := xs.map (fun (n,b) => n*b)
 
 theorem staged_verification_scratch_and_v1_packet_plan_exact :
-    limitPlan = [(1,332),(1,4023),(7,3959),(1,3587),(1,217),(1,604),(8,283),(4,283),(1,513)] ∧
-    planTotals limitPlan = [332,4023,27713,3587,217,604,2264,1132,513] ∧
-    (limitPlan.map Prod.fst).sum = 25 ∧ (planTotals limitPlan).sum = 40385 ∧
+    limitPlan = [(1,332),(1,4023),(9,3959),(1,3779),(1,217),(1,604),(8,283),(4,283),(1,513)] ∧
+    planTotals limitPlan = [332,4023,35631,3779,217,604,2264,1132,513] ∧
+    (limitPlan.map Prod.fst).sum = 27 ∧ (planTotals limitPlan).sum = 48495 ∧
     (∀ row ∈ limitPlan, row.2 ≤ 4096) ∧
-    (Wire.size + 3699) / 3700 = 9 ∧ 3700*8 + 3328 = Wire.size ∧
+    (Wire.size + 3699) / 3700 = 11 ∧ 3700*10 + 3520 = Wire.size ∧
     SpliffPages.workOff = Layout.SCRATCH_HEADER_LEN + Wire.size ∧
-    SpliffPages.scratchLen = 96 + Wire.size + 8192 ∧ SpliffPages.scratchLen = 41216 ∧
+    SpliffPages.scratchLen = 96 + Wire.size + 2048 ∧ SpliffPages.scratchLen = 42664 ∧
     SpliffPages.vkLen = 1949696 := by decide
 
 abbrev Four := Fin 4 → Nat × Nat

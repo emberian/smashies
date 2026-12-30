@@ -52,7 +52,7 @@ theorem epoch_root_immutable_forever :
 
 theorem rollover_handler_wired_in_program :
     Smashies.Program.handlers[IX_ROLLOVER_TREE - 1]? = some Smashies.Roots.rolloverTree ∧
-    Smashies.SpliffVerifierAsm.appendIndex = 31 :=
+    Smashies.SpliffVerifierAsm.appendIndex = 36 :=
   ⟨rfl, rfl⟩
 
 /-! ## Sealed `SPLFEPC1` world projection and whole-chain persistence -/

@@ -142,9 +142,9 @@ def selfTest : IO Unit := do
         check (changed.valid && !checkWitness changed {w with out0 := n}) "unbalanced transfer"
     if name == "limit" then
       check (Sha256.hex (sha256 p) ==
-        "f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07") "Limit transcript vector"
+        "32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246") "Limit transcript vector"
       for off in [0,Wire.u1,Wire.u2,Wire.rounds,Wire.terminal,Wire.terminal+24,
-          Wire.mask,Wire.leaf0,Wire.challenge,Wire.response] do
+          Wire.mask,Wire.u3,Wire.outer,Wire.post,Wire.post+24,Wire.post+48,Wire.leaf0,Wire.challenge,Wire.response] do
         check (!verifySpliff s.encode (p.set! off (p[off]! ^^^ 1))) s!"edited section {off}"
       let oversized := ((p.set! Wire.response 255).set! (Wire.response+1) 255).set! (Wire.response+2) 31
       check (!checkRespBounds (decodeZ oversized) && !verifySpliff s.encode oversized) "response infinity norm"

@@ -14,6 +14,7 @@ import Smashies.Protocol.ExternalDexAndDecimals
 import Smashies.Spliff.ConeSemantics
 import Smashies.Spliff.PlsUnitsAndDerived
 import Smashies.Protocol.Inbox
+import Smashies.Protocol.TeeAttestation
 
 open Lean
 open Smashies.Field
@@ -109,6 +110,10 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.Spliff.slot_mac_bounds
   , ``Smashies.Spliff.coeff_roundtrip
   , ``Smashies.Spliff.reduced_chunks_eq
+  , ``Smashies.Spliff.Small.limits
+  , ``Smashies.Spliff.Small.rejection_vectors
+  , ``Smashies.Spliff.Small.discard_partial
+  , ``Smashies.Spliff.blockTransform_first_pad
   , ``Smashies.Spliff.blockCommit_skip_zero_rings_eq
   , ``Smashies.ProgramProofs.prop_post_conserves
   , ``Smashies.Spliff.witness_covenants
@@ -144,6 +149,10 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.Spliff.witness_authenticates
   , ``Smashies.Spliff.transfer_balances
   , ``Smashies.Spliff.verify_requires_checks
+  , ``Smashies.Spliff.accepted_outer
+  , `Smashies.OuterEvaluation.mle_agreement_count
+  , `Smashies.OuterEvaluation.fixed_leaf_mle_bound
+  , `Smashies.OuterEvaluation.pls_tight_limb_bridge
   , ``Smashies.Spliff.accepted_opening
   , ``Smashies.Spliff.butterflies_get
   , ``Smashies.Spliff.ntt_forward
@@ -153,7 +162,7 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.Spliff.canonicalRoots_iff
   , ``Smashies.Spliff.decodeZ_get
   , ``Smashies.Spliff.recoverT_get
-  , ``Smashies.Spliff.recoverD4_get
+  , ``Smashies.Spliff.recoverRing_get
   , ``Smashies.Spliff.matVec_padded_pair
   , ``Smashies.Spliff.Tree.append_pair_correct
   , ``Smashies.Spliff.Note.dummy_zero_only
@@ -175,6 +184,11 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.EpochPir.decrypt_shard
   , ``Smashies.EpochPir.decrypt_response
   , ``Smashies.EpochPir.sampled_decrypt
+  , ``Smashies.EpochPir.modulus_switch_rounding_error_bound
+  , ``Smashies.EpochPir.compressed_epoch_pir_decrypt_bit_exact
+  , ``Smashies.EpochPir.compressed_record_exact
+  , ``Smashies.EpochPir.block10_exact
+  , ``Smashies.EpochPir.compressed_merkle_sound_or_located_collision
   , ``Smashies.EpochPir.vpir_merkle_sound_or_located_collision
   , ``Smashies.Tachyon.growTree_preserves_lookup_and_tail_empty
   , ``Smashies.Tachyon.rollover_prunes_hot_window
@@ -183,10 +197,25 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.Tachyon.union_path
   , ``Smashies.Tachyon.insertion_exact
   , ``Smashies.Tachyon.covers_rollover
+  , ``Smashies.Tachyon.Live.padding
+  , ``Smashies.Tachyon.Live.init_refines
+  , ``Smashies.Tachyon.Live.split_refines
+  , ``Smashies.Tachyon.Live.step_preserves_valid
+  , ``Smashies.Tachyon.Live.never_reopens
+  , ``Smashies.Tachyon.Live.burned_nullifier_never_verifies_without_collision
+  , ``Smashies.TachyonGuest.tachyon_split_subroutine_slot
+  , ``Smashies.TachyonGuest.tachyon_radix256_borrow_iff_lt
+  , ``Smashies.TachyonGuest.tachyon_radix256_successor_eq_word_succ
+  , ``Smashies.TachyonGuest.tachyon_init_and_rollover_stm_exact
+  , ``Smashies.TachyonGuest.tachyon_split_and_burn_stm_exact
   , ``Smashies.Stealth.negacyclic_bilinear_transpose
   , ``Smashies.Stealth.decrypt_noise_bound_and_bit_exact
   , ``Smashies.Stealth.roundtrip
   , ``Smashies.Stealth.fo_reencrypt_rejects_tampered_ciphertext
+  , ``Smashies.TeeAttestation.sev_snp_debug_or_migratable_always_rejected
+  , ``Smashies.TeeAttestation.nitro_zero_pcr0_debug_always_rejected
+  , ``Smashies.TeeAttestation.tdx_debug_or_sept_ve_always_rejected
+  , ``Smashies.TeeAttestation.verified_tee_quote_authenticates_dregg_keeper_node_or_collision
   , ``Smashies.ProgramProofs.tokenProfile_iff
   , ``Smashies.Coalgebra.always_coinduct
   , ``Smashies.Coalgebra.always_unfold_iff
@@ -338,6 +367,10 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.GuestRefinement.readTargetProgress_claim_exec_sound
   , ``Smashies.GuestRefinement.dregg_claim_stm_refines_book_step
   , ``Smashies.GuestRefinement.dregg_close_stm_refines_ownerClose
+  , ``Smashies.ProgramProofs.cross_mini_prop_posting
+  , ``Smashies.GuestRefinement.tachyon_cross_serverless_dispatch
+  , ``Smashies.GuestRefinement.crossMiniProp_book_and_posting_sound
+  , ``Smashies.GuestRefinement.serverlessPerp_public_genesis_and_guards_sound
   , ``Smashies.ConeSemantics.gate_parity_forces_carry
   , ``Smashies.ConeSemantics.gate_sum_le_three_unique
   , ``Smashies.ConeSemantics.choose_pair_disjoint_and_exact
@@ -360,7 +393,7 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.PlsUnitsAndDerived.append_pair_syscall_cu_budget_exact
   , ``Smashies.PlsUnitsAndDerived.external_mint_surplus_invariant_across_flow
   , ``Smashies.PlsUnitsAndDerived.zero_rug_order_fill_guarantees
-  , ``Smashies.PlsUnitsAndDerived.d4_slot_projection_cancels_secret_exact
+  , ``Smashies.PlsUnitsAndDerived.ring_projection_cancels_secret_exact
   , ``Smashies.PlsUnitsAndDerived.staged_verification_scratch_and_v1_packet_plan_exact
   , ``Smashies.PlsUnitsAndDerived.simd_accumulation_exact
   , ``Smashies.PlsUnitsAndDerived.pls_prime_and_ord512_eq_32
@@ -405,11 +438,15 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.CompactScratch.compact_scratch_rent_strictly_below_0_30_sol
   , ``Smashies.CompactScratch.compact_stage1_memory
   , ``Smashies.CompactScratch.commitment_byte_budget
-  , ``Smashies.CompactScratch.compact_stage2_memory_disjoint_in_32k_heap_and_8k_work
-  , ``Smashies.CompactScratch.compactStage2_recovers_identical_T_and_D4
+  , ``Smashies.CompactScratch.compact_stage2_memory_disjoint_in_32k_heap_and_2k_work
+  , ``Smashies.CompactScratch.compactStage2_recovers_identical_T_and_ring
   , ``Smashies.CompactScratch.compactStage2_widths
   , ``Smashies.CompactScratch.circular_or_remap_virtual_adjoint_equiv
   -- Resolved in the imported proof environment below, with the same authored-name check.
+  , ``Smashies.PublicWiringBridge.slotMul_scalar
+  , ``Smashies.PublicWiringBridge.radix_product
+  , ``Smashies.PublicWiringBridge.radix_recovery
+  , `Smashies.SpliffCoreBridge.fork_ring_opening
   , `Smashies.SpliffCoreBridge.descriptor_well_formed
   , `Smashies.SpliffCoreBridge.evalCone_iff_diagonal
   , `Smashies.SpliffCoreBridge.column_ports

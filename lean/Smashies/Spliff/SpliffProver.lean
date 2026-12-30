@@ -2,9 +2,9 @@
 import Smashies.Spliff.SpliffGram
 
 /-! Reference research transcript. The prover checks the complete local trace
-and integer ties. The public verifier checks the sumcheck recurrence, the
-terminal scalar constraint and all ring equations. [Open] A succinct opening
-of every committed trace, mask and metadata evaluation. In particular this
+and integer ties. The public verifier checks both sumcheck recurrences,
+the equality polynomial and the ring response. [Open] Authentication of
+the three masked evaluations against the digit commitments. In particular this
 verifier alone does not establish knowledge of a valid private spend. -/
 namespace Smashies.Spliff
 open SpliffAbi
@@ -33,9 +33,12 @@ private def collapse (v : Array Fp3) (r : Fp3) : Array Fp3 := Id.run do
 def roundHash (state msg : ByteArray) := sha256 (frame #[tag TAG_FS_SUMCHECK,state,msg])
 
 private def sumcheck (init : ByteArray) (left right : Array Int) (leftOne rightOne : Int)
-    (lambda claim : Int) (masks : Array Fp3) : Except String ByteArray := do
+    (lambda claim : Int) (masks : Array Fp3) :
+    Except String (ByteArray × Array Fp3 × Array Fp3 × Array Fp3 × Fp3) := do
   let mut x := (Cone.evaluate Cone.dag left leftOne).map Fp3.scalar
   let mut y := (Cone.evaluate Cone.dag right rightOne).map fun a => Fp3.scalar (a+lambda)
+  let xs := x
+  let ys := y
   let mut expected := Fp3.zero
   let mut correction := Fp3.scalar (-claim)
   let mut h := init
@@ -75,9 +78,100 @@ private def sumcheck (init : ByteArray) (left right : Array Int) (leftOne rightO
   let l := masks[30]!
   let r := masks[31]!
   let adj := correction - l*yEval - r*xEval - l*r
-  return out ++ (xEval+l).encode ++ (yEval+r).encode ++ adj.encode
+  return (out ++ (xEval+l).encode ++ (yEval+r).encode ++ adj.encode,rs,xs,ys,correction)
 
-def checkSumcheck (stmt p : ByteArray) : Option (Array Fp3) := do
+def outerSeed (stmt p : ByteArray) :=
+  sha256 (tag TAG_FS_U3 ++ stmt ++ p.extract 0 Wire.outer)
+
+def batch3 (beta x y m : Fp3) := x + beta*(y + beta*m)
+
+private def batchAt (p : ByteArray) (pos : Nat) (beta : Fp3) : Option Fp3 := do
+  return batch3 beta (← Fp3.decode p pos) (← Fp3.decode p (pos+24)) (← Fp3.decode p (pos+48))
+
+/-- Add an independent affine pad vanishing at the first twelve challenges.
+    Each coordinate is in little-endian Boolean cube order. -/
+private def affinePad (rs pads : Array Fp3) (off : Nat) : Array Fp3 := Id.run do
+  let mut v := #[Fp3.zero]
+  for j in [:SPLIFF_OUTER_ROUNDS] do
+    let a := pads[off+j]!
+    let b := a*rs[j]!
+    v := v.map (· - b)
+    v := v ++ v.map (· + a)
+  return v
+
+/-- Contract the high three bits of the two affine cone outputs first.
+    The third column distributes the Libra terminal correction over rows. -/
+private def outerSumcheck (stmt pre : ByteArray) (rs xs ys masks pads : Array Fp3)
+    (correction : Fp3) : Except String ByteArray := do
+  let mut h := outerSeed stmt pre
+  let beta := fpChallenge h
+  let some init := batchAt pre Wire.terminal beta | throw "missing first terminal"
+  let mut expected := init
+  let high := eqWeights (rs.extract SPLIFF_OUTER_ROUNDS 15)
+  let mut w := eqWeights (rs.extract 0 SPLIFF_OUTER_ROUNDS)
+  let l := masks[30]!
+  let r := masks[31]!
+  let mut x := affinePad rs pads 0
+  let mut y := affinePad rs pads 12
+  let mut m := affinePad rs pads 24
+  for i in [:SPLIFF_LEAF_SCALARS] do
+    let mut u := Fp3.zero
+    let mut v := Fp3.zero
+    for j in [:high.size] do
+      u := u + xs[j*SPLIFF_LEAF_SCALARS+i]!*high[j]!
+      v := v + ys[j*SPLIFF_LEAF_SCALARS+i]!*high[j]!
+    x := x.set! i (x[i]! + u + l)
+    y := y.set! i (y[i]! + v + r)
+    m := m.set! i (m[i]! + correction - l*v - r*u - l*r)
+  let mut f := (Array.range w.size).map fun i => batch3 beta x[i]! y[i]! m[i]!
+  let mut out := ByteArray.emptyWithCapacity (Wire.leaf0-Wire.outer)
+  for _ in [:SPLIFF_OUTER_ROUNDS] do
+    let mut a := Fp3.zero
+    let mut b := Fp3.zero
+    let mut c := Fp3.zero
+    for i in [:w.size/2] do
+      let u := w[2*i]!
+      let v := f[2*i]!
+      let du := w[2*i+1]!-u
+      let dv := f[2*i+1]!-v
+      a := a + u*v
+      b := b + du*v + u*dv
+      c := c + du*dv
+    unless a+a+b+c == expected do throw "outer endpoint mismatch"
+    let msg := frame #[a.encode,c.encode]
+    for byte in msg do out := out.push byte
+    h := roundHash h msg
+    let t := fpChallenge h
+    expected := a+t*(b+t*c)
+    w := collapse w t
+    f := collapse f t
+    x := collapse x t
+    y := collapse y t
+    m := collapse m t
+  unless w[0]! * batch3 beta x[0]! y[0]! m[0]! == expected do throw "outer terminal mismatch"
+  return out ++ x[0]!.encode ++ y[0]!.encode ++ m[0]!.encode
+
+def checkOuter (stmt p : ByteArray) (rs : Array Fp3) : Option (Array Fp3) := do
+  guard (rs.size == 15 && p.size == Wire.size)
+  let mut h := outerSeed stmt p
+  let beta := fpChallenge h
+  let mut expected ← batchAt p Wire.terminal beta
+  let mut eq := Fp3.one
+  let mut point := #[]
+  for i in [:SPLIFF_OUTER_ROUNDS] do
+    let pos := Wire.outer + i*48
+    let a ← Fp3.decode p pos
+    let c ← Fp3.decode p (pos+24)
+    let b := expected - a - a - c
+    h := roundHash h (p.extract pos (pos+48))
+    let t := fpChallenge h
+    point := point.push t
+    expected := a+t*(b+t*c)
+    eq := eq * (rs[i]!*t + (Fp3.one-rs[i]!)*(Fp3.one-t))
+  guard (eq * (← batchAt p Wire.post beta) == expected)
+  return point
+
+def checkFirst (stmt p : ByteArray) : Option (Array Fp3) := do
   guard (p.size == Wire.size && p.extract 0 8 == Wire.magic)
   let mut h := preAlpha stmt p
   let mut expected := Fp3.zero
@@ -97,6 +191,11 @@ def checkSumcheck (stmt p : ByteArray) : Option (Array Fp3) := do
   guard (x*y+mask == expected)
   return rs
 
+def checkSumcheck (stmt p : ByteArray) : Option (Array Fp3) := do
+  let rs ← checkFirst stmt p
+  let _ ← checkOuter stmt p rs
+  return rs
+
 def verifySpliff (statement proof : ByteArray) : Bool :=
   (SpliffStatement.decode statement).isSome && (checkSumcheck statement proof).isSome &&
     verifyLeaf statement proof
@@ -104,23 +203,25 @@ def verifySpliff (statement proof : ByteArray) : Bool :=
 private def proveTrace (s : SpliffStatement) (w : Witness) (tr : Trace) (seed : ByteArray) :
     IO ByteArray := do
   let stmt := s.encode
-  let masks := (Array.range 32).map fun i => fpChallenge (sha256 (putLE (seed.push 1) i 4))
+  let masksSeed := seedDomain seed 1
+  let masks := (Array.range 32).map fun i => fpChallenge (sha256 (putLE masksSeed i 4))
   let bank := masks.foldl pushFp #[]
-  let head := Wire.magic ++ witnessRoot tr bank (sha256 (seed.push 0))
+  let packed := packedWitness tr
+  let head := Wire.magic ++ columnRoot packed bank (sha256 (seedDomain seed 0)) ((tr.scheduled*SPLIFF_M+2)/3)
   let t := preJ stmt head
   let g := gram tr.v
   let j := bin1 t
   let y ← IO.ofExcept (projection j tr)
-  let routes ← IO.ofExcept (route s w tr (fpChallenge (sha256 (t.push 1))))
+  let routes ← IO.ofExcept (route s w tr (fpChallenge (sha256 (seedDomain t 1))))
   let data := metadata g y routes
-  let u2 := encodeRoot (blockCommit (commitLayer data (sha256 (seed.push 6))) (sha256 (seed.push 7)))
+  let u2 := encodeRoot (blockCommit (commitLayer data (sha256 (seedDomain seed 6))) (sha256 (seedDomain seed 7)))
   let pre := head ++ u2
   let h := preAlpha stmt pre
   let alpha := randomSmall (tag TAG_FS_ALPHA ++ h) (SPLIFF_K*SPLIFF_TAU) 255
   let z := foldZ tr alpha
-  let rho := randomSmall (h.push 0) SPLIFF_TAU 255
-  let sigma := randomSmall (h.push 1) SPLIFF_TAU 255
-  let lambda := (randomSmall (h.push 2) 1 255)[0]!
+  let rho := randomSmall (seedDomain h 0) SPLIFF_TAU 255
+  let sigma := randomSmall (seedDomain h 1) SPLIFF_TAU 255
+  let lambda := (randomSmall (seedDomain h 2) 1 255)[0]!
   let left := combine z rho
   let right := combine z sigma
   let u := alphaDot alpha rho
@@ -135,11 +236,23 @@ private def proveTrace (s : SpliffStatement) (w : Witness) (tr : Trace) (seed : 
     let bit := ((i.toUInt64 - tr.active.toUInt64) >>> 63).toNat
     leftOne := leftOne + u[i]! * bit
     rightOne := rightOne + v[i]! * bit
-  let rounds ← IO.ofExcept (sumcheck h left right leftOne rightOne lambda claim masks)
+  let (rounds,rs,xs,ys,correction) ← IO.ofExcept (sumcheck h left right leftOne rightOne lambda claim masks)
   let mut digits := Array.emptyWithCapacity (4*SPLIFF_TAU*SPLIFF_M+data.size+bank.size)
   for col in z do
     for x in col do digits := pushDigits digits x 4
-  let proof ← openLeaf stmt (pre ++ rounds) seed (digits ++ data ++ bank)
+  -- Exact Euclidean quotients of the checked projection and Gram batches.
+  for i in [:SPLIFF_BIN1_ROWS] do
+    let mut dot := 0
+    for k in [:SPLIFF_K] do dot := dot + y[k*SPLIFF_BIN1_ROWS+i]! * u[k]!
+    digits := pushDigits digits (dot / (P_LS : Int)) 3
+  digits := pushDigits digits (claim / (P61 : Int)) 3
+  let padsSeed := seedDomain seed 8
+  let pads := (Array.range 36).map fun i => fpChallenge (sha256 (putLE padsSeed i 4))
+  digits := pads.foldl pushFp digits
+  let u3 := columnRoot digits #[] (sha256 (seedDomain seed 9)) digits.size
+  let before := pre ++ rounds ++ u3
+  let outer ← IO.ofExcept (outerSumcheck stmt before rs xs ys masks pads correction)
+  let proof ← openLeaf stmt (before ++ outer) seed (digits ++ data ++ bank ++ packed)
   unless verifySpliff stmt proof do throw (IO.userError "internal transcript verification failed")
   return proof
 

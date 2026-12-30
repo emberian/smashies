@@ -5,7 +5,8 @@ import Smashies.Tools.TurnFixture
 open Smashies.Layout Smashies.SpliffAbi
 
 /-- Read-only account offsets for the integration harness. -/
-def testAbi : List (String × Nat) := Smashies.DreggLease.parameters ++ [
+def testAbi : List (String × Nat) := Smashies.DreggLease.parameters ++ settlementParameters ++ [
+  ("MAGIC_TACHYON", MAGIC_TACHYON.toNat),
   ("IX_ROLLOVER_TREE", IX_ROLLOVER_TREE),
   ("ACT_CREATE_ORDER", ACT_CREATE_ORDER),
   ("ACT_FILL_ORDER", ACT_FILL_ORDER),
@@ -168,6 +169,9 @@ def testAbi : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("STAGE1_ROWS", Smashies.SpliffVerifierAsm.rowsPerPart),
   ("STAGE2_PARTS", Smashies.SpliffVerifierAsm.stage2Parts),
   ("WIRE_ROUNDS", Smashies.Spliff.Wire.rounds),
+  ("WIRE_U3", Smashies.Spliff.Wire.u3),
+  ("WIRE_OUTER", Smashies.Spliff.Wire.outer),
+  ("WIRE_POST", Smashies.Spliff.Wire.post),
   ("WIRE_CHALLENGE", Smashies.Spliff.Wire.challenge),
   ("WIRE_RESPONSE", Smashies.Spliff.Wire.response),
   ("SCRATCH_LEN", Smashies.SpliffPages.scratchLen),

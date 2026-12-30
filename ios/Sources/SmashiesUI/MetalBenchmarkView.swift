@@ -52,7 +52,7 @@ public struct MetalBenchmarkView: View {
                         LabeledContent("pls_epoch_pir_batch (1568×256)", value: String(format: "%.2f ms", ms))
                     }
 
-                    LabeledContent("32,928-B proof · prove / verify", value: proofTiming ?? "—")
+                    LabeledContent("40,520-B proof · prove / verify", value: proofTiming ?? "—")
                     Button(isRunning ? "Running…" : "Run On-Device Metal Benchmark") {
                         runBenchmarks()
                     }

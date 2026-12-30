@@ -8,7 +8,7 @@ import {fold} from '../src/spliff-cone.js';
 import {computeWGSL,gpuFold,initWebGpu,webGpuStatus,gpuArithmeticCheck,gpuBlockCommitBatch,
   gpuScanStealthBatch,gpuEpochPirInnerProducts,gpuEpochPirQuery} from '../src/webgpu.js';
 
-const digest='f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07';
+const digest='32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246';
 const same=(xs,ys,msg)=>check(xs.length===ys.length && xs.every((x,i)=>x===ys[i]),msg);
 async function rejects(run,msg) {
   try {await run();} catch (e) {if (e.message.includes(msg)) return;throw e;}
@@ -87,8 +87,8 @@ async function proof(gpu) {
   const reference=proveSpliff(s,w,k),before=webGpuStatus().submissions.blocks;
   const result=await proveSpliffAsync(s,w,k);
   same(result,reference,'Async transcript differs from the synchronous prover');
-  check(result.length===32928 && verifySpliff(s,result) && hex(sha(result))===digest,'Limit fixture mismatch');
-  if (gpu) check(webGpuStatus().submissions.blocks===before+2,'Expected one witness root and one metadata submission');
+  check(result.length===40520 && verifySpliff(s,result) && hex(sha(result))===digest,'Limit fixture mismatch');
+  if (gpu) check(webGpuStatus().submissions.blocks===before+3,'Expected witness, metadata and folded root submissions');
   return {bytes:result.length,sha256:hex(sha(result))};
 }
 

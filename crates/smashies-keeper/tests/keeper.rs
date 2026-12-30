@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 use serde_json::json;
 use smashies_keeper::{
-    abi::*, crank::*, hex, http::Router, pir_server::*, sha, stealth, transport::*, triggers::*,
-    Digest, Relay, Result,
+    abi::*, crank::*, hex, http::Router, pir_server::*, transport::*, triggers::*,
+    Relay, Result,
 };
 use solana_address::Address;
 use solana_hash::Hash;
@@ -121,7 +121,7 @@ fn dispatch_and_stage_layouts() -> Result<()> {
         for signing in [false, true] {
             r.signing_receipt = signing.then(|| key(15));
             let plan = Crank::new(&r, &relay)?.initial_plan(1234)?;
-            let ix = &plan[11].instruction;
+            let ix = &plan[13].instruction;
             assert_eq!(
                 ix.accounts.len(),
                 5 + usize::from(a == 15) - usize::from(signing)
@@ -130,7 +130,7 @@ fn dispatch_and_stage_layouts() -> Result<()> {
             if a == 15 {
                 assert_eq!(ix.accounts[4].pubkey, key(8).0);
             }
-            let settle = &plan[24].instruction;
+            let settle = &plan[26].instruction;
             assert_eq!(settle.data[0], 6 + a);
             let count = [12, 8, 13, 9, 10, 9, 15, 9, 9, 9, 9, 10, 10, 10, 9][a as usize - 1];
             assert_eq!(settle.accounts.len(), count);
@@ -146,11 +146,11 @@ fn dispatch_and_stage_layouts() -> Result<()> {
     }
     let r = route(Venue::Transfer, false, vec![]);
     let plan = Crank::new(&r, &relay(2, false, false))?.initial_plan(1234)?;
-    let hashes = vec![Hash::new_from_array([1; 32]); 25];
+    let hashes = vec![Hash::new_from_array([1; 32]); 27];
     assert!(packet_batch(r.payer.0, &plan, &hashes).is_err());
     let batch = packet_batch(r.payer.0, &plan, &[])?;
     assert_eq!(batch["packets"][1]["bytes"], 4023);
-    assert_eq!(batch["packets"][9]["bytes"], 3587);
+    assert_eq!(batch["packets"][11]["bytes"], 3779);
     Ok(())
 }
 
@@ -296,57 +296,6 @@ fn order_and_lease_boundaries() {
     );
 }
 
-struct TestQuote(Digest);
-impl QuoteVerifier for TestQuote {
-    fn verify(
-        &self,
-        evidence: &[u8],
-        nonce: &Digest,
-        measurement: &[u8],
-        binding: &Digest,
-    ) -> Result<()> {
-        if evidence == b"test" && *nonce == [3; 32] && measurement == [7; 48] && *binding == self.0
-        {
-            Ok(())
-        } else {
-            Err("quote mismatch".into())
-        }
-    }
-}
-#[test]
-fn attested_callback_only_on_eligible_price() -> Result<()> {
-    let a = stealth::address(&[2; 32], &[9; 16]);
-    let verifier = TestQuote(sha(&[&[0x3c], &2u64.to_le_bytes(), &[7; 48], &a]));
-    assert!(stealth::attestation_stealth_binding(0, &[7; 48], &a).is_err());
-    assert!(stealth::attestation_stealth_binding(2, &[7; 32], &a).is_err());
-    assert!(Runner::attest([2; 32], [9; 16], 1, &[7; 48], &[3; 32], b"test", &verifier).is_err());
-    let mut bundle = Bundle::seal(
-        2,
-        &[7; 48],
-        &a,
-        &[6; 32],
-        [1; 12],
-        &policy(Trigger::Limit {
-            band: band(2_000_000),
-        }),
-        b"private job",
-    )?;
-    let attest = |d| Runner::attest([2; 32], d, 2, &[7; 48], &[3; 32], b"test", &verifier);
-    assert!(attest([8; 16]).is_err());
-    let runner = attest([9; 16])?;
-    assert!(!runner.tick(&bundle, price(9), [0; 2], |_, _| panic!())?);
-    assert!(runner.tick(&bundle, price(10), [0; 2], |e, data| {
-        assert_eq!(e.branch, 0);
-        assert_eq!(data, b"private job");
-        Ok(())
-    })?);
-    bundle.encrypted[0] ^= 1;
-    assert!(runner
-        .tick(&bundle, price(10), [0; 2], |_, _| panic!())
-        .is_err());
-    Ok(())
-}
-
 #[test]
 fn http_and_rpc_without_sockets() -> Result<()> {
     let mut router = Router::default();
@@ -406,7 +355,7 @@ fn http_and_rpc_without_sockets() -> Result<()> {
         Dispatch::Emitted
     ));
     let batch = rpc.batch.unwrap();
-    assert_eq!(batch["packets"].as_array().unwrap().len(), 25);
+    assert_eq!(batch["packets"].as_array().unwrap().len(), 27);
     assert_ne!(batch["next"]["unsigned"], batch["packets"][0]["unsigned"]);
     Ok(())
 }

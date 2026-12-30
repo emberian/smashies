@@ -3,11 +3,11 @@
 //! transport::unsigned_packet. Allocate the record and token accounts first.
 use crate::{
     abi::*,
-    attestation_stealth_binding, bytes,
+    bytes,
     crank::{guest, ro, rw, sign, Phase, Step},
     require, sha,
     stealth::CIPHERTEXT_BYTES,
-    triggers::QuoteVerifier,
+    tee::{self, Challenge, QuoteBundle},
     word, Digest, Result,
 };
 use solana_address::Address;
@@ -15,10 +15,11 @@ use solana_instruction::AccountMeta;
 
 pub const MINT: Address = Address::new_from_array(DREGG_MINT);
 
-/// Created only after the caller's quote verifier accepts the registry binding.
+/// Created only after hardware verification with production roots.
 pub struct VerifiedKeeper<'a> {
     pub(crate) address: &'a [u8],
     pub(crate) binding: Digest,
+    pub(crate) issued: std::time::Instant,
 }
 
 pub fn authority(program: Address, record: Address) -> Address {
@@ -56,7 +57,7 @@ pub struct KeeperNode {
 }
 
 impl KeeperNode {
-    fn validate(&self) -> Result<()> {
+    pub(crate) fn validate(&self) -> Result<()> {
         require(
             match self.status {
                 1 => self.bonded_dregg >= MIN_KEEPER_BOND_DREGG as u64,
@@ -117,26 +118,30 @@ impl KeeperNode {
         Ok(data)
     }
 
-    /// Authenticate the program owner of the account before decoding it.
-    /// Use a verifier configured for the expected platform and image.
-    pub fn verify_quote<'a>(
+    pub(crate) fn verify_quote<'a>(
         &self,
         address: &'a [u8],
         endpoint: &[u8],
-        evidence: &[u8],
-        nonce: &Digest,
-        verifier: &impl QuoteVerifier,
+        evidence: &QuoteBundle,
+        challenge: Challenge,
+        policy: &tee::Policy,
     ) -> Result<VerifiedKeeper<'a>> {
-        self.validate()?;
-        let binding = attestation_stealth_binding(self.tee_platform, &self.measurement, address)?;
-        require(
-            self.status == 1
-                && self.stealth_binding == binding
-                && self.endpoint_digest == sha(&[endpoint]),
-            "inactive or inconsistent keeper",
+        let (nonce, issued, now) = challenge.consume()?;
+        tee::verify_keeper_attestation_bundle(
+            self,
+            address,
+            endpoint,
+            evidence,
+            &nonce,
+            policy,
+            now,
+            &tee::PRODUCTION,
         )?;
-        verifier.verify(evidence, nonce, &self.measurement, &binding)?;
-        Ok(VerifiedKeeper { address, binding })
+        Ok(VerifiedKeeper {
+            address,
+            binding: self.stealth_binding,
+            issued,
+        })
     }
 
     pub fn slots(&self, principal: u64) -> Result<u64> {

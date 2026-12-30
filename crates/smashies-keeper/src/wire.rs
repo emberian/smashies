@@ -71,11 +71,12 @@ impl Relay {
         let a = s[S_ACTION];
         let branch = s[S_BRANCH];
         require(
-            (1..=ACT_PROP_AMM as u8).contains(&a)
+            (1..=ACT_CROSS_MINI_PROP as u8).contains(&a)
                 && s[S_ASSET] < NUM_SHIELDED_ASSETS
                 && match a {
                     5 => matches!(branch, 0 | 1 | 128),
                     13 | 15 => branch <= 1,
+                    16 => matches!(branch, 0 | 128),
                     _ => branch == 0,
                 },
             "unsupported statement action, asset or branch",
@@ -100,7 +101,7 @@ impl Relay {
             "missing policy",
         )?;
         require(
-            !matches!(a, 5 | 7 | 10..=15) || word(s, S_PRICE) > 0,
+            !matches!(a, 5 | 7 | 10..=16) || word(s, S_PRICE) > 0,
             "missing price",
         )?;
         Ok(Self {

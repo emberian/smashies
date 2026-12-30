@@ -494,7 +494,7 @@ def outputs (m : Nat) (w : Witness) := noteCash m w.out0 + noteCash m w.out1
 def venueIO (s : SpliffStatement) (w : Witness) (m : Nat) : Nat × Nat :=
   let swap := (cash m (1-s.asset) w.received,cash m s.asset w.sold)
   match s.action with
-  | 5 | 7 => swap
+  | 5 | 7 | 16 => swap
   | 8 => if w.context.extract 32 64 == zero32 then
       (0,cash m 0 w.sold + cash m 1 w.received) else swap
   | 9 => (0,cash m s.asset w.sold)
@@ -509,7 +509,7 @@ def cashBucket (act qty : Nat) : ShieldedBook :=
   if act = 7 then ⟨0,qty,0,0,0,0⟩
   else if act = 5 ∨ act = 8 then ⟨0,0,qty,0,0,0⟩
   else if act = 9 ∨ act = 10 then ⟨0,0,0,qty,0,0⟩
-  else if act = 15 then ⟨0,0,0,0,0,qty⟩
+  else if act = 15 ∨ act = 16 then ⟨0,0,0,0,0,qty⟩
   else ⟨0,0,0,0,qty,0⟩
 
 def bookSide (n escrow qty act : Nat) : ShieldedBook :=
@@ -518,13 +518,13 @@ def bookSide (n escrow qty act : Nat) : ShieldedBook :=
 
 def consumed (s : SpliffStatement) (w : Witness) (m : Nat) : ShieldedBook :=
   bookSide (inputs m w)
-    (if 5 ≤ s.action ∧ s.action ≤ 7 then noteCash m w.left.note else 0)
+    (if (5 ≤ s.action ∧ s.action ≤ 7) ∨ s.action = 16 then noteCash m w.left.note else 0)
     (venueIO s w m).1 s.action
 
 def produced (s : SpliffStatement) (w : Witness) (m : Nat) : ShieldedBook :=
   let (_,got) := venueIO s w m
   bookSide (outputs m w + if s.action = 7 then got else 0)
-    (if s.action = 4 ∨ (s.action = 5 ∧ s.branch = 128) then noteCash m w.out1 else 0)
+    (if s.action = 4 ∨ ((s.action = 5 ∨ s.action = 16) ∧ s.branch = 128) then noteCash m w.out1 else 0)
     (if s.action = 7 then 0 else got) s.action
 
 def Covers (x d : ShieldedBook) : Prop :=
@@ -606,7 +606,7 @@ private theorem action_io {s : SpliffStatement} {w : Witness} (m : Nat) (hm : m 
       rw [hi (by omega),ho (by omega),empty]
       simp only [inputs,outputs,venueIO,h,noteCash,zeroR,zeroZ,empty]
       omega
-  case h_16 => cases ok
+  case h_17 => cases ok
   all_goals
     rename_i h
     try rw [hi (by rw [h]; decide),empty]
@@ -657,12 +657,12 @@ private theorem action_io {s : SpliffStatement} {w : Witness} (m : Nat) (hm : m 
 
 
 def OrderPaid (s : SpliffStatement) (w : Witness) : Prop :=
-  s.action = 5 ∨ s.action = 7 → w.out0.pk = w.terms.inbox ∧ w.terms.minOut ≤ w.out0.value
+  s.action = 5 ∨ s.action = 7 ∨ s.action = 16 → w.out0.pk = w.terms.inbox ∧ w.terms.minOut ≤ w.out0.value
 
 private theorem paid_order {s : SpliffStatement} {w : Witness} (ok : w.predicate s) :
     OrderPaid s w := by
   intro act
-  rcases act with h|h <;> simp only [Witness.predicate,h,Bool.and_eq_true,beq_iff_eq] at ok
+  rcases act with h|h|h <;> simp only [Witness.predicate,h,Bool.and_eq_true,beq_iff_eq] at ok
   · have h := ok.1
     obtain ⟨⟨⟨⟨⟨⟨⟨_,pk⟩,_⟩,value⟩,_⟩,_⟩,elig⟩,_⟩ := h
     rw [value]
@@ -682,12 +682,16 @@ private theorem paid_order {s : SpliffStatement} {w : Witness} (ok : w.predicate
     · simp only [Bool.and_eq_true,decide_eq_true_eq] at elig
       exact elig.1.1.1.1.2
 
+  · have cross := ok.1
+    simp only [Witness.crossMiniProp,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at cross
+    exact ⟨cross.1.1.1.2,cross.1.1.2⟩
+
 def Tagged (s : SpliffStatement) (sp : Spend) (cov : Option Covenant.Spec) : Prop :=
   ∀ c, cov = some c → sp.note.pk = Covenant.ownerPk sp.sk (some c) ∧
     Covenant.permits c s.action sp.note.value s.slot s.priceE6 s.confE6
 
 def FinancialValidity (s : SpliffStatement) (w : Witness) : Prop :=
-  1 ≤ s.action ∧ s.action ≤ 15 ∧ Tagged s w.left w.covenants.1 ∧ Tagged s w.right w.covenants.2 ∧
+  1 ≤ s.action ∧ s.action ≤ 16 ∧ Tagged s w.left w.covenants.1 ∧ Tagged s w.right w.covenants.2 ∧
   OrderPaid s w ∧ ∀ (m : Nat), m < 2 → ∀ x, Covers x (consumed s w m) →
     ∃ y, y = postBook x (consumed s w m) (produced s w m) ∧
       y.total + (if s.asset = m then s.amountOut else 0) =

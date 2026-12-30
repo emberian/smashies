@@ -166,6 +166,8 @@ def Evidence (id : Pubkey) (e : World × World) (k : Pubkey) : Prop :=
 def Settlement (id : Pubkey) (e : World × World) (k : Pubkey) : Prop :=
   ∃ proof s, BoundReceipt id e k proof ∧ SpliffStatement.decode (receiptStmt id e k) = some s ∧
     proof.size = Wire.size ∧
+    (∃ rs ts, checkFirst (receiptStmt id e k) proof = some rs ∧
+      checkOuter (receiptStmt id e k) proof rs = some ts) ∧
     ((∃ w, checkWitness s w ∧ FinancialValidity s w) ∨
       ∃ (g : Game) (f : Fork), ∃ z, g.Valid ∧ g.Heavy (descriptor Cone.template.2) ∧
         Linked g f s ∧ f.Opens ∧ f.z₀ = decodeZ proof ∧
@@ -173,7 +175,8 @@ def Settlement (id : Pubkey) (e : World × World) (k : Pubkey) : Prop :=
 
 theorem settlement_of_evidence {id e k} (h : Evidence id e k) : Settlement id e k := by
   obtain ⟨proof,s,g,f,bound,decode,z,c,fork,valid,widths,ports,heavy,link⟩ := h
-  refine ⟨proof,s,bound,decode,(accepted_opening _ _ bound.2.2).1,?_⟩
+  refine ⟨proof,s,bound,decode,(accepted_opening _ _ bound.2.2).1,
+    accepted_outer _ _ bound.2.2,?_⟩
   obtain ⟨opened,result⟩ := cone_dag_lowers_to_spliff_system_relation g s f fork valid widths ports heavy link
   rcases result with ⟨W,_,_,w,ok,_⟩ | ⟨v,short⟩
   · exact .inl ⟨w,ok,witness_all_actions_balance_book ok⟩
@@ -388,8 +391,8 @@ def Progress : Prop :=
   Program.handlers[Layout.IX_FORCE_EXIT-1]? = some Venues.forceExit ∧
   CancelExit ∧ LeaseExits ∧ VaultExit ∧ SponsoredExit ∧
   (∀ row ∈ PlsUnitsAndDerived.limitPlan, row.2 ≤ Layout.V1_PACKET_BYTES) ∧
-  SpliffPages.scratchLen = 41216 ∧
-  CompactScratch.solanaRentExemptLamports SpliffPages.scratchLen = 287754240 ∧
+  SpliffPages.scratchLen = 42664 ∧
+  CompactScratch.solanaRentExemptLamports SpliffPages.scratchLen = 297832320 ∧
   CompactScratch.solanaRentExemptLamports SpliffPages.scratchLen < 300000000
 
 theorem master_theorem_II_universal_progress_and_drainability : Progress := by

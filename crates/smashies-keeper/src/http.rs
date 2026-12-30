@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! One bounded request per connection. Deploy behind a trusted gateway.
 use crate::{
-    hex,
+    hex, pir,
     pir_server::{Epoch, Tachyon, QUERY_BYTES},
     require, sha, unhex, word, Relay, Result,
 };
@@ -21,6 +21,7 @@ const BINARY: &str = "application/octet-stream";
 pub struct Router {
     pub epochs: BTreeMap<u64, Epoch>,
     pub index: Option<Tachyon>,
+    pub pages: BTreeMap<(u64, u32), Epoch>,
 }
 
 struct Response(u16, &'static str, Vec<u8>);
@@ -60,6 +61,23 @@ impl Router {
                     None => Response::error(409),
                 })
             }
+            ("OPTIONS", "/pir/epoch" | "/pir/query") => Ok(Response(200, BINARY, vec![])),
+            ("POST", "/pir/epoch" | "/pir/query") => {
+                let key = pir::page(body)?;
+                let Some(epoch) = self
+                    .pages
+                    .get(&key)
+                    .or_else(|| self.epochs.get(&key.0).filter(|_| key.1 == 0))
+                else {
+                    return Ok(Response::error(404));
+                };
+                let reply = if path == "/pir/epoch" {
+                    pir::handle_pir_epoch(epoch, body)?
+                } else {
+                    pir::handle_pir_query(epoch, body)?
+                };
+                Ok(Response(200, BINARY, reply))
+            }
             ("POST", "/pir-query") => {
                 require(body.len() == 8 + QUERY_BYTES, "invalid query length")?;
                 let Some(epoch) = self.epochs.get(&word(body, 0)) else {
@@ -86,7 +104,7 @@ impl Router {
         &self,
         input: impl Read,
         receive: &mut impl FnMut(&Relay) -> Result<()>,
-    ) -> Result<Response> {
+    ) -> Result<(Response, bool)> {
         let mut reader = BufReader::new(input);
         let mut header = Vec::new();
         let mut limited = (&mut reader).take(HEADER_LIMIT);
@@ -122,13 +140,14 @@ impl Router {
             }
         }
         let size = length.unwrap_or(0);
-        if size > BODY_LIMIT {
-            return Ok(Response::error(413));
+        if size > BODY_LIMIT && !(path == "/pir/query" && size == pir::STATELESS_QUERY) {
+            return Ok((Response::error(413), false));
         }
         require(method == "POST" || size == 0, "unexpected body")?;
         let mut body = vec![0; size];
         reader.read_exact(&mut body)?;
-        self.route(method, path, &body, receive)
+        let pir = matches!(path, "/pir/epoch" | "/pir/query");
+        Ok((self.route(method, path, &body, receive)?, pir))
     }
     pub fn handle(
         &self,
@@ -136,9 +155,9 @@ impl Router {
         mut output: impl Write,
         mut receive: impl FnMut(&Relay) -> Result<()>,
     ) -> Result<()> {
-        let Response(status, mime, body) = self
+        let (Response(status, mime, body), pir) = self
             .read_request(input, &mut receive)
-            .unwrap_or_else(|_| Response::error(400));
+            .unwrap_or_else(|_| (Response::error(400), false));
         let text = match status {
             200 => "OK",
             202 => "Accepted",
@@ -148,7 +167,12 @@ impl Router {
             413 => "Content Too Large",
             _ => "Service Unavailable",
         };
-        write!(output,"HTTP/1.1 {status} {text}\r\nContent-Length: {}\r\nContent-Type: {mime}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",body.len())?;
+        let cors = if pir {
+            "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: POST\r\nAccess-Control-Allow-Headers: content-type\r\n"
+        } else {
+            ""
+        };
+        write!(output,"HTTP/1.1 {status} {text}\r\n{cors}Content-Length: {}\r\nContent-Type: {mime}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",body.len())?;
         output.write_all(&body)?;
         Ok(())
     }

@@ -18,6 +18,23 @@ export const marketBytes=m=>concat(words(m.total,m.reserved,m.supply),i64(m.fund
 export const positionBytes=p=>p?concat(words(p.long,p.short,p.cash,p.gain,p.entryL,p.entryS),
   i64(p.snapL),i64(p.snapS),word(p.maturity),p.salt):new Uint8Array(104);
 export const marketHash=(vault,m)=>sha([C.TAG_PERP_STATE],vault,marketBytes(m));
+export function publicPerpState(data,vault=data.slice(8,40)) {
+  check(data.length===C.PUBLIC_PERP_LEN && u(data,0)===C.MAGIC_PERP && eq(vault,part(data,8)) &&
+    u(data,C.P_PUBLIC)===1n,'Invalid public market header');
+  const i=C.P_AGGREGATES;
+  const m={total:u(data,i),reserved:u(data,i+8),supply:u(data,i+16),fundL:signed(data,i+24),
+    fundS:signed(data,i+32),slot:u(data,i+40),salt:new Uint8Array(32)};
+  check(m.reserved<=m.total && eq(part(data,40),marketHash(vault,m)),'Invalid public market state');
+  return m;
+}
+
+export function crossMiniPropContext(order,venueKey,prop,next,age) {
+  check(order.length===256 && u(order,8)===1n && prop.length===C.PROP_LEN && u(prop,0)===C.MAGIC_PROP &&
+    eq(part(order,16),part(prop,8)) && venueKey.length===32 && next.length===32 && present(next) &&
+    present(part(prop,40)) && !eq(next,part(prop,40)) && age<=30n,'Invalid order or PropVault snapshot');
+  return concat(order.subarray(48,160),venueKey,part(prop,40),next,prop.subarray(C.PROP_FAIRNESS),word(age));
+}
+
 export const positionNote=(id,p)=>({asset:C.ASSET_PERP_POS,value:p.cash+p.gain,
   pk:sha([C.TAG_OWNER_PK],id),salt:sha([C.TAG_PERP_POS],positionBytes(p))});
 
@@ -53,12 +70,13 @@ export function checkPerp(s,w,cm) {
   const x=w.left.note,auth=w.right.note,y=w.out0,z=w.out1,lp=action===C.ACT_PERP_LP;
   check(!present(s.terms) && x.value===w.sold && y.value===w.received && price>s.confE6 &&
     !auth.value && !auth.asset && !z.value && !z.asset,'Invalid market notes or observation');
+  const publicPair=present(prior) && !present(m.salt) && !present(n.salt);
   check(present(part(ctx,0)) && m.reserved<=m.total && n.reserved<=n.total && n.slot===slot &&
-    present(n.salt) && !eq(n.salt,m.salt) && present(after) && !eq(after,prior) && eq(after,sha(messages[1])),
+    (publicPair || (present(n.salt) && !eq(n.salt,m.salt))) && present(after) && !eq(after,prior) && eq(after,sha(messages[1])),
     'Invalid market state');
   if (present(prior)) {
     const step=BigInt(C.PERP_MAX_FUND_STEP)*(slot-m.slot);
-    check(present(m.salt) && eq(prior,sha(messages[0])) && abs(n.fundL-m.fundL)<=step &&
+    check((publicPair || present(m.salt)) && eq(prior,sha(messages[0])) && abs(n.fundL-m.fundL)<=step &&
       abs(n.fundS-m.fundS)<=step,'Invalid prior state or funding step');
   } else check(lp && !present(marketBytes(m)) && !n.fundL && !n.fundS,'Invalid market initialization');
   if (lp) {
@@ -166,4 +184,57 @@ export function checkProp(s,w,index) {
   } else check(!asset && !left.asset && left.value===x && right.asset===1 && right.value===y &&
     out.asset===C.ASSET_PROP_LP && !change.value && out.value===shares && shares>0n &&
     shares===(m.supply?min(x*m.supply/m.a,y*m.supply/m.b):min(x,y)),'Invalid PropVault mint');
+}
+
+// The live index follows insertion order. The tagged empty subtree on
+// each padding level is implicit in the settlement packet.
+const top=(1n<<256n)+1n;
+const gap=(l,r)=>({hash:sha([C.TAG_TACHYON],le(l,33),le(r,33))});
+const pair=(l,r)=>sha([C.TAG_TACHYON,1],l,r);
+const fork=(x,l,r)=>({x,l,r,hash:pair(l.hash,r.hash)});
+function split(tree,x) {
+  let l=0n,r=top,t=tree;
+  const frames=[];
+  while (t.x!==undefined) {
+    check(t.x!==x,'Already spent');
+    check(frames.length<255,'Shard opening too long');
+    frames.push(t);
+    if (x<t.x) {r=t.x;t=t.l;} else {l=t.x;t=t.r;}
+  }
+  const path=[le(l,33),le(r,33),[frames.length]];
+  t=fork(x,gap(l,x),gap(x,r));
+  for (const f of frames.reverse()) {
+    const right=x>f.x;
+    path.push([Number(right)],right?f.l.hash:f.r.hash);
+    t=right?fork(f.x,f.l,t):fork(f.x,t,f.r);
+  }
+  return [t,concat(...path)];
+}
+
+export function tachyonShard(shard,depth) {
+  check(Number.isInteger(shard) && shard>=0 && shard<256 && Number.isInteger(depth) && depth>=1 && depth<=24);
+  return {shard,depth,window:0n,active:gap(0n,top),union:gap(0n,top)};
+}
+export function tachyonRollover(state) {
+  check(state.window<0xffffffffffffffffn);
+  return {...state,window:state.window+1n,active:gap(0n,top)};
+}
+export function tachyonBurn(state,nf) {
+  check(nf.length===32 && present(nf) && nf[0]===state.shard,'Wrong shard');
+  let x=0n;
+  for (let i=31;i>=0;i--) x=x*256n+BigInt(nf[i]);
+  const [active,a]=split(state.active,x+1n),[union,b]=split(state.union,x+1n);
+  return {state:{...state,active,union},opening:concat(a,b)};
+}
+export function tachyonRoots({active,union,depth}) {
+  let a=active.hash,b=union.hash,empty=sha([C.TAG_TACHYON]);
+  for (let i=0;i<depth;i++) {
+    a=pair(a,empty);b=pair(b,empty);empty=pair(empty,empty);
+  }
+  return concat(a,b);
+}
+export function checkTachyonShard(state,vault,data) {
+  check(data.length===C.TACHYON_LEN && u(data,0)===C.MAGIC_TACHYON && eq(part(data,8),vault) &&
+    u(data,C.T_SHARD)===BigInt(state.shard+256*state.depth) && u(data,C.T_WINDOW)===state.window &&
+    eq(tachyonRoots(state),data.subarray(C.T_ACTIVE)),'Wrong shard or outdated openings');
 }

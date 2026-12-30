@@ -27,7 +27,7 @@ pub(super) fn planned(
     };
     Crank::new(&route, &relay)
         .unwrap()
-        .initial_plan(287_754_240)
+        .initial_plan(297_832_320)
         .unwrap()
         .pop()
         .unwrap()

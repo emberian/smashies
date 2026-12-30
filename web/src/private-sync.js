@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Local research clients. No network, persistent viewing key or spend permission.
+// Only an explicit keeper request performs network I/O.
+import * as C from './constants.js';
+import {publicKey} from './base58.js';
 import {P_LS as P,TAG_STEALTH,TAG_TACHYON,TAG_EPOCH_PIR,SPLIFF_TREE_DEPTH} from './constants.js';
-import {sha,concat,check,le,hex,random,utf8} from './bytes.js';
+import {sha,concat,check,le,hex,random,utf8,un64} from './bytes.js';
 import {ntt,matVec,add,sub} from './spliff-field.js';
 import {asKey,ownerPk,merkleTree,pathRoot} from './spliff-wire.js';
 
@@ -173,85 +175,291 @@ export function gapShards(spent) {
     sha([TAG_TACHYON],le(ends[i],33),le(ends[i+1],33)):sha([TAG_TACHYON]));
 }
 
-// The server receives the database and the encrypted adjoint (a,b).
-// The full response polynomial u is independent of the rotation.
-function setupServer(records,a,b) {
-  const rows=new Int32Array(epochBytes),u=new Int32Array(epochBytes),v=new Int32Array(epochBytes);
-  for (let j=0;j<recordBytes;j++) {
-    const row=poly(i=>records[i][j]);
-    rows.set(row,j*256);
-    u.set(product(row,a),j*256);
-    v.set(product(row,b),j*256);
-  }
-  return {rows,u,v};
-}
-
-// Local EpochPir.sync rehearsal with a fresh query error per rotation.
-export function syncEpoch(leaves) {
-  check(leaves.length===256,'Expected one 256-record epoch');
-  const tree=merkleTree(leaves),records=leaves.map((leaf,i)=>concat(leaf,...tree.path(i)));
-  return syncRecords(records,tree.anchor);
-}
-
-// Match the packed database accepted by smashies-cli pir-sync INDEX ROOT32 EPOCH.
-// The expected root is supplied independently, never read from the records.
 export const recordBytes=32*(1+3*SPLIFF_TREE_DEPTH);
 export const epochBytes=256*recordBytes;
-export function packedEpoch(bytes,root) {
-  check(bytes instanceof Uint8Array && bytes.length===epochBytes,'Expected 256 complete records');
-  return syncRecords(Array.from({length:256},(_,i)=>bytes.subarray(i*recordBytes,(i+1)*recordBytes)),asKey(root));
+export const replyBytes=recordBytes*10/8;
+const variableBytes=32+4*96,packedRows=variableBytes*256*19/8;
+const hintBytes=packedRows+recordBytes-variableBytes;
+const tag=name=>concat(utf8(name),[0]);
+const equal=(a,b)=>a.length===b.length && a.every((x,i)=>x===b[i]);
+const seedA=root=>sha([TAG_EPOCH_PIR,7],root);
+const prefix=(name,id,first)=>concat(tag(name),le(id,8),le(first,4));
+const u64=(b,pos)=>new DataView(b.buffer,b.byteOffset,b.length).getBigUint64(pos,true);
+
+export function encodeSwitched(words,bits) {
+  check([10,14,19].includes(bits) && words.length*bits%8===0,'Invalid packed size');
+  const out=new Uint8Array(words.length*bits/8),levels=2**bits;
+  let acc=0,n=0,pos=0;
+  for (const x of words) {
+    check(Number.isInteger(x) && x>=0 && x<P,'Noncanonical residue');
+    const y=Math.floor((x*levels+half)/P)%levels;
+    acc|=y<<n;n+=bits;
+    while (n>=8) {out[pos++]=acc&255;acc>>>=8;n-=8;}
+  }
+  return out;
+}
+export function liftSwitched(bytes,bits) {
+  check([10,14,19].includes(bits) && bytes.length*8%bits===0,'Invalid packed size');
+  const out=new Int32Array(bytes.length*8/bits),levels=2**bits;
+  let acc=0,n=0,pos=0;
+  for (let i=0;i<out.length;i++) {
+    while (n<bits) {acc|=bytes[pos++]<<n;n+=8;}
+    out[i]=Math.floor((P*(acc&(levels-1))+levels/2)/levels);
+    acc>>>=bits;n-=bits;
+  }
+  return out;
+}
+export function packPirReply(words) {
+  check(words.length===recordBytes,'Invalid row count');
+  return concat(tag('EPQR'),encodeSwitched(words,10));
+}
+export function unpackPirReply(raw) {
+  check(raw.length===5+replyBytes && equal(raw.subarray(0,5),tag('EPQR')),'Invalid PIR reply');
+  return liftSwitched(raw.subarray(5),10);
 }
 
-function syncRecords(records,anchor) {
-  const seed=random(32),z=small(seed,1),a=uniform(seed,2,TAG_EPOCH_PIR);
-  const publicA=uniform(utf8('smashies-epoch-public'),3,TAG_EPOCH_PIR);
-  const masked=product(small(seed,4),publicA);
-  const b=plus(plus(product(z,a),conjugate(masked)),small(seed,5));
-  const {rows,u,v}=setupServer(records,a,b);
-  let k=0;
-  function request(index) {
-    check(k<256,'Start a new epoch');
-    check(Number.isInteger(index) && index>=0 && index<256,'Choose a record from 0 to 255');
-    const rotation=k++,noise=small(sha(seed,[rotation]),6);
-    const query=poly(i=>{
-      const x=i<rotation?-masked[256+i-rotation]:masked[i-rotation];
-      return (2*P+x+noise[i]+(i===index?delta:0))%P;
-    });
-    // Coefficient k of z*u as a dot with each unrotated response row.
-    const weights=poly(i=>z[(rotation-i)&255]*(i<=rotation?1:-1));
-    return {rotation,query,weights};
+function validIndex(index) {
+  check(Number.isInteger(index) && index>=0 && index<256,'Choose a record from 0 to 255');
+}
+function request(root,index) {
+  validIndex(index);
+  const seed=random(32),k=sha(seed)[0],z=small(seed,1),a=uniform(seedA(root),2,TAG_EPOCH_PIR);
+  const mask=product(small(seed,4),uniform(utf8('smashies-epoch-public'),3,TAG_EPOCH_PIR));
+  const b=plus(plus(product(z,a),conjugate(mask)),small(seed,5)),e=small(seed,6);
+  const weights=poly(i=>z[(k-i)&255]*(i<=k?1:-1));
+  // Fold (D*b)[k] into the dot product. Sample a fresh key per query.
+  const query=poly(i=>{
+    const shift=i<k?-mask[256+i-k]:mask[i-k];
+    const adjoint=i<=k?b[k-i]:-b[256+k-i];
+    return (3*P+shift+e[i]+(i===index?delta:0)-adjoint)%P;
+  });
+  return {weights,query};
+}
+function recover(reply,hint,index,root) {
+  const w=unpackPirReply(reply),record=new Uint8Array(recordBytes);
+  for (let i=0;i<record.length;i++) {
+    const x=Math.floor(((add(w[i],hint[i])+radius)%P)/delta);
+    if (x>255) return null;
+    record[i]=x;
   }
-  function recover(index,root,edit,rotation,online,hint) {
-    if (edit) online[0]=add(online[0],delta);
-    const record=new Uint8Array(recordBytes);
-    for (let j=0;j<recordBytes;j++) {
-      const phase=add(sub(online[j],v[j*256+rotation]),hint[j]);
-      const x=Math.floor(((phase+radius)%P)/delta);
-      if (x>255) return null;
-      record[j]=x;
+  return verifyShard(record,index,root);
+}
+
+// One operand is small, so the signed sum fits in 47 bits.
+function smallDots(matrix,vector) {
+  const out=new Int32Array(recordBytes);
+  for (let j=0;j<recordBytes;j++) {
+    let x=0;
+    for (let i=0;i<256;i++) x+=matrix[j*256+i]*vector[i];
+    out[j]=(x%P+P)%P;
+  }
+  return out;
+}
+export function pirServer(records,root) {
+  check(records.length===epochBytes,'Invalid epoch');
+  const rows=new Int32Array(epochBytes);
+  for (let j=0;j<recordBytes;j++) for (let i=0;i<256;i++) rows[j*256+i]=records[i*recordBytes+j];
+  function hint() {
+    const a=uniform(seedA(root),2,TAG_EPOCH_PIR),u=new Int32Array(variableBytes*256);
+    for (let j=0;j<u.length;j+=256) u.set(product(rows.subarray(j,j+256),a),j);
+    const common=records.subarray(variableBytes,recordBytes);
+    for (let i=1;i<256;i++)
+      check(equal(common,records.subarray(i*recordBytes+variableBytes,(i+1)*recordBytes)),'Inconsistent upper path');
+    return concat(encodeSwitched(u,19),common);
+  }
+  function respond(raw) {
+    check(raw.length===1041 && equal(raw.subarray(0,5),tag('EPQQ')) &&
+      (raw[13]===0 || (raw[13]===1 && !raw[15] && !raw[16])),'Invalid query');
+    return packPirReply(smallDots(rows,read(raw,17)));
+  }
+  return {rows,hint,respond};
+}
+// Each upper sibling byte d represents a constant row. Its hint is
+// d times the product of a and the all-ones polynomial, rounded as usual.
+function expandHint(payload,root) {
+  const u=new Int32Array(epochBytes);
+  u.set(liftSwitched(payload.subarray(0,packedRows),19));
+  const unit=product(poly(()=>1),uniform(seedA(root),2,TAG_EPOCH_PIR));
+  const byByte=new Map();
+  for (const [j,d] of payload.subarray(packedRows).entries()) {
+    if (!byByte.has(d)) {
+      const row=unit.map(x=>d*x%P);
+      byByte.set(d,liftSwitched(encodeSwitched(row,19),19));
     }
-    return verifyShard(record,index,root);
+    u.set(byByte.get(d),(variableBytes+j)*256);
   }
-  // One operand is always small (bytes or signed noise), so even
-  // 256 * 255 * (P-1) < 2^47. Keep the synchronous API for callers.
-  function smallDots(matrix,vector) {
-    const out=new Int32Array(recordBytes);
-    for (let j=0;j<recordBytes;j++) {
-      let x=0;
-      for (let i=0;i<256;i++) x+=matrix[j*256+i]*vector[i];
-      out[j]=(x%P+P)%P;
+  return u;
+}
+export function syncEpoch(leaves) {
+  check(leaves.length===256,'Expected one 256-record epoch');
+  const tree=merkleTree(leaves);
+  return packedEpoch(concat(...leaves.map((leaf,i)=>concat(leaf,...tree.path(i)))),tree.anchor);
+}
+export function packedEpoch(bytes,root) {
+  const server=pirServer(bytes,asKey(root)),u=expandHint(server.hint(),root);
+  let count=0;
+  function next(index) {
+    check(count<256,'Start a new epoch');
+    const req=request(root,index);
+    count++;
+    return req;
+  }
+  function retrieve(index,anchor,edit=false) {
+    const {query,weights}=next(index);
+    const reply=server.respond(concat(prefix('EPQQ',0,0),pack(query)));
+    if (edit) reply[5]^=4;
+    return recover(reply,smallDots(u,weights),index,anchor);
+  }
+  async function retrieveAsync(index,anchor,edit=false) {
+    const {query,weights}=next(index);
+    const {gpuEpochPirReply,gpuEpochPirInnerProducts}=await import('./webgpu.js');
+    const [reply,hint]=await Promise.all([gpuEpochPirReply(server.rows,query),gpuEpochPirInnerProducts(u,weights)]);
+    if (edit) reply[5]^=4;
+    return recover(reply,hint,index,anchor);
+  }
+  return {root:root.slice(),retrieve,retrieveAsync,get rotations(){return count;}};
+}
+
+function gapAnchor(witness,data) {
+  let pos=0;
+  const leaves=[],parent=(l,r)=>sha([TAG_TACHYON,1],l,r);
+  function walk(depth) {
+    check(depth<256 && pos<witness.length,'Invalid gap tree');
+    const kind=witness[pos++];
+    if (kind===1) return parent(walk(depth+1),walk(depth+1));
+    check(kind===0 && pos+32<=witness.length && leaves.length<256,'Invalid gap leaf');
+    const leaf=witness.subarray(pos,pos+32);
+    pos+=32;
+    leaves.push(leaf);
+    return leaf;
+  }
+  const pad=sha([TAG_TACHYON]);
+  let root=walk(0),empty=pad;
+  for (let d=0;d<data[C.T_DEPTH];d++) {root=parent(root,empty);empty=parent(empty,empty);}
+  check(pos===witness.length && equal(data.subarray(C.T_ACTIVE,C.T_UNION),root),'Gap anchor mismatch');
+  while (leaves.length<256) leaves.push(pad);
+  return merkleTree(leaves).anchor;
+}
+function endpoint(address) {
+  const url=new URL(address);
+  check(!url.username && !url.password && !url.hash &&
+    (url.protocol==='https:' || (url.protocol==='http:' && url.hostname==='127.0.0.1')),'Use HTTPS or loopback');
+  return url;
+}
+const options={method:'POST',cache:'no-store',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'};
+async function finalized(cfg) {
+  const {program,vault,account=vault,epoch,first=0,shard}=cfg;
+  publicKey(program);publicKey(account);
+  const key=publicKey(vault);
+  const res=await fetch(endpoint(cfg.rpc),{...options,headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getAccountInfo',params:[account,{commitment:'finalized',encoding:'base64'}]})});
+  check(res.ok,'Finalized RPC failed');
+  const env=await res.json(),a=env.result?.value;
+  check(env.jsonrpc==='2.0' && env.id===1 && !env.error && a?.owner===program && a.executable===false &&
+    a.data?.[1]==='base64','Wrong finalized account');
+  const data=un64(a.data[0]),id=BigInt(epoch);
+  if (shard!=null) {
+    check(first===0 && data.length===C.TACHYON_LEN && u64(data,0)===C.MAGIC_TACHYON &&
+      equal(key,data.subarray(8,C.T_SHARD)) && data[C.T_SHARD]===shard && u64(data,C.T_WINDOW)===id &&
+      data[C.T_DEPTH]>=1 && data[C.T_DEPTH]<=24,'Wrong gap window');
+    return witness=>gapAnchor(witness,data);
+  }
+  if (account!==vault) {
+    check(data.length===C.EPOCH_ROOT_LEN && u64(data,0)===C.MAGIC_EPOCH_ROOT &&
+      equal(key,data.subarray(C.E_VAULT,C.E_EPOCH)) && u64(data,C.E_EPOCH)===id,'Wrong sealed epoch');
+    return ()=>data.slice(C.E_ROOT);
+  }
+  check(data.length===C.V_HISTORY+32*C.SPLIFF_ROOT_HISTORY && equal(data.subarray(0,8),utf8('SPLFVLT1')) &&
+    (u64(data,C.V_OFF_LEAF_COUNT)>>34n)===id,'Wrong vault epoch');
+  return (_,root=data.slice(C.V_OFF_MERKLE_ROOT,C.V_OFF_MERKLE_ROOT+32))=>{
+    for (let i=C.V_HISTORY;i<data.length;i+=32) if (equal(root,data.subarray(i,i+32))) return root;
+    throw Error('Root missing from finalized history');
+  };
+}
+async function post(keeper,path,body,max) {
+  const res=await fetch(keeper.href.replace(/\/$/,'')+'/pir/'+path,{...options,body,
+    headers:{'Content-Type':'application/octet-stream'}});
+  check(res.ok && Number(res.headers.get('content-length'))<=max,'Keeper request failed');
+  const reader=res.body.getReader(),bytes=new Uint8Array(max);
+  let offset=0;
+  for (;;) {
+    const {value,done}=await reader.read();
+    if (done) return bytes.subarray(0,offset);
+    if (offset+value.length>max) {
+      await reader.cancel();
+      throw Error('Oversized response');
     }
-    return out;
+    bytes.set(value,offset);
+    offset+=value.length;
   }
-  function retrieve(index,root,edit=false) {
-    const {rotation,query,weights}=request(index);
-    return recover(index,root,edit,rotation,smallDots(rows,query),smallDots(u,weights));
-  }
-  async function retrieveAsync(index,root,edit=false) {
-    const {rotation,query,weights}=request(index);
+}
+
+// The returned handle caches only the public hint. Refresh the independent
+// finalized account on every retrieval. No failure path sends another query.
+export function networkEpoch(config) {
+  const cfg={...config},keeper=endpoint(cfg.keeper),{epoch,first=0}=cfg;
+  check(!keeper.search && keeper.origin!==endpoint(cfg.rpc).origin,'Choose an independent RPC origin');
+  check(Number.isInteger(first) && first>=0 && first<2**32 && first%256===0,'Invalid page start');
+  if (cfg.shard!=null) validIndex(cfg.shard);
+  const selector=cfg.shard==null?first:1+256*cfg.shard;
+  const setup=prefix('EPIR',epoch,selector);
+  let cache;
+  return async function retrieve(index,edit=false) {
+    validIndex(index);
+    const anchor=await finalized(cfg);
+    if (cfg.stateless) {
+      check(cfg.shard==null,'Gap pages require a cached hint');
+      const root=anchor();
+      check(root.some(Boolean),'Empty root');
+      return packedRequest(keeper,epoch,first,index,root,edit);
+    }
+    if (!cache) {
+      const start=81+hintBytes;
+      const raw=await post(keeper,'epoch',setup,start+(cfg.shard==null?0:8703));
+      const root=raw.slice(17,49);
+      check(raw.length>=start && equal(raw.subarray(0,17),prefix('EPQH',epoch,selector)) &&
+        equal(raw.subarray(49,81),seedA(root)) && root.some(Boolean),'Invalid epoch hint');
+      cache={root,witness:raw.slice(start),u:expandHint(raw.subarray(81,start),root)};
+    }
+    const {root,witness,u}=cache;
+    check(equal(root,anchor(witness,root)),'Finalized root mismatch');
+    const {query,weights}=request(root,index);
     const {gpuEpochPirInnerProducts}=await import('./webgpu.js');
-    const [online,hint]=await Promise.all([gpuEpochPirInnerProducts(rows,query),gpuEpochPirInnerProducts(u,weights)]);
-    return recover(index,root,edit,rotation,online,hint);
+    const reply=await post(keeper,'query',concat(prefix('EPQQ',epoch,selector),pack(query)),5+replyBytes);
+    if (edit) reply[5]^=4;
+    const leaf=recover(reply,await gpuEpochPirInnerProducts(u,weights),first+index,root);
+    check(leaf,'Local abort · no retry sent');
+    return {leaf,root,bytes:reply.length};
+  };
+}
+
+// Independent encrypted selectors pack nibbles across rows. The key and
+// all errors come from private randomness independent of the public seed.
+async function packedRequest(keeper,epoch,first,index,root,edit) {
+  const seed=random(32),privateSeed=random(32),z=small(privateSeed,1),ct=[];
+  const unit=Math.floor(P/16);
+  for (let i=0;i<256;i++) {
+    const a=uniform(seed,i,TAG_EPOCH_PIR);
+    const b=plus(product(z,a),small(sha(privateSeed,[i]),5));
+    b[0]=add(b[0],i===index?unit:0);
+    ct.push(pack(b));
   }
-  return {root:anchor.slice(),retrieve,retrieveAsync,get rotations(){return k;}};
+  const raw=await post(keeper,'query',concat(prefix('EPQS',epoch,first),seed,...ct),4229);
+  check(raw.length===4229 && equal(raw.subarray(0,5),tag('EPQP')),'Invalid packed response');
+  if (edit) raw[1797]^=64;
+  const u=liftSwitched(raw.subarray(5,1797),14),v=liftSwitched(raw.subarray(1797,3077),10);
+  const record=new Uint8Array(recordBytes);
+  for (let block=0;block<4;block++) {
+    const mask=product(z,u.subarray(256*block,256*(block+1)));
+    for (let j=0;j<256;j++) {
+      const pos=256*block+j;
+      const x=Math.floor(add(sub(v[pos],mask[j]),Math.floor(unit/2))/unit);
+      check(x<16 && (pos<832 || x===0),'Invalid digit');
+      if (pos<832) record[pos>>1]|=x<<(4*(pos&1));
+    }
+  }
+  record.set(raw.subarray(3077),variableBytes);
+  const leaf=verifyShard(record,first+index,root);
+  check(leaf,'Local abort · no retry sent');
+  return {leaf,root,bytes:raw.length};
 }

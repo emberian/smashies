@@ -2234,6 +2234,78 @@ def toSlotRing (arr : Array Nat) : SlotRing :=
 def toSlotVec (arr : Array Nat) : Fin SPLIFF_LEAF_RINGS → SlotRing :=
   fun col s i => arr[256 * col.val + 32 * s.val + i.val]! % P_LS
 
+/-- A constant slot polynomial acts coefficient by coefficient. -/
+theorem slotMul_scalar (s : Fin 8) (x : Nat) (a : SlotPoly) (k : Fin 32) :
+    slotMul s (fun j => x * slotOne j) a k = (x * a k) % P_LS := by
+  have h : slotMulRaw (slotRoot s.val) (fun j => x * slotOne j) a k =
+      x * slotMulRaw (slotRoot s.val) slotOne a k := by
+    unfold slotMulRaw
+    rw [sumRange_mul_left]
+    apply sumRange_congr
+    intro i hi
+    simp only [hi, dite_true, Nat.mul_assoc]
+  unfold slotMul
+  rw [h, ← Nat.mul_mod_mod]
+  change (x * slotMul s slotOne a k) % P_LS = _
+  rw [slotMul_one_left, slotReduce, Nat.mul_mod_mod]
+
+private theorem radix_sum (n : Nat) (a : Nat → Nat) :
+    sumRange n (fun i => 15^i * a i) % P_LS =
+      (List.range n).foldr (fun i z => (15*z + a i)%P_LS) 0 := by
+  let step := fun i z => (15*z + a i)%P_LS
+  have carry (l : List Nat) (x : Nat) :
+      l.foldr step (x % P_LS) = (l.foldr step 0 + 15^l.length * x) % P_LS := by
+    induction l with
+    | nil => simp
+    | cons i l ih =>
+      rw [List.foldr_cons, ih, List.foldr_cons, List.length_cons, Nat.pow_succ]
+      unfold step
+      rw [Nat.mod_add_mod, ← Nat.mod_add_mod (15 * (_ % P_LS)), Nat.mul_mod_mod,
+        Nat.mod_add_mod, Nat.mul_add]
+      congr 1
+      ac_rfl
+  induction n with
+  | zero => rfl
+  | succ n ih =>
+    rw [sumRange_succ, ← Nat.mod_add_mod, ih, List.range_succ, List.foldr_append]
+    simpa only [step,List.length_range,List.foldr_cons,List.foldr_nil,Nat.mul_zero,Nat.zero_add]
+      using (carry (List.range n) (a n)).symm
+
+/-- The same linear functional in each output row lets the existing
+    two-transcript theorem recover this ring equation as well. -/
+def radixKey : Fin SPLIFF_KAPPA → Fin SPLIFF_LEAF_RINGS → SlotRing :=
+  fun _ col _ k => 15^col.val * slotOne k
+
+def radixRoot (stmt p : ByteArray) : Fin SPLIFF_KAPPA → SlotRing :=
+  fun _ s k => target (bridgeHash stmt p) p s.val * slotOne k
+
+theorem radix_product (v : Array Nat) (row : Fin SPLIFF_KAPPA) (s : Fin 8) (k : Fin 32) :
+    slotMatVec radixKey (toSlotVec v) row s k = bridgeEval v (32*s.val+k.val) := by
+  unfold bridgeEval
+  rw [← radix_sum SPLIFF_LEAF_RINGS (fun i => v[i*256+(32*s.val+k.val)]!)]
+  apply sumRange_mod
+  intro i hi
+  simp only [hi,dite_true]
+  unfold radixKey
+  rw [slotMul_scalar]
+  simp only [toSlotVec,Nat.mod_mod,Nat.mul_mod_mod,
+    Nat.add_assoc,Nat.mul_comm i 256]
+
+theorem radix_recovery (stmt p : ByteArray) (c v : Array Nat) (row : Fin SPLIFF_KAPPA)
+    (s : Fin 8) (k : Fin 32) :
+    slotRecoverT radixKey (radixRoot stmt p) (toSlotRing c) (toSlotVec v) row s k =
+      (recoverRing stmt p c v)[32*s.val+k.val]! := by
+  have index : 32*s.val+k.val < SPLIFF_RING_DEG := by unfold SPLIFF_RING_DEG; omega
+  rw [recoverRing_get _ _ _ _ _ index, show (32*s.val+k.val)/32 = s.val by omega]
+  unfold slotRecoverT slotSub
+  rw [radix_product,slotMul_comm]
+  unfold radixRoot
+  rw [slotMul_scalar]
+  simp only [toSlotRing,Nat.mod_mod,Nat.mul_mod_mod]
+  rw [Nat.mul_comm (target _ _ _)]
+  unfold P_LS
+  omega
+
 private theorem nat_mod_sub_lhs_gen (p : Nat) (a b : Nat) (hb : b < p) :
     (a + p - b) % p = (a % p + p - b) % p := by
   have hInt : (((a + p - b) % p : Nat) : Int) = (((a % p + p - b) % p : Nat) : Int) := by

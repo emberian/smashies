@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {compareElf,programData,snapshot,packetPlan} from '../src/solana-tx.js';
-import {check,unhex,b64,hex,random} from '../src/bytes.js';
+import {enclaveChallenge} from '../src/tee-verify.js';
+import {check,unhex,b64,hex,random,un64,utf8} from '../src/bytes.js';
 import {decimalE6,formatE6,unsigned,regimeIndex,packTable,ownerPk,encodeDelegate,zero} from '../src/spliff-wire.js';
 import * as D from './devnet-wallet.js';
 import {UPLOAD_CHUNK,SCRATCH_LEN,SPLIFF_TREE_DEPTH,SPLIFF_TREE_CAPACITY} from '../src/constants.js';
 import {proofRelay} from '../src/smashies-prover.js';
 import {initWebGpu,webGpuStatus,onWebGpuChange,gpuEpochPirQuery} from '../src/webgpu.js';
-import {benchmarkStealth,syncEpoch} from '../src/private-sync.js';
+import {benchmarkStealth,syncEpoch,networkEpoch} from '../src/private-sync.js';
 import {turboEnabled} from '../wasm/turbo.js';
 import {mountStudio} from './studio.js';
 import * as V from './vault.js';
@@ -93,7 +94,7 @@ bind('benchmark',async()=>{
   const scan=gpuMs===null?'':('WebGPU '+gpuMs.toFixed(1)+' ms · ');
   progress(scan+cpuTier+' '+cpuMs.toFixed(1)+' ms\n'+
     (gpuMs===null?'CPU scan complete':'All 16,384 candidates match byte for byte')+
-    ' · '+verified.length+' test deliveries verified\nEpochPIR '+pirMs.toFixed(1)+' ms · Shard 173 verified');
+    ' · '+verified.length+' test deliveries verified\nEpochPIR '+pirMs.toFixed(1)+' ms · 1,960 B payload · Shard 173 verified');
 },'benchmarkResult');
 function route() {
   if (location.hash.startsWith('#smashdrop=')) {
@@ -113,7 +114,7 @@ function route() {
 }
 window.addEventListener('hashchange',route);
 for (const el of document.querySelectorAll('.close')) el.onclick=()=>el.closest('dialog').close();
-for (const [id,target] of [['backupOpen','backupDialog'],['feedOpen','feedDialog'],['delegate','delegateDialog']])
+for (const [id,target] of [['backupOpen','backupDialog'],['feedOpen','feedDialog']])
   $(id).onclick=()=>$(target).showModal();
 
 let worker,serial=0;
@@ -326,10 +327,72 @@ for (const id of ['verify','tamper']) bind(id,async()=>{
   text('verdict',valid?'Original proof accepted':'Edited proof rejected');
 },'verdict');
 bind('relay',()=>download('proof.smashrelay',proofRelay(last.statement,last.proof)));
-bind('export',()=>{
-  download('private.minismash',encodeDelegate(last.bundle));
-  $('delegateDialog').close();
-});
+let challenge,release,quoteRevision=0;
+function resetQuote() {
+  quoteRevision++;
+  release=null;
+  $('export').disabled=true;
+  text('quoteResult','');
+}
+function newChallenge() {
+  resetQuote();
+  challenge=enclaveChallenge();
+  $('quoteNonce').value=challenge.nonce;
+  $('quoteFile').value='';
+}
+function showFloor() {
+  $('quoteTcbLabel').hidden=val('quotePlatform')==='2';
+  $('quoteTcb').placeholder=val('quotePlatform')==='1'?'4 hex bytes · BL, TEE, SNP, microcode':'16 hex bytes in report order';
+}
+$('delegate').onclick=()=>{
+  $('quoteRpc').value=val('walletRpc');
+  $('quoteProgram').value=val('deployedProgram');
+  newChallenge();
+  showFloor();
+  $('delegateDialog').showModal();
+};
+$('renewQuote').onclick=newChallenge;
+$('quoteNonce').onclick=()=> $('quoteNonce').select();
+$('copyChallenge').onclick=async()=>{
+  $('quoteNonce').select();
+  try {
+    await navigator.clipboard.writeText(challenge.nonce);
+    text('quoteResult','Challenge copied');
+  } catch {text('quoteResult','Copy the selected challenge');}
+};
+$('quotePlatform').onchange=()=>{showFloor();newChallenge();};
+$('delegateDialog').oninput=resetQuote;
+$('delegateDialog').onclose=resetQuote;
+bind('verifyQuote',async()=>{
+  resetQuote();
+  const id=quoteRevision,request=challenge,order=last,platform=Number(val('quotePlatform'));
+  const rpc=D.solanaRpc(val('quoteRpc')),program=val('quoteProgram'),account=val('quoteAccount');
+  D.publicKey(program);
+  D.publicKey(account);
+  const image=unhex(val('quoteImage'),48),endpoint=utf8($('quoteEndpoint').value);
+  const floor=platform===2?new Uint8Array():unhex(val('quoteTcb'),platform===1?4:16);
+  const file=await jsonFile($('quoteFile').files[0],160000);
+  const {value}=await rpc('getAccountInfo',[account,{encoding:'base64',commitment:'finalized'}]);
+  check(value?.owner===program && value.executable===false && value.data?.[1]==='base64','Unexpected registry owner or account');
+  const seal=await request.verify({node:un64(value.data[0]),platform,image,endpoint,floor,
+    address:un64(file.address),quote:un64(file.quote),certificates:(file.certificates??[]).map(un64)});
+  if (id!==quoteRevision || order!==last) return;
+  release={seal,order};
+  $('export').disabled=false;
+  text('quoteResult','Verified keeper '+short(account)+' · Ready to encrypt this opening');
+},'quoteResult');
+$('export').onclick=async()=>{
+  const verified=release,id=quoteRevision;
+  release=null;
+  $('export').disabled=true;
+  try {
+    check(verified && verified.order===last,'Verify this order’s keeper first');
+    const encrypted=await verified.seal(utf8(encodeDelegate(last.bundle)));
+    check(id===quoteRevision && verified.order===last,'Order or keeper changed');
+    download('private.minismash',encrypted);
+    $('delegateDialog').close();
+  } catch (error) {text('quoteResult',error.message);}
+};
 bind('checkRelay',async()=>{
   const bundle=await jsonFile($('relayFile').files[0]);
   const {valid}=await compute('relay',{bundle});
@@ -581,6 +644,6 @@ function render() {
   text('reserves',formatE6(vault.pool[0])+' A · '+formatE6(vault.pool[1])+' B in reserve');
   text('outcomes',[0,2,3].map(i=>formatE6(V.balance(vault,i))+' '+V.assets[i]).join(' · '));
 }
-const resetStudio=mountStudio({vault:()=>vault,observation:()=>obs,table:()=>tables[0],compute,bind,download});
+const resetStudio=mountStudio({networkEpoch,vault:()=>vault,observation:()=>obs,table:()=>tables[0],compute,bind,download});
 route();render();startWorker();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(()=>toast('Offline cache unavailable',true));

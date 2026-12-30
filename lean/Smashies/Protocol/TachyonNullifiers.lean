@@ -410,3 +410,250 @@ def selfTest : Bool := Id.run do
     !verifyGap a.root a.depth 3 10 ⟨9,11⟩ p
 
 end Smashies.Tachyon
+
+namespace Smashies.Tachyon.Live
+open Spliff Located
+
+noncomputable section
+
+/-- Ghost tree for the insertion-order representation. The guest only
+keeps the digest. Padding has no open interval. -/
+inductive Tree where
+  | tip (g : Option GapLeaf)
+  | fork (l r : Tree)
+
+def Tree.free : Tree → Nat → Prop
+  | .tip none, _ => False
+  | .tip (some g), n => g.contains n
+  | .fork l r, n => l.free n ∨ r.free n
+
+def Tree.valid : Tree → Prop
+  | .tip none => True
+  | .tip (some g) => g.lo < g.hi ∧ g.hi ≤ top
+  | .fork l r => l.valid ∧ r.valid ∧ ∀ n, l.free n → ¬ r.free n
+
+noncomputable def node (x y : ByteArray) := branchTag ++ (x ++ y)
+noncomputable def Tree.message : Tree → ByteArray
+  | .tip g => leafMsg g
+  | .fork l r => node (sha256 l.message) (sha256 r.message)
+
+noncomputable def Tree.root (t : Tree) := sha256 t.message
+noncomputable def Tree.inputs (t : Tree) := t.message :: (match t with
+  | .tip _ => []
+  | .fork l r => l.inputs ++ r.inputs)
+
+noncomputable def padTree : Nat → Tree
+  | 0 => .tip none
+  | d+1 => .fork (padTree d) (padTree d)
+
+noncomputable def initial : Nat → Tree
+  | 0 => .tip (some ⟨0,top⟩)
+  | d+1 => .fork (initial d) (padTree d)
+
+theorem padding (d : Nat) :
+    (padTree d).valid ∧ (∀ n, ¬ (padTree d).free n) ∧ (padTree d).root = emptyRoot d := by
+  induction d with
+  | zero => exact ⟨trivial,fun _ h => h,rfl⟩
+  | succ d ih =>
+    refine ⟨⟨ih.1,ih.1,fun n _ => ih.2.1 n⟩,?_,?_⟩
+    · simp [padTree,Tree.free,ih.2.1]
+    · change pairHash (padTree d).root (padTree d).root = _
+      rw [ih.2.2]
+      exact (iterate_succ (fun x => pairHash x x) d (sha256 (leafMsg none))).symm
+
+theorem init_refines (d : Nat) :
+    (initial d).valid ∧ (∀ n, (initial d).free n ↔ 0 < n ∧ n < top) ∧
+    (initial d).root = (build [] d).root := by
+  induction d with
+  | zero => exact ⟨⟨by decide, Nat.le_refl _⟩,fun _ => Iff.rfl,rfl⟩
+  | succ d ih =>
+    obtain ⟨v,f,e⟩ := padding d
+    refine ⟨⟨ih.1,v,fun n _ => f n⟩,?_,?_⟩
+    · simp [initial,Tree.free,f,ih.2.1]
+    · change pairHash (initial d).root (padTree d).root = iterate up (d+1) (bottom []) 0
+      rw [ih.2.2,e,iterate_succ,up_at]
+      simp only [Nat.mul_zero,Nat.zero_add,build]
+      rw [empty_subtree [] d 1 (by simpa using Nat.pow_pos (by decide : 0 < 2) (n := d))]
+
+/-- Frames are reversed from wire order so that comparisons start at the
+authenticated root. Each direction records whether the current node is right. -/
+abbrev Route := List (Bool × ByteArray)
+
+noncomputable def applyPath : Route → ByteArray → ByteArray
+  | [], x => x
+  | (false,s)::p, x => node (sha256 (applyPath p x)) s
+  | (true,s)::p, x => node s (sha256 (applyPath p x))
+
+noncomputable def pathInputs (p : Route) (x : ByteArray) :=
+  applyPath p x :: (match p with | [] => [] | _::q => pathInputs q x)
+
+noncomputable def filled (g : GapLeaf) (n : Nat) :=
+  node (sha256 (leafMsg (some (splitGap g n).1))) (sha256 (leafMsg (some (splitGap g n).2)))
+
+def Bound (p : Route) (g : GapLeaf) (t : Tree) :=
+  ¬ Collision (pathInputs p (leafMsg (some g))) t.inputs
+
+def Changes (t u : Tree) (n : Nat) :=
+  t.free n ∧ u.valid ∧ ∀ x, u.free x ↔ t.free x ∧ x ≠ n
+
+private theorem joinLeft {l r a : Tree} {n : Nat} (v : (Tree.fork l r).valid)
+    (h : Changes l a n) : Changes (.fork l r) (.fork a r) n := by
+  obtain ⟨_,vr,apart⟩ := v
+  have no := apart n h.1
+  refine ⟨.inl h.1,⟨h.2.1,vr,fun x hx => apart x ((h.2.2 x).mp hx).1⟩,?_⟩
+  intro x
+  rw [Tree.free,Tree.free,h.2.2]
+  grind
+
+private theorem joinRight {l r a : Tree} {n : Nat} (v : (Tree.fork l r).valid)
+    (h : Changes r a n) : Changes (.fork l r) (.fork l a) n := by
+  obtain ⟨vl,_,apart⟩ := v
+  have no : ¬ l.free n := fun h' => apart n h' h.1
+  refine ⟨.inr h.1,⟨vl,h.2.1,fun x hx hy => apart x hx ((h.2.2 x).mp hy).1⟩,?_⟩
+  intro x
+  rw [Tree.free,Tree.free,h.2.2]
+  grind
+
+private theorem tip_size (g : Option GapLeaf) :
+    (leafMsg g).size = 1 ∨ (leafMsg g).size = 67 := by
+  cases g with
+  | none => exact .inl rfl
+  | some g =>
+    have w (n : Nat) : (word n).size = 33 := by simp [word,ByteArray.size]
+    exact .inr (by simp [leafMsg,w,show (tag SpliffAbi.TAG_TACHYON).size = 1 by rfl])
+
+private theorem node_size {l r : ByteArray} (hl : l.size = 32) (hr : r.size = 32) :
+    (node l r).size = 66 := by
+  simp [node,ByteArray.size_append,hl,hr,show branchTag.size = 2 by rfl]
+
+/-- No global injectivity assumption. A false path must exhibit two
+different messages on this path and this finite tree with equal digest. -/
+theorem split_refines (t : Tree) (p : Route) (g : GapLeaf) (n : Nat)
+    (v : t.valid) (gap : g.contains n) (upper : g.hi ≤ top)
+    (width : ∀ f ∈ p, f.2.size = 32)
+    (eq : sha256 (applyPath p (leafMsg (some g))) = t.root)
+    (safe : Bound p g t) :
+    ∃ u : Tree, u.root = sha256 (applyPath p (filled g n)) ∧ Changes t u n := by
+  induction p generalizing t with
+  | nil =>
+    have same : leafMsg (some g) = t.message := by
+      apply Classical.byContradiction
+      intro ne
+      exact safe ⟨_,.head _,_,by rw [Tree.inputs.eq_def]; exact .head _,ne,eq⟩
+    cases t with
+    | fork l r =>
+      have len := congrArg ByteArray.size same
+      rw [Tree.message,node_size (sha256_size _) (sha256_size _)] at len
+      have := tip_size (some g)
+      omega
+    | tip x =>
+      have e := leaf_unique g x ⟨Nat.le_trans (Nat.le_of_lt (Nat.lt_trans gap.1 gap.2)) upper,upper⟩
+        (by intro y hy; subst x; exact ⟨Nat.le_trans (Nat.le_of_lt v.1) v.2,v.2⟩) same
+      subst x
+      refine ⟨.fork (.tip (some (splitGap g n).1)) (.tip (some (splitGap g n).2)),rfl,
+        gap,⟨⟨gap.1,Nat.le_trans (Nat.le_of_lt gap.2) upper⟩,⟨gap.2,upper⟩,?_⟩,?_⟩
+      · exact fun i a b => (gap_split_strict_partition g n i gap).2.1 ⟨a,b⟩
+      · exact fun i => (gap_split_strict_partition g n i gap).1
+  | cons f p ih =>
+    have same : applyPath (f::p) (leafMsg (some g)) = t.message := by
+      apply Classical.byContradiction
+      intro ne
+      exact safe ⟨_,by rw [pathInputs]; exact .head _,_,by rw [Tree.inputs.eq_def]; exact .head _,ne,eq⟩
+    have hs := width f (.head _)
+    have tail := fun a h => width a (.tail f h)
+    obtain ⟨dir,s⟩ := f
+    change s.size = 32 at hs
+    cases t with
+    | tip x =>
+      have len := congrArg ByteArray.size same
+      have := tip_size x
+      cases dir <;> simp only [applyPath,Tree.message,node_size (sha256_size _) hs,
+        node_size hs (sha256_size _)] at len <;> omega
+    | fork l r =>
+      have child : Bound p g l ∧ Bound p g r := by
+        constructor <;> intro bad <;> obtain ⟨x,hx,y,hy,h⟩ := bad <;> apply safe <;>
+          rw [pathInputs,Tree.inputs] <;> refine ⟨x,.tail _ hx,y,.tail _ ?_,h⟩
+        · exact List.mem_append_left _ hy
+        · exact List.mem_append_right _ hy
+      cases dir
+      · simp only [applyPath,Tree.message,node] at same
+        obtain ⟨a,b⟩ := separate (separate same rfl).2 ((sha256_size _).trans (sha256_size _).symm)
+        obtain ⟨u,hu,change⟩ := ih l v.1 tail a child.1
+        refine ⟨.fork u r,?_,joinLeft v change⟩
+        change sha256 (node u.root r.root) = _
+        rw [hu,applyPath,b]; rfl
+      · simp only [applyPath,Tree.message,node] at same
+        obtain ⟨a,b⟩ := separate (separate same rfl).2 (hs.trans (sha256_size _).symm)
+        obtain ⟨u,hu,change⟩ := ih r v.2.1 tail b child.2
+        refine ⟨.fork l u,?_,joinRight v change⟩
+        change sha256 (node l.root u.root) = _
+        rw [hu,applyPath,a]; rfl
+
+structure Shard where
+  window : Nat
+  depth : Nat
+  active : Tree
+  total : Tree
+
+noncomputable def Shard.state (s : Shard) : WindowedTachygramState :=
+  ⟨s.window,s.depth,s.active.root,s.total.root⟩
+
+inductive Step : Shard → Shard → Prop where
+  | burn (s : Shard) (x : Nat) (a b : Tree) (hot : Changes s.active a x)
+      (all : Changes s.total b x) : Step s {s with active := a, total := b}
+  | roll (s : Shard) : Step s {s with active := initial s.depth, window := s.window+1}
+
+def Runs : Shard → List Shard → Shard → Prop
+  | s, [], t => t = s
+  | s, u :: rest, t => Step s u ∧ Runs u rest t
+
+def Later (s t : Shard) : Prop := ∃ trace, Runs s trace t
+
+theorem step_preserves_valid {s u : Shard}
+    (ht : s.total.valid) (step : Step s u) :
+    u.active.valid ∧ u.total.valid ∧ u.depth = s.depth ∧ s.window ≤ u.window := by
+  cases step with
+  | burn _ _ _ hot all => exact ⟨hot.2.1, all.2.1, rfl, Nat.le_refl _⟩
+  | roll => exact ⟨(init_refines s.depth).1, ht, rfl, Nat.le_succ _⟩
+
+private theorem runs_preserves_valid : ∀ {u v : Shard} {trace : List Shard},
+    Runs u trace v → u.active.valid → u.total.valid →
+    v.active.valid ∧ v.total.valid ∧ v.depth = u.depth ∧ u.window ≤ v.window
+  | _, _, [], rfl, ha, ht => ⟨ha, ht, rfl, Nat.le_refl _⟩
+  | _, _, _ :: _, ⟨step, rest⟩, _, ht => by
+    obtain ⟨ha', ht', hd1, hw1⟩ := step_preserves_valid ht step
+    obtain ⟨va, vt, hd2, hw2⟩ := runs_preserves_valid rest ha' ht'
+    exact ⟨va, vt, hd2.trans hd1, Nat.le_trans hw1 hw2⟩
+
+private theorem runs_never_reopen {x : Nat} : ∀ {u v : Shard} {trace : List Shard},
+    Runs u trace v → ¬ u.total.free x → ¬ v.total.free x
+  | _, _, [], rfl, closed => closed
+  | _, _, _ :: _, ⟨step, rest⟩, closed =>
+    runs_never_reopen rest <| by
+      cases step with
+      | roll => exact closed
+      | burn _ _ _ _ all => exact fun yes => closed ((all.2.2 x).mp yes).1
+
+theorem never_reopens {s t : Shard} {a b : Tree} {x : Nat}
+    (inserted : Changes s.total b x)
+    (later : Later {s with active := a, total := b} t) :
+    ¬ t.total.free x := by
+  obtain ⟨trace, hrun⟩ := later
+  exact runs_never_reopen hrun (fun h => ((inserted.2.2 x).mp h).2 rfl)
+
+theorem burned_nullifier_never_verifies_without_collision
+    {s t : Shard} {a b : Tree} {x : Nat}
+    (insertedHot : Changes s.active a x) (insertedAll : Changes s.total b x)
+    (later : Later {s with active := a, total := b} t)
+    (p : Route) (g : GapLeaf) (gap : g.contains x) (upper : g.hi ≤ top)
+    (width : ∀ f ∈ p, f.2.size = 32) (safe : Bound p g t.total) :
+    sha256 (applyPath p (leafMsg (some g))) ≠ t.total.root := by
+  obtain ⟨trace, hrun⟩ := later
+  have htValid : t.total.valid :=
+    (runs_preserves_valid hrun insertedHot.2.1 insertedAll.2.1).2.1
+  intro eq
+  obtain ⟨_, _, chg⟩ := split_refines t.total p g x htValid gap upper width eq safe
+  exact never_reopens insertedAll ⟨trace, hrun⟩ chg.1
+
+end
+end Smashies.Tachyon.Live

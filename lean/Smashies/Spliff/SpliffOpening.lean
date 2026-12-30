@@ -12,19 +12,23 @@ def u2 := u1 + rootBytes
 def rounds := u2 + rootBytes
 def terminal := rounds + 15*48
 def mask := terminal + 48
-def leaf0 := mask + 24
+def u3 := mask + 24
+def outer := u3 + rootBytes
+def post := outer + SPLIFF_OUTER_ROUNDS*48
+def leaf0 := post + 72
 def challenge := leaf0 + rootBytes
 def response := challenge + 32
 def size := response + SPLIFF_LEAF_SCALARS*SPLIFF_RESPONSE_BITS/8
 def magic := header ++ le 0 3
 theorem wire_bounds :
     u2 = 6952 ∧ rounds = 13896 ∧ terminal = 14616 ∧ mask = 14664 ∧
-    leaf0 = 14688 ∧ challenge = 21632 ∧ response = 21664 ∧
-    size = 32928 ∧ size ≤ SPLIFF_MAX_PROOF_BYTES ∧ (size+3699)/3700 = 9 ∧
+    u3 = 14688 ∧ outer = 21632 ∧ post = 22208 ∧
+    leaf0 = 22280 ∧ challenge = 29224 ∧ response = 29256 ∧
+    size = 40520 ∧ size ≤ SPLIFF_MAX_PROOF_BYTES ∧ (size+3699)/3700 = 11 ∧
     P_LS < 2^SPLIFF_ROOT_BITS ∧ 2*SPLIFF_RESP_LINF_MAX < 2^SPLIFF_RESPONSE_BITS := by decide
 end Wire
 
-/-- Little-endian bit stream. All three roots and the signed response
+/-- Little-endian bit stream. All four roots and the signed response
     have whole-byte lengths. No padding bits or alternative encodings. -/
 def packBits (xs : Array Nat) (width : Nat) : ByteArray := Id.run do
   let mut out := ByteArray.emptyWithCapacity (width*xs.size/8)
@@ -180,14 +184,42 @@ theorem matVec_shape (a b : Array Nat) (h : a.size ≠ SPLIFF_KAPPA*b.size ∨ b
   · simp [matVec,ha]
   · simp [matVec,hb]
 
-def randomSmall (seed : ByteArray) (count base : Nat) : Array Int := Id.run do
-  if base == 0 || base > 256 || count == 0 then return #[]
-  let mut out := Array.emptyWithCapacity count
-  for ctr in [:max 128 count] do
-    for x in sha256 (putLE seed ctr 4) do
+namespace Small
+
+def blockLimit (count base : Nat) :=
+  if base == 0 || base > 256 || count == 0 then 0 else max 128 count
+
+/-- Rejection sampling from counter-indexed blocks. Stop at the first
+    complete prefix and discard partial output on exhaustion. -/
+def sample (block : Nat → ByteArray) (count base : Nat) : Array Int := Id.run do
+  let limit := blockLimit count base
+  let mut out := Array.emptyWithCapacity (min count limit)
+  for ctr in [:limit] do
+    for x in block ctr do
       if x.toNat < 256/base*base then out := out.push (Int.ofNat (x.toNat%base) - (base/2 : Nat))
       if out.size == count then return out
   return #[]
+
+theorem limits :
+    blockLimit 0 15 = 0 ∧ blockLimit 1 0 = 0 ∧ blockLimit 2 257 = 0 ∧
+    blockLimit 1 256 = 128 ∧ blockLimit 1792 255 = 1792 := by decide
+
+/-- Exercise both endpoints, the byte just outside the accepted range,
+    a counter boundary and trailing bytes after the requested prefix. -/
+theorem rejection_vectors :
+    sample (fun j => if j = 0 then ⟨#[255,0,14]⟩ else ⟨#[15,254,7]⟩) 4 15 =
+      #[-7,7,-7,7] ∧
+    sample (fun _ => ⟨#[255,0,127,254,1]⟩) 3 255 = #[-127,0,127] ∧
+    sample (fun _ => ⟨#[0,1,2,255]⟩) 3 3 = #[-1,0,1] ∧
+    sample (fun _ => ⟨#[255,128,0]⟩) 3 256 = #[127,0,-128] := by decide +kernel
+
+theorem discard_partial :
+    sample (fun i => if i = 0 then ⟨#[0]⟩ else ⟨#[]⟩) 2 15 = #[] := by decide +kernel
+
+end Small
+
+def randomSmall (seed : ByteArray) (count base : Nat) : Array Int :=
+  Small.sample (fun ctr => sha256 (putLE seed ctr 4)) count base
 
 private theorem zero_coeff (i : Nat) : (Array.replicate 256 (0 : Nat))[i]! = 0 := by
   by_cases h : i < (Array.replicate 256 (0 : Nat)).size
@@ -214,6 +246,14 @@ def blockTransform (x : Array Int) (firstPad : Nat) : Array Nat :=
   (Array.range (x.size/256)).flatMap fun i =>
     if firstPad ≤ i && i < SPLIFF_BLK_DATA_RINGS then Array.replicate 256 0
     else ntt ((x.extract (256*i) (256*i+256)).map residue)
+
+/-- The scheduled pad branch ignores the contents of its input ring,
+    even when testing it on a nonzero buffer. -/
+theorem blockTransform_first_pad (x : Array Int) (hx : x.size = 256) :
+    blockTransform x 0 = Array.replicate 256 0 := by
+  rw [blockTransform,hx,show Array.range (256/256) = #[0] by decide +kernel]
+  simp [Array.flatMap, SPLIFF_BLK_DATA_RINGS]
+  rfl
 
 def blockCommit (data : Array Int) (seed : ByteArray) (used := data.size) : Array Nat :=
   let pad := SPLIFF_BLK_DATA_RINGS * 256 - data.size
@@ -266,52 +306,59 @@ theorem blockCommit_skip_zero_rings_eq (data : Array Int) (seed : ByteArray) (us
   simp only [blockCommit]
   rw [block_transform_eq data _ used padding]
 
+/-- Allocate an independent domain suffix without taking ownership of
+    a seed that subsequent transcript draws will reuse. -/
+def seedDomain (seed : ByteArray) (domain : UInt8) := frame #[seed,tag domain]
+
 def bridgeHash (stmt pre : ByteArray) :=
   sha256 (tag TAG_FS_CASCADE ++ stmt ++ pre.extract 0 Wire.leaf0)
 
 def target (h pre : ByteArray) (j : Nat) : Nat :=
   let x := Wire.terminal + 24*(j%2)
-  (rootAt pre Wire.u1 h[j]!.toNat + rootAt pre Wire.u2 h[j+4]!.toNat +
-   getLE pre x 8 + 15*getLE pre (x+8) 8 + 225*getLE pre (x+16) 8 + getLE h (8+4*j) 4)%P_LS
+  (rootAt pre Wire.u1 h[j]!.toNat + rootAt pre Wire.u2 h[j+8]!.toNat + rootAt pre Wire.u3 h[j+16]!.toNat +
+   getLE pre x 8 + 15*getLE pre (x+8) 8 + 225*getLE pre (x+16) 8 + getLE h (4*j) 4)%P_LS
 
-/-- In two pairs of slots the same terminal is evaluated in Horner form. -/
+/-- Each slot selects one of the two terminals. -/
 theorem target_horner (h pre : ByteArray) (j : Nat) :
     target h pre j =
       let x := Wire.terminal + 24*(j%2)
-      let u := rootAt pre Wire.u1 h[j]!.toNat + rootAt pre Wire.u2 h[4+j]!.toNat
+      let u := rootAt pre Wire.u1 h[j]!.toNat + rootAt pre Wire.u2 h[j+8]!.toNat +
+        rootAt pre Wire.u3 h[j+16]!.toNat
       (u + getLE pre x 8 + 15*(getLE pre (x+8) 8 + 15*getLE pre (x+16) 8) +
-       getLE h (8+4*j) 4) % P_LS := by
-  simp only [target, Nat.add_comm 4 j, Nat.mul_add, ← Nat.mul_assoc, ← Nat.add_assoc]
+       getLE h (4*j) 4) % P_LS := by
+  simp only [target, Nat.mul_add, ← Nat.mul_assoc, ← Nat.add_assoc]
 
 def bridgeEval (v : Array Nat) (idx : Nat) : Nat :=
-  (List.range 10).foldr (fun i s => (15*s + v[i*256+idx]!)%P_LS) 0
+  (List.range SPLIFF_LEAF_RINGS).foldr (fun i s => (15*s + v[i*256+idx]!)%P_LS) 0
 
 /-- Read down a coefficient column, most significant digit first. -/
 theorem bridge_order (v : Array Nat) (idx : Nat) :
     bridgeEval v idx =
-      [2304,2048,1792,1536,1280,1024,768,512,256,0].foldl
+      [3840,3584,3328,3072,2816,2560,2304,2048,1792,1536,1280,1024,768,512,256,0].foldl
         (fun s offset => (15*s + v[offset+idx]!)%P_LS) 0 := by rfl
 
 def desired (h pre : ByteArray) (i : Nat) :=
   if i%32 == 0 then target h pre (i/32) else 0
 
-/-- Impose four constant slot polynomials before committing the leaf.
-    The bridge alone does not authenticate the complete stripe reduction. -/
+/-- Fold 4096-entry columns, blind the final six rings and impose one
+    polynomial identity across all slots. The radix correction is part of
+    the leaf and still needs authentication against the three roots. -/
 def foldStripes (digits : Array Int) (h pre seed : ByteArray) : Array Int := Id.run do
-  let n := 10*256
-  let weights := randomSmall (h.push 0) ((digits.size+n-1)/n) 3
-  let mut v := Array.replicate n (0 : Int)
+  let n := SPLIFF_LEAF_SCALARS
+  let weights := randomSmall (seedDomain h 0) ((digits.size+n-1)/n) 3
+  let mut v := Array.replicate (n-1536) (0 : Int) ++ randomSmall (seedDomain seed 0) 1536 15
   for i in [:digits.size] do
     let a := weights[i/n]!
     if a != 0 then v := v.set! (i%n) (v[i%n]! + a*digits[i]!)
   let vh := transform v
   let delta := (Array.range 256).map fun i =>
-    if i < 128 then (desired h pre i + P_LS - bridgeEval vh i)%P_LS else 0
+    (desired h pre i + P_LS - bridgeEval vh i)%P_LS
   let coeff := intt delta
   for k in [:256] do
-    for d in digits15 (centered coeff[k]!) 8, i in [:8] do
-      v := v.set! (i*256+k) (v[i*256+k]!+d)
-  return v ++ randomSmall (seed.push 0) 1536 15
+    let ds := (digits15 (centered coeff[k]!) SPLIFF_PB_DIGITS).toArray
+    for i in [:SPLIFF_PB_DIGITS] do
+      v := v.set! (i*256+k) (v[i*256+k]!+ds[i]!)
+  return v
 
 /-- Insert one draw. A repeated position contributes neither a sign
     change nor an increment. A full challenge is absorbing. -/
@@ -405,35 +452,42 @@ theorem decodeZ_get (p : ByteArray) (i : Nat) (hi : i < SPLIFF_LEAF_SCALARS) :
   simp only [decodeZ,Array.getElem_map,Array.getElem_range]
   rfl
 
+/-- One rank row in the first transaction, followed by three pairs.
+    Unpacked residues are little-endian u32 throughout. -/
+def rankDigest (t : Array Nat) : ByteArray :=
+  let bytes := encodePLS t
+  [0,1024,3072,5120].foldl (fun acc start =>
+    sha256 (frame #[acc,bytes.extract start (start + if start == 0 then 1024 else 2048)])) zero32
+
 def challengeSeed (stmt pre : ByteArray) (t d : Array Nat) :=
-  sha256 (frame #[tag TAG_FS_GAUSS,stmt,pre,encodePLS t,encodePLS d])
+  sha256 (frame #[tag TAG_FS_GAUSS,stmt,pre,rankDigest t,encodePLS d])
 
 def openLeaf (stmt pre master : ByteArray) (digits : Array Int) : IO ByteArray := do
   let h := bridgeHash stmt pre
-  let a := foldStripes digits h pre (sha256 (master.push 3))
+  let a := foldStripes digits h pre (sha256 (seedDomain master 3))
   let aHat := transform a
-  unless (Array.range 128).all (fun i => bridgeEval aHat i == desired h pre i) do
+  unless (Array.range 256).all (fun i => bridgeEval aHat i == desired h pre i) do
     throw (IO.userError "incorrect bridge evaluation")
   let head := pre ++ encodeRoot (matVec leafKey aHat)
   for attempt in [:128] do
-    let some y := sampleLevel9 (stream (sha256 (putLE (master.push 4) attempt 4)) (160*SPLIFF_LEAF_SCALARS)) SPLIFF_LEAF_SCALARS
+    let some y := sampleLevel9 (stream (sha256 (putLE (seedDomain master 4) attempt 4)) (160*SPLIFF_LEAF_SCALARS)) SPLIFF_LEAF_SCALARS
       | throw (IO.userError "short mask read")
     let yHat := transform y
-    let d := (Array.range 4).map fun j => bridgeEval yHat (32*j)
+    let d := (Array.range 256).map (bridgeEval yHat)
     let challenge := challengeSeed stmt head (matVec leafKey yHat) d
     let c := sparse challenge 0
     if c.isEmpty then continue
     let z := shiftBy y a c
-    if acceptShift y z (getLE (sha256 (putLE (master.push 5) attempt 4)) 0 16) then
+    if acceptShift y z (getLE (sha256 (putLE (seedDomain master 5) attempt 4)) 0 16) then
       return frame #[head,challenge,encodeZ z]
   throw (IO.userError "terminal rejection limit")
 
 def canonicalRoots (p : ByteArray) : Bool :=
-  [Wire.u1,Wire.u2,Wire.leaf0].all fun start =>
+  [Wire.u1,Wire.u2,Wire.u3,Wire.leaf0].all fun start =>
     (List.range SPLIFF_NSIS).all fun i => rootAt p start i < P_LS
 
 theorem canonicalRoots_iff (p : ByteArray) :
-    canonicalRoots p = true ↔ ∀ start ∈ [Wire.u1,Wire.u2,Wire.leaf0],
+    canonicalRoots p = true ↔ ∀ start ∈ [Wire.u1,Wire.u2,Wire.u3,Wire.leaf0],
       ∀ i < SPLIFF_NSIS, rootAt p start i < P_LS := by
   simp only [canonicalRoots,List.all_eq_true,List.mem_range,decide_eq_true_eq]
 
@@ -444,10 +498,10 @@ def recoverT (p : ByteArray) (c v : Array Nat) : Array Nat :=
   (Array.range SPLIFF_NSIS).map fun k =>
     (az[k]!+P_LS-products[k/256]![k%256]!)%P_LS
 
-def recoverD4 (stmt p : ByteArray) (c v : Array Nat) :=
+def recoverRing (stmt p : ByteArray) (c v : Array Nat) :=
   let h := bridgeHash stmt p
-  (Array.range 4).map fun j =>
-    (bridgeEval v (32*j) + P_LS - (c[32*j]!*target h p j)%P_LS)%P_LS
+  (Array.range SPLIFF_RING_DEG).map fun i =>
+    (bridgeEval v i + P_LS - (c[i]!*target h p (i/32))%P_LS)%P_LS
 
 /-- Each reconstructed coefficient uses exactly the matching row and
     slot of the challenged leaf. -/
@@ -464,12 +518,12 @@ theorem recoverT_get (p : ByteArray) (c v : Array Nat) (i : Nat) (hi : i < SPLIF
   rw [getElem!_pos _ (i/256) (by simpa using hr)]
   simp only [Array.getElem_map,Array.getElem_range]
 
-theorem recoverD4_get (stmt p : ByteArray) (c v : Array Nat) (j : Nat) (hj : j < 4) :
-    (recoverD4 stmt p c v)[j]! =
-      (bridgeEval v (32*j) + P_LS -
-        (c[32*j]!*target (bridgeHash stmt p) p j)%P_LS)%P_LS := by
-  rw [getElem!_pos _ _ (by simpa [recoverD4] using hj)]
-  simp only [recoverD4,Array.getElem_map,Array.getElem_range]
+theorem recoverRing_get (stmt p : ByteArray) (c v : Array Nat) (i : Nat) (hi : i < SPLIFF_RING_DEG) :
+    (recoverRing stmt p c v)[i]! =
+      (bridgeEval v i + P_LS -
+        (c[i]!*target (bridgeHash stmt p) p (i/32))%P_LS)%P_LS := by
+  rw [getElem!_pos _ _ (by simpa [recoverRing] using hi)]
+  simp only [recoverRing,Array.getElem_map,Array.getElem_range]
 
 def verifyLeaf (stmt p : ByteArray) : Bool :=
   leafKey.size == SPLIFF_NSIS*SPLIFF_LEAF_RINGS && p.size == Wire.size && canonicalRoots p &&
@@ -478,6 +532,6 @@ def verifyLeaf (stmt p : ByteArray) : Bool :=
      let z := decodeZ p
      let v := transform z
      c.size == SPLIFF_RING_DEG && checkRespBounds z &&
-       seed == challengeSeed stmt (p.extract 0 Wire.challenge) (recoverT p c v) (recoverD4 stmt p c v))
+       seed == challengeSeed stmt (p.extract 0 Wire.challenge) (recoverT p c v) (recoverRing stmt p c v))
 
 end Smashies.Spliff

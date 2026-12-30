@@ -75,6 +75,18 @@ theorem verify_requires_checks (stmt proof : ByteArray)
     (∃ rounds, checkSumcheck stmt proof = some rounds) ∧ verifyLeaf stmt proof = true := by
   simpa [verifySpliff, Option.isSome_iff_exists, and_assoc] using ok
 
+/-- Both transcripts must replay with the same first challenge vector. -/
+theorem accepted_outer (stmt proof : ByteArray) (ok : verifySpliff stmt proof = true) :
+    ∃ rs ts, checkFirst stmt proof = some rs ∧ checkOuter stmt proof rs = some ts := by
+  obtain ⟨rs,h⟩ := (verify_requires_checks stmt proof ok).2.1
+  unfold checkSumcheck at h
+  cases first : checkFirst stmt proof with
+  | none => simp [first] at h
+  | some r =>
+    cases second : checkOuter stmt proof r with
+    | none => simp [first,second] at h
+    | some ts => exact ⟨r,ts,rfl,second⟩
+
 /-- Both private balance changes and both state hashes are required by
     the local predicate. This does not extract a witness from a receipt. -/
 theorem fill_debit (s : SpliffStatement) (w : Witness)
@@ -108,7 +120,7 @@ theorem accepted_opening (stmt proof : ByteArray) (ok : verifySpliff stmt proof 
     proof.size = Wire.size ∧ canonicalRoots proof = true ∧ c.size = SPLIFF_RING_DEG ∧
     (∀ i < z.size, z[i]!.natAbs ≤ SPLIFF_RESP_LINF_MAX) ∧ sqSum z ≤ SPLIFF_RESP_L2_SQ_MAX ∧
     seed = challengeSeed stmt (proof.extract 0 Wire.challenge)
-      (recoverT proof c v) (recoverD4 stmt proof c v) := by
+      (recoverT proof c v) (recoverRing stmt proof c v) := by
   have hv := (verify_requires_checks stmt proof ok).2.2
   simp only [verifyLeaf, Bool.and_eq_true, beq_iff_eq, checkRespBounds_iff] at hv
   obtain ⟨⟨⟨_,hlen⟩,hr⟩,⟨hc,hi,hq⟩,hs⟩ := hv

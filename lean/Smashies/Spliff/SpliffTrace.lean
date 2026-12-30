@@ -6,7 +6,8 @@ namespace Smashies.Spliff
 open SpliffAbi
 
 def productArgs (s : SpliffStatement) (w : Witness) (k : Nat) : Nat × Nat :=
-  if s.action == ACT_PROP_AMM then
+  if s.action == ACT_PROP_AMM || s.action == ACT_CROSS_MINI_PROP then
+    let s := if s.action == ACT_CROSS_MINI_PROP then {s with branch := 1} else s
     let a := w.propState
     match k with
     | 0 => (a.reserveA,s.priceE6)
@@ -17,6 +18,8 @@ def productArgs (s : SpliffStatement) (w : Witness) (k : Nat) : Nat × Nat :=
     | 5 => (w.propShares,a.reserveA)
     | 6 => (w.propShares,a.reserveB)
     | 7 => (s.confE6,10000)
+    | 9 => if s.action == ACT_CROSS_MINI_PROP then (s.priceE6,w.terms.maxConfBps) else (w.sold,s.priceE6)
+    | 10 => if s.action == ACT_CROSS_MINI_PROP then (w.received,1000000) else (w.sold,s.priceE6)
     | _ => (w.sold,s.priceE6)
   else match k with
   | 0 => (s.priceE6,w.sold)
@@ -41,6 +44,7 @@ def tableFor (s : SpliffStatement) (w : Witness) (k : Nat) : ByteArray :=
   let base := if s.action == ACT_PROP_AMM && s.branch == 1 then w.propCurve.secretLut
     else if s.branch == 1 then w.terms.alternative else w.terms.allow
   match k with
+  | 3 => if s.action == ACT_CROSS_MINI_PROP then w.propCurve.secretLut else base
   | 1 => (w.covenants.1.map Covenant.Spec.regimeLut).getD base
   | 2 => (w.covenants.2.map Covenant.Spec.regimeLut).getD base
   | _ => base
@@ -76,7 +80,7 @@ private def schedule (s : SpliffStatement) (w : Witness) :
     let mut i := sp.idx
     ms := ms.push (nfMessage d sp.sk x i (sp.note.value == 0))
     -- Only omit paths that are dummy by the public action schedule.
-    if side == 1 && (s.action == ACT_FILL_ORDER || Perp.isAction s.action ||
+    if side == 1 && (s.action == ACT_FILL_ORDER || s.action == ACT_CROSS_MINI_PROP || Perp.isAction s.action ||
         (s.action == ACT_PROP_AMM && (s.branch == 1 || s.asset == ASSET_PROP_LP))) then continue
     for q in sp.path do
       let parent := q.set i x
@@ -84,7 +88,7 @@ private def schedule (s : SpliffStatement) (w : Witness) :
       x := parent.hash
       i := i/4
   ms := (ms.push (note w.out0)).push (note w.out1)
-  if s.action ≥ ACT_CREATE_ORDER && s.action ≤ ACT_CROSS_PAIR then
+  if (s.action ≥ ACT_CREATE_ORDER && s.action ≤ ACT_CROSS_PAIR) || s.action == ACT_CROSS_MINI_PROP then
     ms := ms.push (frame #[tag TAG_ORDER_POL,w.opening,w.terms.encode])
   if s.action == ACT_CROSS_PAIR then ms := ms.push (w.lot s.asset)
   if s.action == ACT_FILL_ORDER && w.external then ms := ms.push (w.lot s.asset)
@@ -99,6 +103,10 @@ private def schedule (s : SpliffStatement) (w : Witness) :
       ms := ms.push (stateMessage vault w.terms.lower w.terms.upper)
     let (x,y) := w.nextPair s
     ms := ms.push (stateMessage vault x y)
+  if s.action == ACT_CROSS_MINI_PROP then
+    ms := ms.push w.propState.message
+    ms := ms.push (w.propNext {s with branch := 1}).message
+    ms := ms.push w.propCurve.encode
   if s.action == ACT_PROP_AMM then
     if w.context.extract 32 64 != zero32 then
       ms := ms.push w.propState.message

@@ -7,7 +7,7 @@ import {fold} from './spliff-cone.js';
 import {check} from './bytes.js';
 import {commitDigits,forwardTables,digits,add,mul} from './spliff-field.js';
 import {blockKeyCopy,prepareBlock} from './smashies-prover.js';
-import {stealthSecret,cpuScanStealthBatch,stealthCandidate} from './private-sync.js';
+import {packPirReply,stealthSecret,cpuScanStealthBatch,stealthCandidate} from './private-sync.js';
 
 export const computeWGSL=`
 const P_LS = 2147483249u;
@@ -479,6 +479,10 @@ export async function gpuEpochPirInnerProducts(rows,vector) {
     answer[j]=x;
   }
   return answer;
+}
+
+export async function gpuEpochPirReply(rows,query) {
+  return packPirReply(await gpuEpochPirInnerProducts(rows,query));
 }
 
 export async function gpuEpochPirQuery(epoch,index,root=epoch.root,edit=false) {

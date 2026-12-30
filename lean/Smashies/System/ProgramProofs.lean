@@ -114,7 +114,7 @@ def Spent (id : Pubkey) (W : World) (k : Pubkey) : Prop :=
 
 def mutableTags : List UInt64 := [0, MAGIC_VAULT_U64, MAGIC_ORDER_U64,
   MAGIC_POOL, MAGIC_MARKET, MAGIC_PROP, MAGIC_PERP, MAGIC_LEASE, MAGIC_RECEIPT, MAGIC_SCRATCH_U64,
-  MAGIC_KEEPER_NODE, MAGIC_DREGG_LEASE]
+  MAGIC_KEEPER_NODE, MAGIC_DREGG_LEASE, MAGIC_TACHYON]
 
 theorem spent_tag_is_final : MAGIC_NULLIFIER_U64 ∉ mutableTags := by decide
 
@@ -370,6 +370,15 @@ theorem foreign_book (a : Asset) (keys : List Pubkey) (f : Foreign id protectedA
 /-- Checked changes must match the exact external delta. An unchanged
     liability also allows an unsolicited donation. -/
 def Posting (x r y s : Nat) : Prop := x + s = y + r ∨ (x = y ∧ r ≤ s)
+
+/-- Per asset. An escrow is consumed in full, with any remainder returned
+once as the successor escrow. Opposite-side proceeds move out of PropVault. -/
+theorem cross_mini_prop_posting (reserve locked sold remainder received pool nextPool : Nat)
+    (escrow : locked = sold + remainder) (trade : pool + sold = nextPool + received) :
+    Posting (locked + pool) reserve (received + remainder + nextPool) reserve ∧
+    locked + pool = received + remainder + nextPool := by
+  unfold Posting
+  omega
 
 theorem Posting.backed {x y r s : Nat} (p : Posting x r y s) (h : x ≤ r) : y ≤ s := by
   unfold Posting at p

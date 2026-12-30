@@ -2,36 +2,13 @@
 use smashies_keeper::{
     abi::*,
     attestation_stealth_binding,
-    dregg::{sealed_job_digest, DreggKeeperLease, KeeperNode, MINT},
-    sha, stealth,
+    dregg::{DreggKeeperLease, KeeperNode, MINT},
+    sha, stealth, tee,
     transport::unsigned_packet,
-    triggers::*,
-    Digest, Result,
+    Result,
 };
 use solana_address::Address;
 use solana_hash::Hash;
-
-struct FixtureVerifier(Digest);
-
-impl QuoteVerifier for FixtureVerifier {
-    fn verify(
-        &self,
-        evidence: &[u8],
-        nonce: &Digest,
-        measurement: &[u8],
-        binding: &Digest,
-    ) -> Result<()> {
-        if evidence == b"fixture"
-            && *nonce == [4; 32]
-            && measurement == [3; 48]
-            && *binding == self.0
-        {
-            Ok(())
-        } else {
-            Err("bad test quote".into())
-        }
-    }
-}
 
 fn key(byte: u8) -> Address {
     Address::new_from_array([byte; 32])
@@ -52,10 +29,9 @@ fn node(address: &[u8]) -> KeeperNode {
 }
 
 #[test]
-fn registry_binds_quote_address_and_encrypted_job() -> Result<()> {
+fn registry_binds_address_and_rejects_unverified_jobs() -> Result<()> {
     let address = stealth::address(&[1; 32], &[2; 16]);
     let n = node(&address);
-    let verifier = FixtureVerifier(n.stealth_binding);
     assert_eq!(
         attestation_stealth_binding(2, &[3; 48], &address)?,
         n.stealth_binding
@@ -68,43 +44,36 @@ fn registry_binds_quote_address_and_encrypted_job() -> Result<()> {
     assert!(attestation_stealth_binding(2, &[3; 32], &address).is_err());
     assert!(attestation_stealth_binding(2, &[0; 48], &address).is_err());
     assert!(attestation_stealth_binding(2, &[3; 48], &address[1..]).is_err());
-    assert!(n
-        .verify_quote(&address, b"other", b"fixture", &[4; 32], &verifier)
-        .is_err());
-    assert!(n
-        .verify_quote(&address, b"test endpoint", b"fixture", &[5; 32], &verifier)
-        .is_err());
-    let keeper = n.verify_quote(&address, b"test endpoint", b"fixture", &[4; 32], &verifier)?;
-    let policy = Policy {
-        trigger: Trigger::Limit {
-            band: Band {
-                lower: 90,
-                upper: 110,
-                regimes: [255; 32],
-            },
-        },
-        earliest: 0,
-        expiry: 100,
-        max_conf_bps: 100,
+    let evidence = tee::QuoteBundle {
+        quote: b"fixture",
+        certificates: &[],
     };
-    let bundle = Bundle::seal_registered(&keeper, &[7; 32], [9; 12], &policy, b"job")?;
-    assert_eq!(
-        sealed_job_digest(&bundle.delivery)?,
-        sha(&[&bundle.delivery])
-    );
-    assert!(sealed_job_digest(&bundle.delivery[1..]).is_err());
-    assert!(Runner::from_registered([1; 32], [0; 16], &keeper).is_err());
-    let runner = Runner::from_registered([1; 32], [2; 16], &keeper)?;
-    let observation = Observation {
-        slot: 5,
-        price_e6: 100,
-        conf_e6: 1,
-        publish_time: 42,
+    let policy = tee::Policy {
+        platform: 2,
+        image: [3; 48],
+        snp_floor: [0; 4],
+        tdx_floor: [0; 16],
+        max_age_ms: 10000,
+        skew_ms: 0,
     };
-    assert!(runner.tick(&bundle, observation, [0; 2], |event, job| {
-        assert_eq!((event.action, job), (5, b"job".as_slice()));
-        Ok(())
-    })?);
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde_json::json;
+    let data = STANDARD.encode(n.encode()?);
+    let mut rpc = smashies_keeper::transport::JsonRpc::new(|request| {
+        assert_eq!(request["params"][0][0], key(5).to_string());
+        Ok(
+            json!({"id":request["id"],"jsonrpc":"2.0","result":{"value":[{
+                "data":[data,"base64"],"owner":key(4).to_string(),"lamports":1,"executable":false
+            }]}}),
+        )
+    });
+    let challenge = tee::Challenge::new()?;
+    assert!(tee::registered_node(&mut rpc, key(3), key(5)).is_err());
+    let account = tee::registered_node(&mut rpc, key(4), key(5))?;
+    assert_eq!(account.node(), &n);
+    assert!(account
+        .verify_quote(&address, b"test endpoint", &evidence, challenge, &policy)
+        .is_err());
     Ok(())
 }
 

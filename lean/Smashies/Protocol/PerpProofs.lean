@@ -6,19 +6,25 @@ does not by itself discharge the checkWitness premise. -/
 namespace Smashies.Perp
 open Spliff SpliffAbi
 
-/-- A non-genesis opening binds both signed indices and the refreshed
-    salt. The all-zero market commitment is reserved for initialization. -/
+/-- A non-genesis opening binds both signed indices and the selected
+    salt discipline. The all-zero market commitment is reserved for initialization. -/
 theorem funded_market_step {v ctx : ByteArray} {act slot : Nat} {m n : PerpMarketState}
     (ok : marketOK v ctx act slot m n) (live : ctx.extract 32 64 ≠ zero32) :
     ctx.extract 32 64 = perpStateCommit v m ∧ ctx.extract 64 96 = perpStateCommit v n ∧
-    m.stateSalt ≠ zero32 ∧ n.stateSalt ≠ zero32 ∧ n.stateSalt ≠ m.stateSalt ∧
+    ((m.stateSalt = zero32 ∧ n.stateSalt = zero32) ∨
+     (m.stateSalt ≠ zero32 ∧ n.stateSalt ≠ zero32 ∧ n.stateSalt ≠ m.stateSalt)) ∧
     n.lastSlot = slot ∧ m.lastSlot ≤ slot ∧
     (n.cumFundLong - m.cumFundLong).natAbs ≤ PERP_MAX_FUND_STEP * (slot-m.lastSlot) ∧
     (n.cumFundShort - m.cumFundShort).natAbs ≤ PERP_MAX_FUND_STEP * (slot-m.lastSlot) := by
   simp only [marketOK,Bool.and_eq_true,beq_iff_eq,bne_iff_ne,live,ite_false,
     funding_step_bounded] at ok
   obtain ⟨⟨⟨⟨⟨⟨⟨_,time⟩,salt⟩,fresh⟩,_⟩,_⟩,next⟩,⟨⟨⟨old,prior⟩,le,hl⟩,_,hs⟩⟩ := ok
-  exact ⟨prior,next,old,salt,fresh,time,le,hl,hs⟩
+  refine ⟨prior,next,?_,time,le,hl,hs⟩
+  by_cases pub : publicPair (ctx.extract 32 64) m n
+  · simp only [publicPair,Bool.and_eq_true,beq_iff_eq] at pub
+    exact .inl ⟨pub.1.2,pub.2⟩
+  · simp only [Bool.or_eq_true,pub,Bool.false_eq_true,false_or,bne_iff_ne] at old salt fresh
+    exact .inr ⟨old,salt,fresh⟩
 
 theorem mark_resets_basis {q : Position} {m : PerpMarketState} {price slot maturity : Nat}
     (ok : q.atMark m price slot maturity) :

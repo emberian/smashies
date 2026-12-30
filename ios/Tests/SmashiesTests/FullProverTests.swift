@@ -45,10 +45,10 @@ final class FullProverTests: XCTestCase {
         let engine = SmashiesMetalEngine()
         let proof = try SmashiesProver(engine: engine).proveWithSeed(
             statement: input.statement, witness: input.witness, seed: input.seed)
-        XCTAssertEqual(proof.count, 32928)
+        XCTAssertEqual(proof.count, 40520)
         XCTAssertEqual(proof, expected)
         let digest = SmashiesCrypto.hexEncode(SmashiesCrypto.sha256(proof))
-        XCTAssertEqual(digest, "f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07")
+        XCTAssertEqual(digest, "32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246")
         XCTAssertTrue(SpliffVerifier.verify(statement: input.statement, proof: proof))
         print("[METRIC] limit proof=\(digest) backend=\(engine.summary.deviceName)")
     }
@@ -100,7 +100,7 @@ final class FullProverTests: XCTestCase {
                     }
                 }
                 let plan = try Builder.packetPlan(statement: v.statement, proof: proof, route: route)
-                XCTAssertEqual(plan.count, 25)
+                XCTAssertEqual(plan.count, 27)
                 let digest = SmashiesCrypto.sha256Array(plan.map(\.bytes))
                 XCTAssertEqual(SmashiesCrypto.hexEncode(digest), v.planDigest, v.name)
                 var bad = v.witness
@@ -111,6 +111,7 @@ final class FullProverTests: XCTestCase {
     }
 
     func testFullProverWithin48MiBExtensionJetsamBudget() throws {
+        if try measureInFreshProcess() { return }
         let input = try SmashiesProver.Fixture.transfer.inputs()
         let engine = SmashiesMetalEngine()
         let result = try autoreleasepool {

@@ -18,14 +18,14 @@ final class TransportTests: XCTestCase {
             contentsOf: XCTUnwrap(Bundle.module.url(forResource: "limit", withExtension: "proof")))
         var r = route()
         let plan = try Builder.packetPlan(statement: input.statement, proof: proof, route: r)
-        XCTAssertEqual(plan.count, 25)
+        XCTAssertEqual(plan.count, 27)
         XCTAssertEqual(plan.map { $0.bytes.count }.max(), 4023)
         let wire = plan.map(\.bytes).reduce(Data(), +)
-        XCTAssertEqual(wire.count, 40385)
+        XCTAssertEqual(wire.count, 48495)
         // SHA-256 of the concatenated web/src/solana-tx.js packets with the same ordered keys.
         XCTAssertEqual(
             Crypto.hexEncode(Crypto.sha256(wire)),
-            "589cd64553662b72586f127f202b8a2abca9bb2e4aa3d6d553dbae5dd6450bca")
+            "808fcc32e157562c226a765eacc2a9912e7d53ffaafc0378159e35b8773aa2eb")
         for packet in plan {
             let signatures = packet.signers.map { _ in Data(repeating: 17, count: 64) }
             XCTAssertLessThanOrEqual(try packet.signed(signatures).count, 4096)
@@ -125,24 +125,66 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(Set(json.keys), ["version", "statement", "proof"])
         XCTAssertEqual(json["proof"] as? String, Crypto.hexEncode(proof))
         XCTAssertThrowsError(
-            try SolanaRpcClient.relayEnvelope(statement: input.statement, proof: Data(count: 32928)))
+            try SolanaRpcClient.relayEnvelope(statement: input.statement, proof: Data(count: 40520)))
     }
 
-    func testKeeperPIRResponse() throws {
+    @MainActor
+    func testKeeperPIRResponse() async throws {
         let (root, shards) = EpochPir.fixture()
-        let (mask, q) = EpochPir.makeQuery(seed: Data(0..<32), index: 173)
+        let seed = Data(0..<32)
+        let (mask, q) = EpochPir.makeQuery(seed: seed, index: 173, publicSeed: EpochPir.seedA(root))
         let db = EpochPir.prepareDatabase(shards: shards, mask: mask)
-        let products = PLSArithmetic.epochInnerCPU(rows: db.dbRowsFlat, vector: q.query)
-        var wire = Data()
-        for j in products.indices {
-            for i in 0..<256 { wire.append(Crypto.le32(UInt32(db.uMatrixFlat[256 * j + i]))) }
-            wire.append(Crypto.le32(PLSArithmetic.sub(products[j], db.vMatrixFlat[256 * j + q.rotation])))
-        }
+        let (body, _) = EpochPir.foldedRequest(seed: seed, epoch: 7, first: 0, index: 173, root: root)
+        let query = (0..<256).map { Int32(Crypto.readLE32(body, at: 17 + $0 * 4)) }
+        XCTAssertEqual(body.count, 1041)
+        let products = PLSArithmetic.epochInnerCPU(rows: db.dbRowsFlat, vector: query)
+        let full = try EpochPir.packSwitched(db.uMatrixFlat.map(UInt32.init), bits: 19)
+        var raw = EpochPir.header("EPQH", 7, 0) + root + EpochPir.seedA(root)
+        raw.append(full.prefix(EpochPir.packedRows))
+        raw.append(shards[0].dropFirst(EpochPir.variableBytes))
+        XCTAssertEqual(raw.count, 254161)
+        let hint = try EpochPir.Hint(raw: raw, epoch: 7, first: 0, gaps: false)
+        XCTAssertEqual(hint.rows, EpochPir.lift(full, bits: 19).map(Int32.init))
+        var wire = try EpochPir.encodeReply(products)
+        XCTAssertEqual(wire.count, 1965)
+        XCTAssertEqual(try EpochPir.encodeReply(EpochPir.decodeReply(wire)), wire)
+        XCTAssertThrowsError(try EpochPir.decodeReply(wire.dropLast()))
         let engine = SmashiesMetalEngine()
-        let result = try SolanaRpcClient.recover(wire, q, 173, root, engine)
+        let result = try EpochPir.recoverCompressed(wire, q, 173, hint, engine)
         XCTAssertEqual(result.shardBytes, shards[173])
-        XCTAssertThrowsError(try SolanaRpcClient.recover(wire, q, 173, Crypto.zero32, engine))
+        wire[5] ^= 4
+        XCTAssertThrowsError(try EpochPir.recoverCompressed(wire, q, 173, hint, engine))
+        let vault = Data(0..<32), address = Data(1...32)
+        var sealed = Data("SPLFEPC1".utf8) + vault + Crypto.le64(7) + root
+        try EpochPir.checkAnchor(hint, epoch: 7, first: 0, vault: vault, address: address, shard: nil, account: sealed)
+        sealed[48] ^= 1
+        XCTAssertThrowsError(try EpochPir.checkAnchor(hint, epoch: 7, first: 0, vault: vault,
+            address: address, shard: nil, account: sealed))
+
+        // The browser integration harness can supply a real loopback keeper
+        // and a separate finalized account provider for this same test.
+        let env = ProcessInfo.processInfo.environment
+        if let keeper = env["PIR_LOOPBACK_KEEPER"] {
+            let rpc = try XCTUnwrap(URL(string: try XCTUnwrap(env["PIR_LOOPBACK_RPC"])))
+            let relay = try XCTUnwrap(URL(string: keeper))
+            XCTAssertEqual(rpc.host, "127.0.0.1")
+            XCTAssertEqual(relay.host, "127.0.0.1")
+            let client = try SolanaRpcClient(endpoint: rpc, relay: relay)
+            let program = Crypto.sha256(Data([91])), vaultKey = Crypto.sha256(Data([92]))
+            let historical = Crypto.sha256(Data([93]))
+            for (id, account, packed) in [(0, vaultKey, false), (3, historical, false), (3, historical, true)] {
+                let result = try await client.fetchShard(epoch: UInt64(id), index: 173, first: 256,
+                    program: program, vault: vaultKey, account: account, stateless: packed, engine: engine)
+                XCTAssertEqual(result.leafCommitment, Crypto.sha256(Crypto.le32(429)))
+            }
+            let gapKey = try Base58.decode(XCTUnwrap(env["PIR_LOOPBACK_GAPS"]))
+            let gap = try await client.fetchShard(epoch: 0, index: 0, program: program, vault: vaultKey,
+                account: gapKey, gapShard: 5, engine: engine)
+            let cut = Data([6]) + Data(count: 32)
+            XCTAssertEqual(gap.leafCommitment, Crypto.sha256Tagged(SpliffConstants.tagTachyon, Data(count: 33), cut))
+        }
     }
+
 }
 
 private final class MockEndpoint: URLProtocol, @unchecked Sendable {

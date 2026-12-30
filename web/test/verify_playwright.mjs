@@ -120,12 +120,32 @@ try {
     const {verifyWebGpu}=await import('./test/verify_webgpu.mjs');
     return verifyWebGpu({requireGpu,sizes:[4096]});
   },process.env.SMASHIES_REQUIRE_WEBGPU==='1');
-  assert.equal(compute.limit.sha256,'f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07');
+  assert.equal(compute.limit.sha256,'32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246');
   assert.equal(compute.scans[0].count,4096);
   assert.deepEqual(compute.scans[0].verified,[0,173,4095]);
   assert.equal(compute.scans[0].gpuMs!==null,compute.gpu);
   assert.equal((await el('computeTier').textContent()).includes('WebGPU'),compute.gpu);
   console.log(compute.gpu?'Live WebGPU':'No WebGPU adapter · CPU fallback',compute);
+  // Optional byte comparisons use local public CLI vectors from the iOS bundler.
+  const vectors=process.env.SMASHIES_LEAN_VECTORS;
+  if (vectors) {
+    const names=JSON.parse(await readFile(join(dir,'../ios/Tests/SmashiesTests/Vectors/fixtures.json'),'utf8'));
+    assert(names.length>=25);
+    for (const {name} of names) {
+      const folder=join(vectors,name==='limit'?'vectors':'fixtures/'+name);
+      const input=await Promise.all(['statement','witness','seed','proof'].map(async part=>
+        (await readFile(join(folder,part+'.bin'))).toString('base64')));
+      const matches=await page.evaluate(async input=>{
+        const {proveSpliffAsync,verifySpliff}=await import('./src/smashies-prover.js');
+        const {un64}=await import('./src/bytes.js');
+        const [s,w,seed,expected]=input.map(un64);
+        const proof=await proveSpliffAsync(s,w,seed);
+        return proof.length===expected.length && proof.every((x,i)=>x===expected[i]) && verifySpliff(s,proof);
+      },input);
+      assert(matches,'Browser transcript mismatch for '+name);
+    }
+    console.log('Browser matches all',names.length,'Lean proof files');
+  }
   assert.equal(await page.locator('#matrix button').count(),256);
   await page.locator('#matrix button.current').click();
   await click('prove');await see('verdict','blocks');
@@ -153,16 +173,21 @@ try {
   assert.match(execFileSync(cli,['verify-proof-relay',relay.path],{encoding:'utf8'}),/verified/i);
   await el('relayFile').setInputFiles(input(relay));await click('checkRelay');await see('relayResult','verified');
   await click('delegate');
-  const delegated=await download('export');
-  assert.match(delegated.name,/\.minismash$/);
-  assert.equal(JSON.parse(delegated.buffer).policy.lower,164200000);
+  assert(await el('export').isDisabled());
+  const challenge=await el('quoteNonce').inputValue();
+  assert.match(challenge,/^[0-9a-f]{64}$/);
+  await click('renewQuote');
+  assert.notEqual(await el('quoteNonce').inputValue(),challenge);
+  await click('verifyQuote');
+  assert(await el('export').isDisabled());
+  await el('delegateDialog').locator('.close').click();
   const file=JSON.parse((await download('packets')).buffer);
   assert(file.unsigned && file.simulation && !('growth' in file));
-  assert.equal(file.writes.length,9);
+  assert.equal(file.writes.length,11);
   assert.equal(file.continueStage1.length,Math.ceil(SPLIFF_M/STAGE1_ROWS));
   assert.equal(file.continueStage2.length+1,STAGE2_PARTS);
   assert.equal(data.proof.length/2,WIRE_SIZE);
-  assert.equal(WIRE_SIZE,32928);
+  assert.equal(WIRE_SIZE,40520);
   const packets=[file.createScratch,...file.writes,file.seal,file.stage1,...file.continueStage1,
     file.stage2,...file.continueStage2,file.settlement];
   const create=Buffer.from(file.createScratch,'base64'),settle=Buffer.from(file.settlement,'base64');

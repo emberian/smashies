@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Public relay scheduling and private trigger evaluation. An embedding
-//! application supplies authenticated account reads and quote verification.
+//! application supplies authenticated account reads and image policy.
 use crate::{
     abi::*, bytes, require, stealth, transport::ChainTransport, word, Digest, Relay, Result,
 };
@@ -307,16 +307,35 @@ impl Policy {
     }
 }
 
-/// Implement with a trusted platform verifier. Check the signature chain,
-/// freshness challenge, measured image and report data before returning.
-pub trait QuoteVerifier {
-    fn verify(
-        &self,
-        evidence: &[u8],
-        nonce: &Digest,
-        measurement: &[u8],
-        binding: &Digest,
-    ) -> Result<()>;
+const OPENING_MAGIC: &[u8; 8] = b"SPLFMIN1";
+const OPENING_LIMIT: usize = 65536;
+
+impl crate::dregg::VerifiedKeeper<'_> {
+    fn fresh(&self) -> Result<()> {
+        require(
+            self.issued.elapsed().as_secs() < 120,
+            "expired keeper verification",
+        )
+    }
+
+    /// Seal one opening in the same format as the browser and native wallet.
+    pub fn seal_minismash(self, opening: &[u8]) -> Result<Vec<u8>> {
+        self.fresh()?;
+        require(
+            (1..=OPENING_LIMIT).contains(&opening.len()),
+            "invalid opening length",
+        )?;
+        let mut secret = Zeroizing::new([0; 32]);
+        let mut nonce = [0; 12];
+        getrandom::fill(&mut *secret).map_err(|_| "secret generation failed")?;
+        getrandom::fill(&mut nonce).map_err(|_| "nonce generation failed")?;
+        let delivery = stealth::encapsulate(self.address, &secret)?;
+        let mut encrypted = Zeroizing::new(opening.to_vec());
+        aes_gcm::Aes256Gcm::new((&*secret).into())
+            .encrypt_in_place((&nonce).into(), &self.binding, &mut *encrypted)
+            .map_err(|_| "opening encryption failed")?;
+        Ok([OPENING_MAGIC.as_slice(), &delivery, &nonce, &encrypted].concat())
+    }
 }
 
 /// Local encrypted job format, independent of the relay and stealth wires.
@@ -326,21 +345,7 @@ pub struct Bundle {
     pub encrypted: Vec<u8>,
 }
 impl Bundle {
-    /// Supply a unique random 32-byte delivery secret and nonce per job.
-    pub fn seal(
-        platform: u64,
-        measurement: &[u8],
-        address: &[u8],
-        secret: &Digest,
-        nonce: [u8; 12],
-        policy: &Policy,
-        job: &[u8],
-    ) -> Result<Self> {
-        let binding = stealth::attestation_stealth_binding(platform, measurement, address)?;
-        Self::seal_bound(binding, address, secret, nonce, policy, job)
-    }
-
-    /// Use fresh random delivery material just as for local bundles.
+    /// Supply a fresh random delivery secret and nonce for each job.
     pub fn seal_registered(
         keeper: &crate::dregg::VerifiedKeeper<'_>,
         secret: &Digest,
@@ -348,6 +353,7 @@ impl Bundle {
         policy: &Policy,
         job: &[u8],
     ) -> Result<Self> {
+        keeper.fresh()?;
         Self::seal_bound(keeper.binding, keeper.address, secret, nonce, policy, job)
     }
 
@@ -386,6 +392,7 @@ impl Runner {
         diversifier: [u8; 16],
         keeper: &crate::dregg::VerifiedKeeper<'_>,
     ) -> Result<Self> {
+        keeper.fresh()?;
         let key = Zeroizing::new(view_key);
         require(
             stealth::address(&key, &diversifier) == keeper.address,
@@ -398,24 +405,31 @@ impl Runner {
         })
     }
 
-    pub fn attest(
-        view_key: Digest,
-        diversifier: [u8; 16],
-        platform: u64,
-        measurement: &[u8],
-        nonce: &Digest,
-        evidence: &[u8],
-        verifier: &impl QuoteVerifier,
-    ) -> Result<Self> {
-        let key = Zeroizing::new(view_key);
-        let address = stealth::address(&key, &diversifier);
-        let binding = stealth::attestation_stealth_binding(platform, measurement, &address)?;
-        verifier.verify(evidence, nonce, measurement, &binding)?;
-        Ok(Self {
-            key,
-            diversifier,
-            binding,
-        })
+    /// Open a recipient-encrypted browser or iOS file inside the keeper.
+    /// Keep the plaintext within the supplied trusted callback.
+    pub fn with_minismash<T>(
+        &self,
+        envelope: &[u8],
+        consume: impl FnOnce(&[u8]) -> Result<T>,
+    ) -> Result<T> {
+        const HEAD: usize = 8 + stealth::CIPHERTEXT_BYTES;
+        require(
+            (HEAD + 12 + 17..=HEAD + 12 + 16 + OPENING_LIMIT).contains(&envelope.len())
+                && &envelope[..8] == OPENING_MAGIC,
+            "invalid encrypted opening",
+        )?;
+        let (key, d) = stealth::decapsulate(&self.key, &envelope[8..HEAD])?;
+        let key = Zeroizing::new(key);
+        require(d == self.diversifier, "wrong opening recipient")?;
+        let mut opening = Zeroizing::new(envelope[HEAD + 12..].to_vec());
+        aes_gcm::Aes256Gcm::new((&*key).into())
+            .decrypt_in_place(
+                (&bytes::<12>(envelope, HEAD)).into(),
+                &self.binding,
+                &mut *opening,
+            )
+            .map_err(|_| "invalid encrypted opening")?;
+        consume(&opening)
     }
     /// The callback runs inside the trusted boundary. Return only the
     /// witness-free result to a host. An obsolete job needs a fresh bundle.

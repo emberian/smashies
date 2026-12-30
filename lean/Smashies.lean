@@ -4,6 +4,7 @@ import Smashies.System.World
 import Smashies.Vm.Stm
 import Smashies.Guest.Layout
 import Smashies.Guest.DreggLease
+import Smashies.Guest.Tachyon
 import Smashies.System.ProgramProofs
 import Smashies.System.CheckTurn
 import Smashies.Tools.SpliffTests
@@ -16,6 +17,7 @@ import Smashies.System.FinancialCoalgebra
 import Smashies.Protocol.EpochPir
 import Smashies.Protocol.TachyonNullifiers
 import Smashies.Protocol.DiversifiedStealth
+import Smashies.Protocol.TeeAttestation
 import Smashies.Spliff.PublicWiringBridge
 import Smashies.System.UnilateralExit
 import Smashies.Protocol.Paymaster

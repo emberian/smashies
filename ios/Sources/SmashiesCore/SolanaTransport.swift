@@ -112,6 +112,7 @@ public struct SolanaRpcClient: Sendable {
     public let endpoint: URL
     public let relay: URL?
     private let session: URLSession
+    private let pirCache = EpochPir.Cache()
 
     public static func validate(_ url: URL) throws {
         guard let host = url.host, !host.isEmpty, url.user == nil, url.password == nil, url.fragment == nil,
@@ -180,11 +181,11 @@ public struct SolanaRpcClient: Sendable {
         public let lamports: UInt64
     }
 
-    public func getAccountInfo(_ key: Data) async throws -> AccountInfo? {
+    public func getAccountInfo(_ key: Data, finalized: Bool = false) async throws -> AccountInfo? {
         guard key.count == 32 else { throw TransportError.invalid("Invalid account key") }
         let result =
             try await rpc(
-                "getAccountInfo", [Base58.encode(key), ["encoding": "base64", "commitment": "confirmed"]]) as? JSON
+                "getAccountInfo", [Base58.encode(key), ["encoding": "base64", "commitment": finalized ? "finalized" : "confirmed"]]) as? JSON
         if result?["value"] is NSNull { return nil }
         guard let account = result?["value"] as? JSON, let owner = account["owner"] as? String,
             let encoded = account["data"] as? [String], encoded.count == 2, encoded[1] == "base64",
@@ -282,51 +283,44 @@ public struct SolanaRpcClient: Sendable {
         return id
     }
 
+    /// The application pins the vault, program and (for historical or gap pages)
+    /// account address independently. Refresh the finalized pin on each call.
     public func fetchShard(
-        epoch: UInt64, index: UInt8, expectedRoot: Data,
-        engine: SmashiesMetalEngine
+        epoch: UInt64, index: UInt8, first: UInt32 = 0, program: Data, vault: Data,
+        account: Data? = nil, gapShard: UInt8? = nil, stateless: Bool = false, engine: SmashiesMetalEngine
     ) async throws -> EpochPir.SyncOutcome {
-        guard let relay, expectedRoot.count == 32 else {
-            throw TransportError.invalid("Missing relay or trusted root")
+        let address = account ?? vault
+        guard let relay, relay.query == nil, relay.host != endpoint.host || relay.port != endpoint.port,
+            first % 256 == 0, vault.count == 32, program.count == 32,
+            let pin = try await getAccountInfo(address, finalized: true), pin.owner == program, !pin.executable
+        else { throw TransportError.invalid("Missing independent finalized account") }
+        if stateless {
+            guard gapShard == nil else { throw TransportError.invalid("Gap pages need a hint") }
+            let root = Data(pin.data.dropFirst(address == vault ? 104 : 48).prefix(32))
+            try EpochPir.checkNoteAnchor(root, epoch: epoch, vault: vault, address: address, data: pin.data)
+            let (body, z) = EpochPir.packedRequest(epoch: epoch, first: first, index: index)
+            let response = try await post(
+                relay.appendingPathComponent("pir/query"), body, type: "application/octet-stream")
+            return try EpochPir.recoverPacked(response, z: z, index: Int(first) + Int(index), root: root)
         }
+        let selector = gapShard.map { 1 + 256 * UInt32($0) } ?? first
+        let setup = EpochPir.header("EPIR", epoch, selector)
+        let id = setup + address + Data([gapShard == nil ? 0 : 1])
+        let hint: EpochPir.Hint
+        if let cached = await pirCache.read(id) {
+            hint = cached
+        } else {
+            let raw = try await post(relay.appendingPathComponent("pir/epoch"), setup, type: "application/octet-stream")
+            hint = try EpochPir.Hint(raw: raw, epoch: epoch, first: selector, gaps: gapShard != nil)
+        }
+        try EpochPir.checkAnchor(hint, epoch: epoch, first: first, vault: vault, address: address,
+            shard: gapShard, account: pin.data)
+        await pirCache.store(id, hint)
         let seed = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-        let (setup, request) = EpochPir.makeQuery(seed: seed, index: Int(index))
-        var body = SmashiesCrypto.le64(epoch) + Data([UInt8(request.rotation)])
-        for word in setup.a + setup.b + request.query.map(UInt32.init) { body += SmashiesCrypto.le32(word) }
+        let (body, request) = EpochPir.foldedRequest(
+            seed: seed, epoch: epoch, first: selector, index: index, root: hint.root)
         let response = try await post(
-            relay.appendingPathComponent("pir-query"), body, type: "application/octet-stream")
-        return try Self.recover(response, request, index, expectedRoot, engine)
-    }
-
-    static func recover(
-        _ response: Data, _ request: EpochPir.QueryPacket, _ index: UInt8,
-        _ expectedRoot: Data, _ engine: SmashiesMetalEngine
-    ) throws -> EpochPir.SyncOutcome {
-        guard response.count == EpochPir.shardSize * 1028 else {
-            throw TransportError.invalid("Invalid PIR length")
-        }
-        var rows: [Int32] = []
-        var values: [UInt32] = []
-        rows.reserveCapacity(EpochPir.shardSize * 256)
-        for i in 0..<EpochPir.shardSize {
-            for k in 0...256 {
-                let x = SmashiesCrypto.readLE32(response, at: 1028 * i + 4 * k)
-                guard x < PLSArithmetic.pLS else { throw TransportError.invalid("Noncanonical PIR residue") }
-                if k == 256 { values.append(x) } else { rows.append(Int32(x)) }
-            }
-        }
-        let (hint, gpu) = try engine.epochPirInnerProducts(rows: rows, vector: request.zWeights)
-        var shard = Data()
-        for (x, h) in zip(values, hint) {
-            let phase = PLSArithmetic.add(x, h)
-            let byte = PLSArithmetic.add(phase, PLSArithmetic.pirRadius) / PLSArithmetic.pirDelta
-            guard byte < 256 else { throw TransportError.invalid("PIR decoding failed") }
-            shard.append(UInt8(byte))
-        }
-        guard
-            let leaf = MerkleTree4.verifyRetrievedShard(
-                rawShard: shard, index: Int(index), expectedRoot: expectedRoot)
-        else { throw TransportError.invalid("PIR path mismatch") }
-        return EpochPir.SyncOutcome(leafCommitment: leaf, shardBytes: shard, usedGPU: gpu)
+            relay.appendingPathComponent("pir/query"), body, type: "application/octet-stream")
+        return try EpochPir.recoverCompressed(response, request, Int(first) + Int(index), hint, engine)
     }
 }

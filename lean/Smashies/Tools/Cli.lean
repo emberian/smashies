@@ -14,6 +14,7 @@ def usage := "smashies-cli
   keygen KEY
   pir-sync [INDEX]    local 256-note research epoch
   pir-sync INDEX ROOT32 EPOCH    independently pinned root, 256 packed 1568-byte shards
+  pir-reply EPOCH QUERY REPLY    compressed binary frames
   pir-self-test
   tachyon-self-test
   stealth-self-test
@@ -285,6 +286,14 @@ private def command (args : List String) : IO Unit := do
       let some leaf := EpochPir.syncDatabase (← IO.getRandomBytes 32) root db ⟨n,h⟩ | return
       IO.println s!"verified commitment {Sha256.hex leaf}"
     else fail "index must be between 0 and 255"
+  | ["pir-reply",epoch,request,out] =>
+    let raw ← IO.FS.readBinFile epoch
+    let size := EpochPir.shardSize
+    unless raw.size == 256 * size do fail "invalid epoch"
+    let db := (Array.range 256).map fun j => raw.extract (j*size) ((j+1)*size)
+    let some reply := EpochPir.serveFrame db (← IO.FS.readBinFile request) |
+      fail "invalid query"
+    writeNew out reply
   | ["pir-self-test"] => pirTest
   | ["tachyon-self-test"] => tachyonTest
   | ["stealth-self-test"] => stealthTest

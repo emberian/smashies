@@ -243,13 +243,19 @@ def perpRecords (id v : Pubkey) (keys : List Pubkey) (old post : World) : Bool :
     if registered != blank && registered != market then return false
   if market != blank then
     let data := record id (post market)
-    if !keys.contains market || data.size != PERP_LEN || tag data != MAGIC_PERP ||
+    if data.size == PUBLIC_PERP_LEN then
+      let state := Perp.PerpMarketState.read (data.extract P_AGGREGATES PUBLIC_PERP_LEN ++ blank) 0
+      if readU64LE data P_PUBLIC != 1 || state.reservedCap > state.lpTotal ||
+          Perp.perpStateCommit v state != data.extract VENUE_STATE PERP_LEN then return false
+    else if data.size != PERP_LEN then return false
+    if !keys.contains market || tag data != MAGIC_PERP ||
         data.extract 8 VENUE_STATE != v || data.extract VENUE_STATE PERP_LEN == blank then return false
   for k in keys do
     let a := record id (old k)
     let b := record id (post k)
     if tag a == MAGIC_PERP || tag b == MAGIC_PERP then
       if market == blank || k != market then return false
+      if tag a == MAGIC_PERP && a.size != b.size then return false
     if tag a != MAGIC_LEASE && tag b != MAGIC_LEASE then continue
     if b.size != LEASE_LEN || tag b != MAGIC_LEASE || market == blank ||
         b.extract L_VAULT L_MARKET != v || b.extract L_MARKET L_ID != market ||

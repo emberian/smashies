@@ -75,15 +75,21 @@ def Position.matches (p : Position) (leaseId : ByteArray) (n : Note) : Bool :=
 def genesis : PerpMarketState := ⟨0,0,0,0,0,0,zero32⟩
 def absent : Position := ⟨0,0,0,0,0,0,0,0,0,zero32⟩
 
+/-- Public markets start from the committed genesis and stay public. The
+zero prior remains reserved for the first private LP operation. -/
+def publicPair (prior : ByteArray) (m n : PerpMarketState) : Bool :=
+  prior != zero32 && m.stateSalt == zero32 && n.stateSalt == zero32
+
 def marketOK (vault ctx : ByteArray) (act slot : Nat) (m n : PerpMarketState) : Bool :=
   let prior := ctx.extract 32 64
   let after := ctx.extract 64 96
   ctx.extract 0 32 != zero32 && m.reservedCap ≤ m.lpTotal && n.reservedCap ≤ n.lpTotal &&
-  n.lastSlot == slot && n.stateSalt != zero32 && n.stateSalt != m.stateSalt &&
+  n.lastSlot == slot && (publicPair prior m n || n.stateSalt != zero32) &&
+  (publicPair prior m n || n.stateSalt != m.stateSalt) &&
   after != zero32 && after != prior && after == perpStateCommit vault n &&
   (if prior == zero32 then
      act == ACT_PERP_LP && m.encode == genesis.encode && n.cumFundLong == 0 && n.cumFundShort == 0
-   else m.stateSalt != zero32 && prior == perpStateCommit vault m &&
+   else (publicPair prior m n || m.stateSalt != zero32) && prior == perpStateCommit vault m &&
      fundingOK m.cumFundLong n.cumFundLong m.lastSlot slot PERP_MAX_FUND_STEP &&
      fundingOK m.cumFundShort n.cumFundShort m.lastSlot slot PERP_MAX_FUND_STEP)
 

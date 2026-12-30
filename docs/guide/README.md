@@ -10,7 +10,7 @@ Use synthetic notes for the [local rehearsal](KEEPER_AND_VENUES.md#local-cli-reh
 | Can I leave without SOL or a keeper? | A sponsor can front SOL for a [withdrawal](#withdraw-without-sol). Keep the openings and [epoch path](#refresh-a-path-or-roll-over) needed to prove it. |
 | What will the matcher learn? | The [Mode B ticket](KEEPER_AND_VENUES.md#dark-midpoint-crossing) omits the policy. It still shows eligibility, side and timing. |
 
-The [paper](../paper/smashies.tex) begins with safety, progress and privacy. The [proof guide](AUDIT_AND_PROOFS.md#three-master-system-theorems) identifies the premises of each result. The [wire parameters](WIRE_SPEC.md#choose-the-matching-parameters) give a depth-16 tree with 4,294,967,296 leaves per epoch. Save the 48 sibling digests in leaf-to-root order. The 128-column proof still fits nine upload packets.
+The [paper](../paper/smashies.tex) begins with safety, progress and privacy. The [proof guide](AUDIT_AND_PROOFS.md#three-master-system-theorems) identifies the premises of each result. The [wire parameters](WIRE_SPEC.md#choose-the-matching-parameters) give a depth-16 tree with 4,294,967,296 leaves per epoch. Save the 48 sibling digests in leaf-to-root order. The 128-column proof still fits eleven upload packets.
 
 ## What to back up
 
@@ -90,9 +90,9 @@ The 16 × 16 regime is one test inside the full predicate. For the [keeper calcu
 
 A pool fill (action 5, opcode 11) must use an existing funded pool. The [external route](WIRE_SPEC.md#optional-order-and-exit-instructions) uses opcode 27 and discloses the raw amounts. Before proving, check the registered pool key and obtain the current reserve opening privately. A sale adds the sold quantity to one reserve and removes the payment from the other. Rebuild the proof if the pool commitment, order generation or observation changes. The browser previews the debit on a local copy. The guest updates a commitment. The proof of the private debit starts from a checked witness.
 
-A proof-only relay wraps a 288-byte statement and a 32,928-byte SPLF proof. Keep the 4,957-byte fill witness private, including its last 16 bytes of reserve openings. A relayer needs [nine proof uploads](WIRE_SPEC.md#transaction-size) plus allocation, sealing, verification and settlement. A 25-transaction fill uses a 41,216-byte refundable scratch account. Budget about 0.2878 SOL for scratch at the model rate and check the RPC quote before signing. Fees, receipt and spent accounts are separate.
+A proof-only relay wraps a 288-byte statement and a 40,520-byte SPLF proof. Keep the 4,957-byte fill witness private, including its last 16 bytes of reserve openings. A relayer needs [eleven proof uploads](WIRE_SPEC.md#transaction-size) plus allocation, sealing, verification and settlement. A 27-transaction fill uses a 42,664-byte refundable scratch account. Budget about 0.2978 SOL for scratch at the model rate and check the RPC quote before signing. Fees, receipt and spent accounts are separate.
 
-Keep the policy local and export only a proof relay for a qualifying observation. A delegated `.minismash` reveals sensitive terms. Treat anyone holding it as able to inspect the policy. A relay can withhold or delay submission.
+Keep the policy local and export only a proof relay for a qualifying observation. The CLI rehearsal leaves a plaintext `.minismash` on disk. [Attested delegation](TEE_ATTESTATION.md) encrypts the opening for one verified keeper, which can then inspect the policy. A relay can withhold or delay submission.
 
 ## Try a spending rule and private delivery
 

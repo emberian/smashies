@@ -101,20 +101,24 @@ The following rows are **[Mechanized]** with the stated premises. Names are rela
 | [SpliffProofs](../../lean/Smashies/Spliff/SpliffProofs.lean) · `Spliff.Cone.diagonal_iff`, `Spliff.Cone.select_sound` | On the evaluator’s result, equality of the sum and squared norm is equivalent to every entry being binary. With binary inputs and zero combined defect the two-way selector returns the designated bit. |
 | Same file · `Spliff.Spend.membership_of_positive`, `Spliff.witness_authenticates`, `Spliff.transfer_balances` | A positive valid spend has a bounded index, matching key and authenticating path. Successful `checkWitness` gives the domain, positive-input paths, nullifiers and output commitments. For transfers it gives per-asset equality. |
 | Same file · `Spliff.verify_requires_checks` | Successful `verifySpliff` implies a decoded statement, successful sumcheck and a true leaf check. This conclusion contains no witness. |
-| Same file · `Spliff.accepted_opening` | From acceptance by the Lean verifier derive the wire size, canonical roots, transformed challenge length, both integer response bounds and seed equality after `recoverT` and `recoverD4`. |
+| Same file · `Spliff.accepted_opening` | From acceptance by the Lean verifier derive the wire size, canonical roots, transformed challenge length, both integer response bounds and seed equality after `recoverT` and `recoverRing`. |
 | [Opening](../../lean/Smashies/Spliff/SpliffOpening.lean) and [pages](../../lean/Smashies/Guest/SpliffPages.lean) · `Spliff.Wire.wire_bounds`, `SpliffPages.page_bounds` | Selected offset equalities, frame and response bounds, mapped sizes and workspace inequalities. |
 | Opening · `Spliff.packed_vector`, `transform_pair`, `product_offsets`, `matVec_padded_pair` | Fixed bit-extraction examples, an ordered two-ring transform, eight slot offsets for two 256-element operands and the two-column case with the first column skipped. |
-| Opening · `Spliff.canonicalRoots_iff`, `decodeZ_get`, `recoverT_get`, `recoverD4_get` | A quantifier over the three packed roots and the coordinate formulas for in-range indices. A caller must check the frame length separately. |
+| Opening · `Spliff.canonicalRoots_iff`, `decodeZ_get`, `recoverT_get`, `recoverRing_get` | A quantifier over the four packed roots and the coordinate formulas for in-range indices. A caller must check the frame length separately. |
 | [Verifier](../../lean/Smashies/Guest/SpliffVerifierAsm.lean) · `SpliffVerifierAsm.crank_bounds` | Eight Stage 1 continuations cover the row count. Four Stage 2 parts cover seven rank rows. The declaration checks selected workspace and accumulator inequalities. It gives no CU bound. |
 | [PlsUnitsAndDerived](../../lean/Smashies/Spliff/PlsUnitsAndDerived.lean) · `cone_encoded_size`, `cone_binary_bytes_exact` | Header plus one byte per row and three per edge. Given 32,768 rows and 117,310 edges the file has 384,706 bytes. A separate executable guard counts the reference DAG. |
-| Same file · `d4_slot_projection_cancels_secret_exact`, `splf_frame_kib_ratio_exact` | Given four evaluation equalities, recovery cancels the secret terms. The frame occupies 32.15625 KiB. |
-| Same file · `append_pair_syscall_cu_budget_exact`, `v1_bytes_formula`, `staged_verification_scratch_and_v1_packet_plan_exact` | The depth-16 SHA cost model gives 2,915 CU. The signed Limit template gives 25 packets totaling 40,385 bytes with a maximum of 4,023. Scratch occupies 41,216 bytes. |
+| Same file · `ring_projection_cancels_secret_exact`, `splf_frame_kib_ratio_exact` | Given 256 evaluation equalities, recovery cancels the secret terms. The frame occupies 39.5703125 KiB. |
+| Same file · `append_pair_syscall_cu_budget_exact`, `v1_bytes_formula`, `staged_verification_scratch_and_v1_packet_plan_exact` | The depth-16 SHA cost model gives 2,915 CU. The signed Limit template gives 27 packets totaling 48,495 bytes with a maximum of 4,023. Scratch occupies 42,664 bytes. |
+
+**[Mechanized]** `Spliff.accepted_outer` derives both replays with the same first challenge vector from file acceptance. [OuterEvaluation](../../lean/Smashies/Spliff/OuterEvaluation.lean) proves `fixed_leaf_mle_bound` for two fixed tables differing at a specified index. Its count assumes a duplicate-free alphabet of size `P61³` and uniform independent draws. The bound does not extend to a table chosen after those draws. `pls_tight_limb_bridge` needs the same bounded integer and quotient in both congruences. The pinned `OuterCascade.tight_limb_bridge` uses a different modulus.
+
+**[Mechanized]** `PublicWiringBridge.radix_product` identifies the 16-term Horner calculation with a matrix row. `radix_recovery` identifies every serialized projection word with the corresponding reconstructed slot coefficient. `SpliffCoreBridge.fork_ring_opening` uses a valid fork and equality of the 256 reconstructed words for one common prefix. Its single extracted vector satisfies the leaf and radix equations. Deriving those common values by rewinding, and linking them to the cubic-field evaluations, remain **[Open]**.
 
 ### Builder and compact scratch
 
 **[Mechanized]** [ConeSemantics](../../lean/Smashies/Spliff/ConeSemantics.lean) proves `positive_cone_column_end_to_end_sound : ConeTemplateSpec Cone.template` for all 32,768 rows. `compression_sound` covers 27,648 FIPS 180-4 SHA-256 compression rows with Boolean ambient wires and the specified state and block inputs. The other 5,120 rows include multiplication, lookup, additions and padding. `four_column_mul64x64_sound` requires linked operands and carries. Multi-block routing and application policy need their own premises.
 
-**[Mechanized]** [CompactScratch](../../lean/Smashies/Guest/CompactScratch.lean) proves `compact_scratch_rent_strictly_below_0_30_sol`. The executable `96 + 32,928 + 8,192 = 41,216` bytes require 287,754,240 lamports at the model rate, about 0.2878 SOL. The original allocation requires 11,406,103,680 lamports, more than 39.6 times as much. `compact_stage2_memory_disjoint_in_32k_heap_and_8k_work` checks the 32 KiB heap and account workspace separately. `expandOneRing_words` and `one_ring_fits` describe the 2,048-byte window for `macFn`. `compactStage2_recovers_identical_T_and_D4` equates both model schedules. `circular_or_remap_virtual_adjoint_equiv` needs the weights and a `liveBound` for the selected DAG. The current Stage 1 folded diagnostic has separate semantics. See the [receipt](WIRE_SPEC.md#receipt).
+**[Mechanized]** [CompactScratch](../../lean/Smashies/Guest/CompactScratch.lean) proves `compact_scratch_rent_strictly_below_0_30_sol`. The executable `96 + 40,520 + 2,048 = 42,664` bytes require 297,832,320 lamports at the model rate, about 0.2978 SOL. The original allocation requires 11,406,103,680 lamports, more than 38.2 times as much. `compact_stage2_memory_disjoint_in_32k_heap_and_2k_work` checks the 32 KiB heap and account workspace separately. `expandOneRing_words` and `one_ring_fits` describe the 2,048-byte window for `macFn`. `compactStage2_recovers_identical_T_and_ring` equates both model schedules. `circular_or_remap_virtual_adjoint_equiv` needs the weights and a `liveBound` for the selected DAG. The current Stage 1 folded diagnostic has separate semantics. See the [receipt](WIRE_SPEC.md#receipt).
 
 ## From machine bytes to the book
 
@@ -249,9 +253,15 @@ The [guest dispatcher](../../lean/Smashies/Guest/Program.lean) separates ordinar
 
 **[Mechanized]** [ExternalDexAndDecimals](../../lean/Smashies/Protocol/ExternalDexAndDecimals.lean) gives `external_dex_cpi_balance_sandwich` and `external_dex_cpi_preserves_posting_both_mints` under modeled settlement effects. `batch_net_residual_crossing_minimizes_external_dex_volume` saves `2 × min(B,S)` of gross routing. `decimal_scale_coprime_and_exact_ratio` and `staging_window_exact` treat unequal decimals and a 20-slot window. `serverless_perp_no_operator_salt_needed_and_always_solvent` preserves the zero-salt aggregate book. Compare the [executable limits](KEEPER_AND_VENUES.md#netting-and-external-settlement) before using any of these models.
 
+## Keeper attestation
+
+**[Mechanized]** [TeeAttestation](../../lean/Smashies/Protocol/TeeAttestation.lean) specifies the quote formats and release checks. `verified_tee_quote_authenticates_dregg_keeper_node_or_collision` recovers the accepted evidence, a validated root key with its platform-specific SPKI pin, safe mode, expected image, registry binding, nonce and endpoint hash. Given the address the enclave encoded, a different delivery address exhibits two distinct tagged inputs with equal SHA-256. The three refusal theorems hold for arbitrary external validators.
+
+**[Tested]** [Keeper delegation](TEE_ATTESTATION.md) uses independent Rust, WebCrypto and Apple checks for signatures and ordered hardware paths. **[Open]** The Lean validators are parameters. The proofs do not verify cryptographic libraries, establish equivalence of client decoders or identify a deployed enclave.
+
 ## Host and cryptographic assumptions
 
-**[Assumed]** The deployment uses the intended Agave sBPFv3 loader, account isolation, CPI, rollback and native syscall behavior, classic SPL Token (Tokenkeg), Clock and authentic Pyth feeds. Delegation relies on client hardware quote verification and user custody of unrestricted keys. A live withdrawal needs a payer, available openings and inclusion. Module-SIS and Module-LWE hardness, independent randomness, SHA-256 collision resistance and the stated random-oracle experiment remain external. The Chen–GSA and Chailloux–Loyer BKZ cost models are heuristic.
+**[Assumed]** The deployment uses the intended Agave sBPFv3 loader, account isolation, CPI, rollback and native syscall behavior, classic SPL Token (Tokenkeg), Clock and authentic Pyth feeds. Delegation relies on authentic registry reads, a trusted measurement and TCB policy, hardware and issuer integrity, a fresh client challenge, correct measured code and user custody of unrestricted keys. A live withdrawal needs a payer, available openings and inclusion. Module-SIS and Module-LWE hardness, independent randomness, SHA-256 collision resistance and the stated random-oracle experiment remain external. The Chen–GSA and Chailloux–Loyer BKZ cost models are heuristic.
 
 [SpliffWitness](../../lean/Smashies/Spliff/SpliffWitness.lean) checks private inputs. [SpliffTrace](../../lean/Smashies/Spliff/SpliffTrace.lean) constructs columns and [SpliffGram](../../lean/Smashies/Spliff/SpliffGram.lean) computes commitments, projections and routes. The [terminal hash](WIRE_SPEC.md#transcript) covers 1,792 recovered commitment words and four recovered constants. Successful file verification establishes the verifier checks. Apply the deployment theorem only when its additional premises hold.
 
@@ -279,51 +289,56 @@ node web/test/verify_playwright.mjs
 
 ### Guest measurements
 
-[The external harness](../../crates/smashies-tests/src/lib.rs) meters signed Agave 4.3.2 LiteSVM transactions. Distinguish Stage 1 start, its eight separate continuations and the four Stage 2 calls. The 1.4 million CU budget applies per transaction. The [browser template](WIRE_SPEC.md#transaction-size) reserves signature space before wallet signing. Peak measurements do not establish worst-case bounds or live inclusion.
+[The external harness](../../crates/smashies-tests/src/lib.rs) meters signed Agave 4.3.2 LiteSVM transactions. Distinguish Stage 1 start, its eight separate continuations and the four Stage 2 calls. The research target is below 1.35 million CU per transaction. The [browser template](WIRE_SPEC.md#transaction-size) reserves signature space before wallet signing. Peak measurements do not establish worst-case bounds or live inclusion.
 
-The locally emitted `smashies.so` has **687,584 bytes**, **69,465 instruction slots** and SHA-256 `c1b6d9790969e74cd255862234eef73b715774de06ee1a0e7365223a077b815a`. The Lean CLI rebuilt the image and compared its bytes. The release LiteSVM run with the Lean prover passed 14 cases and logged 11,530 successful transactions and 104 refusals. The JavaScript-prover run also passed all 14 cases. The table groups successful Lean-prover calls by instruction, distinguishing the start of Stage 1 from continuations. The [settlement cases](../../crates/smashies-tests/src/settlement.rs) cover router balances, timing and delegated refunds. The [PropVault cases](../../crates/smashies-tests/src/prop.rs) exercise the ticket deadline.
+The locally emitted `smashies.so` has **783,056 bytes**, **81,399 instruction slots** and SHA-256 `4c571471e280ad8f42e8062a03ca8b7ca267717b9dff935f0b18e91388d84ef4`. The Lean CLI rebuilt the image and compared its bytes. The release LiteSVM run with the JavaScript prover passed 18 cases and logged 14,823 successful transactions and 150 refusals. The table groups successful calls by instruction. The [settlement cases](../../crates/smashies-tests/src/settlement.rs) cover router balances, timing and delegated refunds. The [PropVault cases](../../crates/smashies-tests/src/prop.rs) exercise the ticket deadline.
 
 | Operation | Samples | Signed bytes | CU per transaction |
 |---|---:|---:|---:|
-| Scratch creation | 93 | 332 | 150 |
-| Proof upload | 837 | 3,587–4,055 | 73,721–81,917 |
-| Stage 1 start | 89 | 604–700 | 121,163–131,707 |
-| Stage 1 continuation | 696 | 283–379 | 1,078,954–1,275,072 |
-| Stage 2 part | 343 | 283–379 | 690,683–1,220,276 |
-| Funded pool fill | 5 | 513 | 17,176–18,688 |
-| Paired cross | 1 | 742 | 40,721 |
-| Perp liquidity | 3 | 480–544 | 16,994–20,059 |
-| Perp open | 4 | 617 | 17,410–18,894 |
-| Perp close or heartbeat | 5 | 521 | 17,369–23,254 |
-| Perp expiry | 1 | 521 | 21,762 |
-| PropVault | 3 | 480–600 | 17,061–27,545 |
-| Register or retire | 5 | 479–687 | 3,608–5,350 |
-| Open keeper lease | 4 | 568 | 3,988–8,496 |
-| Claim keeper bounty | 3 | 544 | 3,890–8,409 |
-| Close keeper lease | 4 | 382 | 3,652–8,152 |
-| Rollover | 1 | 379 | 11,250 |
-| External fill | 1 | 759 | 26,652 |
-| Delegated cancellation | 1 | 447 | 24,058 |
-| Request exit | 1 | 447 | 11,621 |
-| Force exit | 1 | 488 | 19,498 |
+| Scratch creation | 129 | 332 | 150 |
+| Proof upload | 1419 | 3,779–4,050 | 77,970–81,942 |
+| Stage 1 start | 118 | 604–700 | 147,648–161,179 |
+| Stage 1 continuation | 928 | 283–379 | 1,082,217–1,278,335 |
+| Stage 2 part | 459 | 283–379 | 671,217–1,293,879 |
+| Funded pool fill | 5 | 513 | 17,192–27,716 |
+| Paired cross | 1 | 742 | 33,276 |
+| Perp liquidity | 5 | 480–544 | 17,038–29,099 |
+| Perp open | 7 | 617–665 | 17,430–22,439 |
+| Perp close or heartbeat | 8 | 521–569 | 17,324–21,913 |
+| Perp expiry | 2 | 521–569 | 19,307–23,306 |
+| PropVault | 4 | 480–600 | 17,085–18,730 |
+| Register or retire | 5 | 479–687 | 3,633–11,375 |
+| Open keeper lease | 4 | 568 | 4,013–7,013 |
+| Claim keeper bounty | 3 | 544 | 3,923–6,915 |
+| Close keeper lease | 4 | 382 | 3,677–6,677 |
+| Rollover | 1 | 379 | 11,275 |
+| External fill | 1 | 759 | 31,192 |
+| Delegated cancellation | 1 | 447 | 24,098 |
+| Request exit | 1 | 447 | 13,146 |
+| Force exit | 1 | 488 | 16,538 |
+| Shard initialization | 3 | 285 | 5,217–8,217 |
+| Shard rollover | 2 | 250 | 6,708 |
+| Cross with PropVault | 3 | 513 | 17,278–24,819 |
+| Public perp creation | 1 | 314 | 726 |
+| Shard burn and settlement | 2 | 719–818 | 46,510–47,632 |
 
 Counts include tests that stop before settlement. The browser’s single-uploader Limit plan peaks at 4,023 bytes. Recheck sizes after choosing real signers and addresses. Keep the `MEASURE` lines with the prover mode and guest digest.
 
 ### Client resource and benchmark tables
 
-The following local samples use depth 16 and 128 columns. Timing includes runtime and driver effects. Warm proof medians cover ten trials. The Node pool used eight workers.
+The following local samples use the 40,520-byte proof on a shared host under load. Timing includes runtime and driver effects. Warm proof medians cover ten trials. The Node pool used eight workers.
 
 | Client and workload | Elapsed time (ms) |
 |---|---:|
-| Chromium WebGPU Limit, warm median | 73.25 |
-| Chromium WebGPU DCA, single proof | 74.0 |
-| WebGPU EpochPIR, single retrieval | 13.4 |
-| WebGPU stealth scan, 16,384 candidates | 118.5 |
-| Node Wasm SIMD128 Limit, median prove / verify | 103.17 / 1.66 |
+| Chromium WebGPU Limit, warm median | 140.30 |
+| Chromium WebGPU DCA, single proof | 134.6 |
+| WebGPU EpochPIR, single retrieval | 13.3 |
+| WebGPU stealth scan, 16,384 candidates | 115.1 |
+| Node Wasm SIMD128 Limit, median prove / verify | 596.14 / 2.62 |
 
 `node web/test/verify_webgpu.mjs --browser` checks actual GPU submissions, including the 128-column fold. The plain Node check uses a WGSL arithmetic model and CPU fallback. A post-proof macOS `phys_footprint` snapshot cannot establish peak allocation or guarantee iOS extension survival.
 
-[FullProverTests](../../ios/Tests/SmashiesTests/FullProverTests.swift) checks all 15 actions in 25 baseline fixtures plus three optional order cases. Set `SMASHIES_LEAN_VECTORS` to the absolute path of `ios/.build` after bundling to compare each Swift proof directly with the CLI file. The packet checks include both PropVault ticket instructions. The Apple release run sampled 47.44 MiB after a transfer proof and 31.47 MiB during retrieval. An earlier run reached 51.02 MiB before the prover switched to tile-sized transpose storage and direct triplet packing. Retrieval now submits at most 128 rows at a time. No live signing, deployment or cross-device latency bound follows.
+[FullProverTests](../../ios/Tests/SmashiesTests/FullProverTests.swift) checks all 15 actions in 25 baseline fixtures plus three optional order cases. Set `SMASHIES_LEAN_VECTORS` to the absolute path of `ios/.build` after bundling to compare each Swift proof directly with the CLI file. The packet checks include both PropVault ticket instructions. Dedicated Apple release test processes sampled 32.72 MiB after a transfer proof and 9.52 MiB with retrieval buffers live. Earlier full-suite samples of 45.88 and 30.24 MiB included prior allocations. Retrieval now submits at most 128 rows at a time. No live signing, deployment or cross-device latency bound follows.
 
 ### Audit coverage
 

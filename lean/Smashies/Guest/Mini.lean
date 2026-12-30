@@ -18,10 +18,13 @@ def createPrivateOrder : Stm := .all [
   copy32 (acctDataAddr 7 O_ESCROW) (statement 2 + num S_CM1),
   put 7 O_GENERATION 0, put 7 O_LAST_SLOT 0, settle 0 2 3 4 6]
 
-def orderHeader (r o : Nat) : Stm := .all [
+def activeOrder (o : Nat) : Stm := .all [
   requireWritable o, typed o ORDER_DATA_LEN MAGIC_ORDER_U64, bindVault o O_OFF_VAULT,
   check .eq (get o O_OFF_STATUS) (num ORDER_STATUS_ACTIVE) ERR_ORDER_NOT_ACTIVE,
-  equal (acctKeyAddr o) (acctDataAddr o O_ID),
+  equal (acctKeyAddr o) (acctDataAddr o O_ID)]
+
+def orderHeader (r o : Nat) : Stm := .all [
+  activeOrder o,
   equal (acctDataAddr o O_OFF_POLICY_ROOT) (statement r + num S_POLICY) 208]
 
 def orderContext (r o : Nat) (extra : List (Expr × Nat)) : Stm := .all [
@@ -115,7 +118,7 @@ def fillExternalDex : Stm :=
     count 16, check .gt ixLen 73, check .le ixLen (num V1_PACKET_BYTES),
     ready ACT_FILL_ORDER 0 2 3, check .le side 1, clock, oracle 8, observation 2,
     check .eq (ix 1) (.lit (strToU64LE "SPLFDEX1")), check .gt sold 0, check .gt received 0,
-    check .le slot (ix 25) ERR_ORDER_EXPIRED, check .eq (ix 33) (get 1 V_DECIMALS_A),
+    check .le slot (ix 25) ERR_ORDER_EXPIRED, check .eq (ix 33) (get 1 V_DECIMALS_A .b2),
     check .ne (orWords (ixPtr 41)) 0,
     .ite (test .eq side 1)
       (digest TAG_CROSS_LOT [(ixPtr 17,8),(ixPtr 9,8),(ixPtr 41,32)] (ptr 1536))

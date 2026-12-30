@@ -35,8 +35,9 @@ def SpliffStatement.encode (s : SpliffStatement) :=
     (fun b n => putLE b n 8) (frame #[pre,hashes])
 
 def SpliffStatement.valid (s : SpliffStatement) : Bool :=
-  1 ≤ s.action && s.action ≤ ACT_PROP_AMM && s.asset < NUM_SHIELDED_ASSETS &&
-  (s.branch == 0 || (s.action == ACT_FILL_ORDER && (s.branch == 1 || s.branch == 128)) ||
+  1 ≤ s.action && s.action ≤ ACT_CROSS_MINI_PROP && s.asset < NUM_SHIELDED_ASSETS &&
+  (s.branch == 0 || (s.action == ACT_CROSS_MINI_PROP && s.branch == 128) ||
+    (s.action == ACT_FILL_ORDER && (s.branch == 1 || s.branch == 128)) ||
     ((s.action == ACT_PERP_SETTLE || s.action == ACT_PROP_AMM) && s.branch == 1)) &&
   [s.domain,s.anchor,s.nf0,s.nf1,s.cm0,s.cm1,s.policyCommit].all (·.size == 32) &&
   s.domain != zero32 && s.nf0 != s.nf1 && s.nf0 != zero32 && s.nf1 != zero32 &&
@@ -45,7 +46,7 @@ def SpliffStatement.valid (s : SpliffStatement) : Bool :=
   ((s.amountIn > 0) == (s.action == ACT_SHIELD_DEPOSIT)) &&
   ((s.amountOut > 0) == (s.action == ACT_SHIELD_WITHDRAW)) &&
   s.remaining == 0 && s.nextSlot == 0 &&
-  (s.action != ACT_FILL_ORDER && s.action != ACT_CROSS_PAIR || s.priceE6 > 0) &&
+  (s.action != ACT_FILL_ORDER && s.action != ACT_CROSS_PAIR && s.action != ACT_CROSS_MINI_PROP || s.priceE6 > 0) &&
   (s.action < ACT_CREATE_ORDER || s.action > ACT_CROSS_PAIR || s.policyCommit != zero32)
 
 def SpliffStatement.decode (b : ByteArray) : Option SpliffStatement := do
@@ -315,6 +316,32 @@ def Witness.prop (w : Witness) (s : SpliffStatement) : Bool :=
     else a.commit == old && s.policyCommit == w.context.extract 120 152) &&
    (if s.branch == 0 then w.propLP s a else s.branch == 1 && w.propFill s a b c fair dd stale age))
 
+/-- Keep the order policy distinct from the matcher digest. Project the
+same private spends, amounts and outputs onto both established predicates. -/
+def Witness.crossOrder (w : Witness) : Witness :=
+  {w with context := w.context.extract 0 32 ++ w.context.extract 64 112}
+
+def Witness.crossVenue (w : Witness) : Witness :=
+  {w with context := w.context.extract 112 272}
+
+def Witness.crossMiniProp (w : Witness) (s : SpliffStatement) : Bool :=
+  let t := w.terms
+  let before := w.left.note.value
+  let maker := w.crossOrder
+  let reverse := t.permits (s.branch%128) s.priceE6 s.confE6 s.slot && w.earliest ≤ s.slot &&
+    w.sold*1000000*(10000-t.slipBps) ≤ w.received*s.priceE6*10000 && before ≤ t.locked &&
+    (if t.kind == 2 then
+      w.sold == t.slice && before % w.sold == 0 && w.sold ≤ before &&
+      (if w.sold < before then s.branch == 128 && s.slot+t.interval < 2^64 else s.branch == 0)
+     else w.sold == t.locked && before == w.sold && s.branch == 0)
+  w.context.size == 272 && w.context.extract 32 64 == t.commit w.opening &&
+    maker.orderState && w.context.extract 64 96 == w.left.note.cm w.domain &&
+    (if s.asset == 0 then t.eligible s.branch s.priceE6 s.confE6 s.slot w.earliest before w.sold w.received
+     else reverse) &&
+    w.out0.pk == t.inbox && t.minOut ≤ w.out0.value &&
+    (s.branch != 128 || w.out1.pk == w.left.note.pk) &&
+    w.crossVenue.prop {s with action := ACT_PROP_AMM, branch := 1}
+
 def Witness.covenantsOK (w : Witness) (s : SpliffStatement) : Bool :=
   let check := fun (n : Note) (spec : Option Covenant.Spec) =>
     spec.all (fun c => Covenant.permits c s.action n.value s.slot s.priceE6 s.confE6)
@@ -363,6 +390,7 @@ def Witness.predicate (w : Witness) (s : SpliffStatement) : Bool :=
     Perp.check (w.pool.extract 32 64) w.domain w.context w.reserves s.action a s.branch
       s.priceE6 s.confE6 s.slot w.left.note w.right.note w.out0 w.out1
   | 15 => w.prop s
+  | 16 => w.crossMiniProp s && conserved [flow (1-a) w.received] [flow a w.sold]
   | _ => false
 
 def contextLength (action : Nat) (actual : Nat := 0) : Nat :=
@@ -376,6 +404,7 @@ def contextLength (action : Nat) (actual : Nat := 0) : Nat :=
   | 7 => 112
   | 11 | 12 | 13 | 14 => Perp.contextBytes action
   | 15 => 160
+  | 16 => 272
   | _ => 104
 
 def checkWitness (s : SpliffStatement) (w : Witness) : Bool :=
@@ -384,7 +413,7 @@ def checkWitness (s : SpliffStatement) (w : Witness) : Bool :=
   -- A position is spendable only with its lease. Its owner key is public.
   (Perp.isAction s.action || [w.left.note,w.right.note,w.out0,w.out1].all (·.asset != ASSET_PERP_POS)) &&
   w.reserves.size == (if s.action == ACT_FILL_ORDER then 16 else if Perp.isAction s.action then Perp.tailBytes
-    else if s.action == ACT_PROP_AMM then 256 else 0) && w.context.size == contextLength s.action w.context.size &&
+    else if s.action == ACT_PROP_AMM || s.action == ACT_CROSS_MINI_PROP then 256 else 0) && w.context.size == contextLength s.action w.context.size &&
   [w.terms.allow,w.terms.alternative,w.terms.inbox].all (·.size == 32) &&
   w.pool.size == 64 && s.domain == sha256 (frame #[w.pool,w.context]) &&
   w.opening.size == 32 && [w.sold,w.received,w.earliest].all (· < 2^64) &&
@@ -397,7 +426,7 @@ def spendBytes := noteBytes + 32 + 4 + SPLIFF_TREE_DEPTH*128
 def termsBytes := 1 + 11*8 + 3*32
 def witnessPrefixBytes := 64 + 2*spendBytes + 2*noteBytes + termsBytes + 32 + 3*8
 def covenantBytes := 4 + 2*96
-def witnessSizes := [0,32,72,80,104,112,128,176+16,externalContextBytes+16,160+256,464,576].map (witnessPrefixBytes + ·)
+def witnessSizes := [0,32,72,80,104,112,128,176+16,externalContextBytes+16,160+256,272+256,464,576].map (witnessPrefixBytes + ·)
 
 /-- Canonical private file. Hash paths are level-major, four children per level. -/
 def Witness.encode (w : Witness) : ByteArray :=
@@ -433,7 +462,7 @@ def Witness.decode (b : ByteArray) : Option Witness := do
   let t : Terms := ⟨b[k]!.toNat,u (k+1),u (k+9),u (k+17),u (k+25),u (k+33),u (k+41),
     u (k+49),u (k+57),u (k+65),u (k+73),u (k+81),h (k+89),h (k+121),h (k+153)⟩
   let endCtx := if suffix == 176+16 || suffix == externalContextBytes+16 then base - 16 else if perp then base - Perp.tailBytes
-    else if suffix == 160+256 then base - 256 else base
+    else if suffix == 160+256 || suffix == 272+256 then base - 256 else base
   let record := fun j => if b.extract j (j+96) == le 0 96 then none else
     some (Covenant.Spec.mk (u j) (u (j+8)) (u (j+16)) (getLE b (j+24) 4) (getLE b (j+28) 4)
       (h (j+32)) (h (j+64)))

@@ -2,7 +2,7 @@
 
 [Home](../../README.md) · [Wire reference](WIRE_SPEC.md) · [Keepers and venues](KEEPER_AND_VENUES.md) · [Audit and proofs](AUDIT_AND_PROOFS.md) · [Paper](../paper/smashies.tex)
 
-Use synthetic notes for the [local rehearsal](KEEPER_AND_VENUES.md#local-cli-rehearsal). A verified file is one step toward settlement. Check the finalized vault, recipient credits and spent records before updating a balance.
+Use synthetic notes for the [local rehearsal](KEEPER_AND_VENUES.md#local-cli-rehearsal). A verified file is one step toward settlement. Check the finalized vault, recipient credits and nullifier state before updating a balance.
 
 | Wallet question | What to check |
 |---|---|
@@ -20,11 +20,11 @@ A wallet computes its balance by summing its unspent notes for each asset. Keep 
 |---|---|---|
 | Note commitment `cm` | Recompute from an opening before counting it | A 32-byte leaf enters a tree of up to 4,294,967,296 notes |
 | Anchor | Prove membership against an accepted root | Use one of the last 64 active roots or a sealed earlier epoch root |
-| Nullifier `nf` | Identify the single consumption of a real input | A permanent `["spent", vault, nf]` program-derived address (PDA) records it |
+| Nullifier `nf` | Identify the single consumption of a real input | Check the permanent spent PDA or the shard selected by `nf[0]`, according to vault byte 386 |
 | Terms commitment | Check the maker’s exact execution policy | A digest identifies the policy across its uses |
 | Proof relay | Transport a statement and candidate proof | Timing, action, branch, public fields, account access and fees remain observable |
 
-Asset numbers are local to a vault. `0` and `1` identify SPL mints A and B. `2` and `3` identify YES and NO outcome units. `4` identifies AMM-LP, `5` PERP-POS, `6` PERP-LP and `7` PROP-LP. Keep lease ID, beneficiary, private position and market openings with a position. A PERP-POS must roll over or settle through the market. Keep raw units as integers. Changing the displayed decimals must never change the opening.
+Asset numbers are local to a vault. `0` and `1` identify SPL mints A and B. `2` and `3` identify YES and NO outcome units. `4` identifies AMM-LP, `5` PERP-POS, `6` PERP-LP and `7` PROP-LP. Keep the lease ID, beneficiary, position opening and any private market opening with a position. A PERP-POS must roll over or settle through the market. Keep raw units as integers. Changing the displayed decimals must never change the opening.
 
 ## Follow a payment
 
@@ -37,6 +37,10 @@ The following trace uses one vault and raw units of A. Ignore network fees, whic
 5. **Withdraw 12.** Consume the recovered 20 and keep 8 in a fresh note. The statement exposes 12 as `amountOut`. Check the destination mint, recipient credit and reserve debit. The two wallets now hold `35 + 35 + 8 = 78` internally and the vault has `90 − 12 = 78` in backing.
 
 A receipt, uploaded page or locally accepted file is never a payment confirmation. Recheck the account state after finality. If a root falls outside the window, update the path and rebuild the proof. A lagging wallet needs authenticated leaf history to do this. A spent nullifier remains spent when its original root expires. A full tree needs rollover even for a withdrawal, since every exit still appends two leaves.
+
+## Check the vault before spending
+
+Read [byte 386](WIRE_SPEC.md#sharded-nullifier-settlement) before choosing a settlement route. A zero means the payer funds a permanent `SPLFSPNT` account for each nullifier. A one requires opcode 35 with current active and union paths for both inputs. Once its 120-byte shard is funded, each burn adds zero permanent rent. If another transaction changes the same shard, refresh the paths. Rolling a shard over clears only its active window. A note-tree rollover is a separate operation.
 
 ## Refresh a path or roll over
 
@@ -90,20 +94,20 @@ The 16 × 16 regime is one test inside the full predicate. For the [keeper calcu
 
 A pool fill (action 5, opcode 11) must use an existing funded pool. The [external route](WIRE_SPEC.md#optional-order-and-exit-instructions) uses opcode 27 and discloses the raw amounts. Before proving, check the registered pool key and obtain the current reserve opening privately. A sale adds the sold quantity to one reserve and removes the payment from the other. Rebuild the proof if the pool commitment, order generation or observation changes. The browser previews the debit on a local copy. The guest updates a commitment. The proof of the private debit starts from a checked witness.
 
-A proof-only relay wraps a 288-byte statement and a 40,520-byte SPLF proof. Keep the 4,957-byte fill witness private, including its last 16 bytes of reserve openings. A relayer needs [eleven proof uploads](WIRE_SPEC.md#transaction-size) plus allocation, sealing, verification and settlement. A 27-transaction fill uses a 42,664-byte refundable scratch account. Budget about 0.2978 SOL for scratch at the model rate and check the RPC quote before signing. Fees, receipt and spent accounts are separate.
+A proof-only relay wraps a 288-byte statement and a 40,520-byte SPLF proof. Keep the 4,957-byte funded pool fill witness private, including its last 16 bytes of reserve openings. A relayer needs [eleven proof uploads](WIRE_SPEC.md#transaction-size) plus allocation, sealing, verification and settlement. A 27-transaction fill uses a 42,664-byte refundable scratch account. At the model rate, scratch requires about 0.2978 SOL. Check the RPC quote before signing and budget separately for fees, the receipt and any new nullifier accounts. The ordinary Limit plan peaks at 4,023 signed bytes. Check the size again after adding shard paths.
 
 Keep the policy local and export only a proof relay for a qualifying observation. The CLI rehearsal leaves a plaintext `.minismash` on disk. [Attested delegation](TEE_ATTESTATION.md) encrypts the opening for one verified keeper, which can then inspect the policy. A relay can withhold or delay submission.
 
 ## Try a spending rule and private delivery
 
-In the [market and wallet laboratory](MARKETS_AND_PRIVATE_SYNC.md), bind a private agent policy to a note. Preserve the secret, full specification and salt. Check the entire input against the cap before giving authority to an agent. A diversified viewing key is separate from a spending secret. Use an authenticated delivery address and independently verify the expected root before trusting a retrieved leaf. The laboratory has no persistent viewing key or network sync.
+In the [market and wallet laboratory](MARKETS_AND_PRIVATE_SYNC.md), bind a private agent policy to a note. Preserve the secret, full specification and salt. Check the entire input against the cap before giving authority to an agent. A diversified viewing key is separate from a spending secret. Use an authenticated delivery address and independently verify the expected root before trusting a retrieved leaf. The viewing key disappears on reload. For [network sync](MARKETS_AND_PRIVATE_SYNC.md#epochpir-and-local-verification), select a keeper and a separate finalized RPC. The keeper sees the page and request timing. A cached response carries 1,960 bytes of data plus its five-byte tag.
 
 ## Choose a venue
 
 - **Dark crossing.** Two opposite makers agree on the same lot commitment at one live Pyth observation. Check both sides, both floors and both generations atomically. An unmatched order stays open.
 - **AMM.** Quote using the current reserves, enforce a minimum output and bind the old and new state commitments. LP units represent a specific pool claim. Asset code 4 alone supplies no deposit or withdrawal operation.
 - **Binary partition.** Lock one unit of A for a YES and a NO. Once the market resolves, only a winning unit releases one collateral unit. Counting the two outcomes as two redeemable deposits overstates backing.
-- **Cross-margin perps.** Reserve the entire claim and compare live maintenance with expiry. Back up the position and market openings. Action 14 pays the bound beneficiary strictly after maturity without requiring the beneficiary’s signature.
-- **PropVault.** Check the pinned program, age surcharge and peak NAV floor. A second fill in the same direction and slot inherits earlier flow. Understand the [opening needed for a force-exit](MARKETS_AND_PRIVATE_SYNC.md#manager-loss-and-pro-rata-exit) before acquiring shares.
+- **Cross-margin perps.** Reserve the entire claim and compare live maintenance with expiry. Back up the position and any private market opening. [Public markets](WIRE_SPEC.md#public-perpetual-markets) expose the six aggregate words needed to reconstruct the market. Action 14 pays the bound beneficiary strictly after maturity without requiring the beneficiary’s signature.
+- **PropVault.** Check the pinned program, age surcharge and peak NAV floor. An [action-16 fill](WIRE_SPEC.md#minismashie-to-propvault) can consume a MiniSmashie directly against this venue. A second fill in the same direction and slot inherits earlier flow. Understand the [opening needed for a force-exit](MARKETS_AND_PRIVATE_SYNC.md#manager-loss-and-pro-rata-exit) before acquiring shares.
 
 See the [venue manual](KEEPER_AND_VENUES.md) for matching assumptions, rounding and disclosure. See the [proof ledger](AUDIT_AND_PROOFS.md) before interpreting any demonstration as evidence of support on L1.

@@ -110,7 +110,9 @@ The following rows are **[Mechanized]** with the stated premises. Names are rela
 | Same file · `ring_projection_cancels_secret_exact`, `splf_frame_kib_ratio_exact` | Given 256 evaluation equalities, recovery cancels the secret terms. The frame occupies 39.5703125 KiB. |
 | Same file · `append_pair_syscall_cu_budget_exact`, `v1_bytes_formula`, `staged_verification_scratch_and_v1_packet_plan_exact` | The depth-16 SHA cost model gives 2,915 CU. The signed Limit template gives 27 packets totaling 48,495 bytes with a maximum of 4,023. Scratch occupies 42,664 bytes. |
 
-**[Mechanized]** `Spliff.accepted_outer` derives both replays with the same first challenge vector from file acceptance. [OuterEvaluation](../../lean/Smashies/Spliff/OuterEvaluation.lean) proves `fixed_leaf_mle_bound` for two fixed tables differing at a specified index. Its count assumes a duplicate-free alphabet of size `P61³` and uniform independent draws. The bound does not extend to a table chosen after those draws. `pls_tight_limb_bridge` needs the same bounded integer and quotient in both congruences. The pinned `OuterCascade.tight_limb_bridge` uses a different modulus.
+The [proof frame](WIRE_SPEC.md#proof-frame) places `u3` after the first 15-round terminal, at byte 14,688. `TAG_FS_U3 = 0x48` absorbs the statement and prefix through this root. [SpliffProver](../../lean/Smashies/Spliff/SpliffProver.lean) folds all 4,096 coordinates of three masked tables through a 12-round outer tie sumcheck over `Fp3`. The initial guest Stage 1 call checks the batch against the equality polynomial and the 72-byte terminal. The following eight calls process cone rows.
+
+**[Mechanized]** `Spliff.accepted_outer` derives both replays with the same first challenge vector from file acceptance. [OuterEvaluation](../../lean/Smashies/Spliff/OuterEvaluation.lean) proves `fixed_leaf_mle_bound` for two fixed tables differing at a specified index. The agreement count on a duplicate-free alphabet of size `P61³` gives probability below 2⁻¹⁷⁹ for uniform independent draws. The bound does not extend to a table chosen after those draws. `pls_tight_limb_bridge` needs the same bounded integer and quotient in both congruences. The pinned `OuterCascade.tight_limb_bridge` uses a different modulus.
 
 **[Mechanized]** `PublicWiringBridge.radix_product` identifies the 16-term Horner calculation with a matrix row. `radix_recovery` identifies every serialized projection word with the corresponding reconstructed slot coefficient. `SpliffCoreBridge.fork_ring_opening` uses a valid fork and equality of the 256 reconstructed words for one common prefix. Its single extracted vector satisfies the leaf and radix equations. Deriving those common values by rewinding, and linking them to the cubic-field evaluations, remain **[Open]**.
 
@@ -118,7 +120,7 @@ The following rows are **[Mechanized]** with the stated premises. Names are rela
 
 **[Mechanized]** [ConeSemantics](../../lean/Smashies/Spliff/ConeSemantics.lean) proves `positive_cone_column_end_to_end_sound : ConeTemplateSpec Cone.template` for all 32,768 rows. `compression_sound` covers 27,648 FIPS 180-4 SHA-256 compression rows with Boolean ambient wires and the specified state and block inputs. The other 5,120 rows include multiplication, lookup, additions and padding. `four_column_mul64x64_sound` requires linked operands and carries. Multi-block routing and application policy need their own premises.
 
-**[Mechanized]** [CompactScratch](../../lean/Smashies/Guest/CompactScratch.lean) proves `compact_scratch_rent_strictly_below_0_30_sol`. The executable `96 + 40,520 + 2,048 = 42,664` bytes require 297,832,320 lamports at the model rate, about 0.2978 SOL. The original allocation requires 11,406,103,680 lamports, more than 38.2 times as much. `compact_stage2_memory_disjoint_in_32k_heap_and_2k_work` checks the 32 KiB heap and account workspace separately. `expandOneRing_words` and `one_ring_fits` describe the 2,048-byte window for `macFn`. `compactStage2_recovers_identical_T_and_ring` equates both model schedules. `circular_or_remap_virtual_adjoint_equiv` needs the weights and a `liveBound` for the selected DAG. The current Stage 1 folded diagnostic has separate semantics. See the [receipt](WIRE_SPEC.md#receipt).
+**[Mechanized]** [CompactScratch](../../lean/Smashies/Guest/CompactScratch.lean) proves `compact_scratch_rent_strictly_below_0_30_sol`. The executable `96 + 40,520 + 2,048 = 42,664` bytes require 297,832,320 lamports at the model rate, about 0.2978 SOL. The 2,048-byte workspace holds challenges and a running SHA-256 digest. Each stage starts its chain at zero. Stage 1 absorbs eight 6,168-byte buffers. Stage 2 absorbs seven recovered rows in groups of 1, 2, 2 and 2. `compact_stage2_memory_disjoint_in_32k_heap_and_2k_work` checks the 32 KiB heap and account workspace separately. `expandOneRing_words` and `one_ring_fits` describe the 2,048-byte window for `macFn`. `compactStage2_recovers_identical_T_and_ring` equates both model schedules. `circular_or_remap_virtual_adjoint_equiv` needs the weights and a `liveBound` for the selected DAG. The current Stage 1 folded diagnostic has separate semantics. See the [receipt](WIRE_SPEC.md#receipt).
 
 ## From machine bytes to the book
 
@@ -159,10 +161,24 @@ The following rows are **[Mechanized]** with the stated premises. Names are rela
 | [PropProofs](../../lean/Smashies/Protocol/PropProofs.lean) · `Smashies.Spliff.prop_fill_witness`, `prop_mint_witness`, `prop_burn_witness`, `witness_covenants` | **[Mechanized]** Conditional on successful host checking and applicable action, branch and asset hypotheses. An accepted proof file or a custom cone digest supplies none of these hypotheses by itself. |
 | [ProgramProofs](../../lean/Smashies/System/ProgramProofs.lean) · `perp_settlement_backed`, `prop_post_conserves` | **[Mechanized]** Bounded posted debits preserve the modeled book. The caller must establish the debit and private opening. |
 | [EpochPir](../../lean/Smashies/Protocol/EpochPir.lean) · `decrypt_response`, `vpir_merkle_sound_or_located_collision` | **[Mechanized]** The byte decoder needs a strict error margin. Shard integrity requires an honest tree with the supplied root and gives an equality or a located collision. |
-| [TachyonNullifiers](../../lean/Smashies/Protocol/TachyonNullifiers.lean) · `nonmembership_sound_or_located_collision`, `union_path` | **[Mechanized]** An authenticated gap in an honest tree excludes the key or exposes a collision. The guest uses spent PDAs. |
+| [TachyonNullifiers](../../lean/Smashies/Protocol/TachyonNullifiers.lean) · `nonmembership_sound_or_located_collision`, `union_path` | **[Mechanized]** An authenticated gap in an honest tree excludes the key or exposes a collision. See [the two vault modes](#nullifier-stores-and-rollover) for the separate split-tree result. |
 | [DiversifiedStealth](../../lean/Smashies/Protocol/DiversifiedStealth.lean) · `Smashies.Stealth.roundtrip`, `fo_reencrypt_rejects_tampered_ciphertext` | **[Mechanized]** Honest model recovery and rejection of inconsistent re-encryption. Concrete security, unlinkability and implementation timing lie outside these results. |
 
-Read the [market and sync examples](MARKETS_AND_PRIVATE_SYNC.md) for precise units, observation rules and availability assumptions. The client CLI and JS use separate implementations. The Node tests compare the address, ciphertext and recovered payload and check a selected Lean epoch entry. The browser demo uses local transport.
+### Nullifier stores and rollover
+
+[Vault byte 386](WIRE_SPEC.md#sharded-nullifier-settlement) fixes mode 0 for permanent 48-byte `SPLFSPNT` PDAs or mode 1 for 256 prefix shards. Each initialized `SPLFTCH1` is 120 bytes. Opcode 31 commits the padded sentinel under both roots. Opcode 35 checks both paths for each nullifier, splits both gaps with `sol_sha256` and dispatches settlement in the same transaction. Opcode 32 advances the window and resets the active root. The union already contains every burn, so rollover needs no trusted merge.
+
+**[Mechanized]** In [`Tachyon.Live`](../../lean/Smashies/Protocol/TachyonNullifiers.lean), `init_refines` identifies the padded initial tree. Given a valid tree, a strict gap within the sentinel bound, 32-byte siblings and `Bound` excluding collisions on the path and tree inputs, `split_refines` derives `Changes` from the matching root. `step_preserves_valid` and `never_reopens` cover later burns and rollovers. Under the corresponding premises, `burned_nullifier_never_verifies_without_collision` excludes a subsequent union opening for that cut.
+
+**[Mechanized]** [TachyonGuest](../../lean/Smashies/Guest/Tachyon.lean) gives `tachyon_radix256_borrow_iff_lt` and `tachyon_radix256_successor_eq_word_succ` for the 33-byte comparison and increment. `tachyon_init_and_rollover_stm_exact` and `tachyon_split_and_burn_stm_exact` characterize the statement trees. [GuestRefinement](../../lean/Smashies/Guest/GuestRefinement.lean) gives `tachyon_cross_serverless_dispatch` for handlers 31–35, split subroutine 45 and write guards. The permanent-record preservation theorem concerns immutable records. Shards are mutable.
+
+**[Tested]** [`tachyon_spend_and_rollover`](../../crates/smashies-tests/src/tachyon.rs) covers distinct and repeated prefixes, unchanged shard funding, absence of new spent accounts and replay rejection before and after rollover. Extra permanent nullifier rent per burn is 0 lamports (0.0000 SOL) after initialization. **[Open]** Proving that the decoded VM path loop implements the tree transition requires more than the arithmetic and handler results. Path availability and signed packet fit also need checking for each spend.
+
+### Cached EpochPIR recovery
+
+**[Mechanized]** [EpochPir](../../lean/Smashies/Protocol/EpochPir.lean) gives `folded_response`, `modulus_switch_rounding_error_bound` and `hint_error`. The byte-row noise and 10-bit reply rounding sum to `391,680 + 1,048,577 = 1,440,257`. For secret and error coefficients of magnitude at most three, the cached 19-bit hint adds at most 1,573,632, giving `3,013,889 < 4,194,303 = Δ/2`. See `compressed_epoch_pir_decrypt_bit_exact` and `compressed_record_exact`. `block10_exact` covers four-residue packing. `compressed_merkle_sound_or_located_collision` requires an honest tree at the authenticated root.
+
+**[Tested]** [Keeper HTTP](../../crates/smashies-keeper/src/http.rs) serves `/pir/epoch` and `/pir/query`. The cached `EPQR\x00` reply has 1,960 payload bytes and 1,965 framed bytes. Browser and Swift [loopback checks](../../web/test/verify_pir.mjs) used a separate simulated RPC. See [transport and timing limits](MARKETS_AND_PRIVATE_SYNC.md#binary-frames). **[Open]** The cached theorem does not cover the stateless transport, foreign runtime equivalence or composed query privacy.
 
 ## Open financial systems
 
@@ -174,7 +190,7 @@ Read the [market and sync examples](MARKETS_AND_PRIVATE_SYNC.md) for precise uni
 | `perp_simultaneous_crash_spike_mass_payout_solvent`, `perp_concurrent_closes_commute` | Each lease can have its own adverse mark for the aggregate bound. For commutation, both leases must be live under the same admitted mark. Both orders have the same payments by ID and the same remaining book. |
 | `prop_vault_always_per_share_drawdown_safe` | Before and after observations at positive supply stay in the benchmark list until full exit. For each pair `(N,S)` and fill ending at `(N',S')`, the invariant gives `(10000-dd) N S' ≤ 10000 N' S`. The model records post-fill peaks immediately. The executable `PropState.next` records the pre-fill mark on trades. See the same-mark and immediate peak results below. |
 | `prop_multi_split_payment_dominance` | Same direction, fixed price, confidence, curve, age and unit value. Each piece starts after the earlier quantities. An initially heavy side remains heavy. Exact impact numerators telescope before rounding. |
-| `witness_all_actions_balance_book` | From `checkWitness`, all 15 actions respect tagged spends and order delivery. For either mint, `Covers` prevents bucket underflow and `postBook` gives the exact external delta. A cross includes the opposing escrow and proceeds. Actual matching and correspondence to public balances remain separate. |
+| `witness_all_actions_balance_book` | From `checkWitness`, all 16 actions respect tagged spends and order delivery. For either mint, `Covers` prevents bucket underflow and `postBook` gives the exact external delta. Action 7 includes the opposing escrow and proceeds. Action 16 charges the venue for the payment. Actual matching and correspondence to public balances remain separate. |
 | `compose_two_venue_ports_always_safe`, `composed_venues_always_safe` | For two ports satisfying their local cash laws, balance all eight asset flows. The two external mint liabilities track cumulative deposits and withdrawals. Either port may sit out a step. |
 | `financial_coalgebras_inhabited`, `cross_venue_basis_and_prop_fill_example` | Concrete runs include both close orders, a partial burn between fills, an escrow buying A from a vault and a second spot purchase with a 1× short. These are specification examples. |
 
@@ -197,7 +213,7 @@ Given the corresponding histories and no collision among their specified preimag
 
 **[Mechanized]** `PlsUnitsAndDerived.compression_input_sizes` and `column_counts` evaluate the depth-16 budgets. PropVault bootstrap, tagged fill and redemption use 117, 77 and 72 active columns. Adding liquidity against a nonzero prior commitment uses 120. Every nonzero prior state contributes its message, including on two-input mints.
 
-Each tagged owner plus rule costs three additional columns. Create, cancel, crossing and PropVault mint have zero rule slots in the public schedule. Actions 8–10 and sponsored withdrawals reserve one, preferring the left spend. Other layouts admit both. The host checks both owners.
+Each tagged owner plus rule costs three additional columns. Create, cancel, paired crossing and PropVault mint have zero rule slots in the public schedule. Actions 8–10 and sponsored withdrawals reserve one, preferring the left spend. Other layouts admit both. The host checks both owners.
 
 **[Mechanized]** [CancelAndUnwind](../../lean/Smashies/Protocol/CancelAndUnwind.lean) gives `PropAmm.prop_window_flow_no_u64_wrap` under `f+q ≤ reserveBefore < 2^63` or a successful `checkImpactWidth`. Then `2f+q < 2^64` and `impact_four_columns` reconstructs the product with carries. `prop_quote_implies_nav_nondecreasing` uses a liquid accepted quote. `prop_post_fill_peak_captured_at_next_step` compares two fills at one price. `nextStrictPeak_refines_coalgebra_immediately` implements the stronger immediate rule up to salt.
 
@@ -207,12 +223,15 @@ Each tagged owner plus rule costs three additional columns. Create, cancel, cros
 |---|---:|---:|---:|
 | Deposit, transfer, self-withdrawal | 112 | 2 | 118 |
 | Sponsored withdrawal | 113 | 1 | 116 |
-| Create, cancel, cross | 116 / 117 / 118 | 0 | 116 / 117 / 118 |
+| Create, cancel, paired cross | 116 / 117 / 118 | 0 | 116 / 117 / 118 |
 | Limit, OCO, DCA fill | 72 | 2 | 78 |
 | AMM or partition, fresh / existing | 114 / 115 | 1 | 117 / 118 |
 | Perp liquidity / other perp actions | 73 / 75 | 2 | 79 / 81 |
 | PropVault bootstrap / add | 117 / 120 | 0 | 117 / 120 |
 | PropVault fill / redemption | 74 / 72 | 2 | 80 / 78 |
+| Order against PropVault (16) | 80 | 2 | 86 |
+
+**[Derived]** Relative to a PropVault fill, action 16 adds four compression blocks for the 218-byte maker policy message and two more for the change from 224 to 336 execution-domain bytes.
 
 **[Mechanized]** `PlsUnitsAndDerived.priced_transfer_schedule_exact` covers priced transfers with zero, one or two tagged inputs using 112, 115 or 118 real columns. All three schedule 118. The six blinders remain active in every commitment block. The affine unit uses 128 masked terms. These work counts give no runtime timing guarantee.
 
@@ -248,22 +267,38 @@ The [guest dispatcher](../../lean/Smashies/Guest/Program.lean) separates ordinar
 **[Mechanized]** [CrossVenueAndDiscovery](../../lean/Smashies/Protocol/CrossVenueAndDiscovery.lean) connects the following systems.
 
 - `BlindRendezvous.modeB_matcher_zero_policy_leakage_bijection` equates ticket bytes for qualifying policies with the same lot and public ticket inputs. `enqueue_preserves_fifo` excludes repeated IDs and `rendezvous_fifo_fair_and_no_stale_match` selects from the ordered queue after expiry pruning.
-- `Tachyon.tachyon_four_word_state_bisimulates_pda_nullifier_set` gives two simulations and the collision alternative for a spent key. `pda_two_root_opening_iff` needs census and binding assumptions. `header_exact` covers a 112-byte header.
+- `Tachyon.tachyon_four_word_state_bisimulates_pda_nullifier_set` gives two simulations and the collision alternative for a spent key. `pda_two_root_opening_iff` needs census and binding assumptions. `header_exact` covers the 112-byte abstract encoding. The guest account uses the [120-byte shard layout](WIRE_SPEC.md#vault-order-and-spent-records).
 - `CrossVenue.fill_eight_asset_conservation` and `atomic_cross_venue_always_safe` preserve the eight totals, inbox delivery and vault safety in the joint MiniSmashie and PropVault model. `fill_quote_and_risk_compliance` includes the impact width.
 
 **[Mechanized]** [ExternalDexAndDecimals](../../lean/Smashies/Protocol/ExternalDexAndDecimals.lean) gives `external_dex_cpi_balance_sandwich` and `external_dex_cpi_preserves_posting_both_mints` under modeled settlement effects. `batch_net_residual_crossing_minimizes_external_dex_volume` saves `2 × min(B,S)` of gross routing. `decimal_scale_coprime_and_exact_ratio` and `staging_window_exact` treat unequal decimals and a 20-slot window. `serverless_perp_no_operator_salt_needed_and_always_solvent` preserves the zero-salt aggregate book. Compare the [executable limits](KEEPER_AND_VENUES.md#netting-and-external-settlement) before using any of these models.
 
+### Guest venue instructions
+
+**[Mechanized]** For [opcode 33](WIRE_SPEC.md#minismashie-to-propvault), `ProgramProofs.cross_mini_prop_posting` and `GuestRefinement.crossMiniProp_book_and_posting_sound` give posting and conservation under their accounting premises. The latter requires `locked = sold + remainder`, sufficient escrow and sufficient PropVault funds. The guest checks the order, venue, live oracle, matcher and context. The [action-16 witness](../../lean/Smashies/Spliff/SpliffWitness.lean) checks the private quantities, delivery, quote and risk limits.
+
+**[Mechanized]** For [opcode 34](WIRE_SPEC.md#public-perpetual-markets), `GuestRefinement.serverlessPerp_public_genesis_and_guards_sound` fixes the 128-byte layout, offsets 72 and 80, the zero-salt genesis commitment and initialization guards. The [guest](../../lean/Smashies/Guest/PerpGuest.lean) checks both public digests, reservation bounds and slot on 17–20. Private position and lease obligations remain.
+
+**[Tested]** [`cross_mini_prop_limit_and_dca`](../../crates/smashies-tests/src/prop.rs) covers Limit completion, DCA continuation and completion, producer refusal of an out-of-charter quote, and guest refusal of a wrong successor or late call. [`serverless_perp_lifecycle`](../../crates/smashies-tests/src/lib.rs) covers public genesis, LP liquidity, open, heartbeat, cash close and expiry. These are tests of the emitted ELF in LiteSVM.
+
 ## Keeper attestation
 
-**[Mechanized]** [TeeAttestation](../../lean/Smashies/Protocol/TeeAttestation.lean) specifies the quote formats and release checks. `verified_tee_quote_authenticates_dregg_keeper_node_or_collision` recovers the accepted evidence, a validated root key with its platform-specific SPKI pin, safe mode, expected image, registry binding, nonce and endpoint hash. Given the address the enclave encoded, a different delivery address exhibits two distinct tagged inputs with equal SHA-256. The three refusal theorems hold for arbitrary external validators.
+**[Mechanized]** [TeeAttestation](../../lean/Smashies/Protocol/TeeAttestation.lean) specifies the quote formats and release checks. `verified_tee_quote_authenticates_dregg_keeper_node_or_collision` recovers the accepted evidence, a validated root key with its platform-specific SPKI pin, safe mode, expected image, registry binding, nonce and endpoint hash. Given the address the enclave encoded, a different delivery address exhibits two distinct tagged inputs with equal SHA-256. The following refusal results hold for arbitrary external validators.
 
-**[Tested]** [Keeper delegation](TEE_ATTESTATION.md) uses independent Rust, WebCrypto and Apple checks for signatures and ordered hardware paths. **[Open]** The Lean validators are parameters. The proofs do not verify cryptographic libraries, establish equivalence of client decoders or identify a deployed enclave.
+| Declaration in `Smashies.TeeAttestation` | Rejected evidence |
+|---|---|
+| `sev_snp_debug_or_migratable_always_rejected` | SEV-SNP debug or migration enabled |
+| `nitro_zero_pcr0_debug_always_rejected` | Nitro PCR0 entirely zero |
+| `tdx_debug_or_sept_ve_always_rejected` | TDX debug enabled or SEPT_VE_DISABLE clear |
+
+**[Tested]** [Rust](../../crates/smashies-keeper/src/tee.rs), [WebCrypto](../../web/src/tee-verify.js) and [CryptoKit](../../ios/Sources/SmashiesCore/TeeQuoteVerifier.swift) check pinned X.509 paths and ECDSA signatures on SEV-SNP reports and Nitro `COSE_Sign1` documents (P-384) and TDX v4 quotes (P-256). They recompute `K_BINDING = SHA256(0x3c ‖ LE8(p) ‖ measurement48 ‖ stealthAddr2096)` and check the digest followed by a fresh 32-byte challenge. [Signed fixtures and historical vendor samples](TEE_ATTESTATION.md#release-and-evidence) exercise policy and signature checks separately.
+
+**[Open]** Lean takes certificate and signature validators as parameters. Client equivalence, live hardware delegation, automatic revocation refresh and full Intel collateral policy remain outside these results. The guest stores commitments and never processes vendor certificates.
 
 ## Host and cryptographic assumptions
 
 **[Assumed]** The deployment uses the intended Agave sBPFv3 loader, account isolation, CPI, rollback and native syscall behavior, classic SPL Token (Tokenkeg), Clock and authentic Pyth feeds. Delegation relies on authentic registry reads, a trusted measurement and TCB policy, hardware and issuer integrity, a fresh client challenge, correct measured code and user custody of unrestricted keys. A live withdrawal needs a payer, available openings and inclusion. Module-SIS and Module-LWE hardness, independent randomness, SHA-256 collision resistance and the stated random-oracle experiment remain external. The Chen–GSA and Chailloux–Loyer BKZ cost models are heuristic.
 
-[SpliffWitness](../../lean/Smashies/Spliff/SpliffWitness.lean) checks private inputs. [SpliffTrace](../../lean/Smashies/Spliff/SpliffTrace.lean) constructs columns and [SpliffGram](../../lean/Smashies/Spliff/SpliffGram.lean) computes commitments, projections and routes. The [terminal hash](WIRE_SPEC.md#transcript) covers 1,792 recovered commitment words and four recovered constants. Successful file verification establishes the verifier checks. Apply the deployment theorem only when its additional premises hold.
+[SpliffWitness](../../lean/Smashies/Spliff/SpliffWitness.lean) checks private inputs. [SpliffTrace](../../lean/Smashies/Spliff/SpliffTrace.lean) constructs columns and [SpliffGram](../../lean/Smashies/Spliff/SpliffGram.lean) computes commitments, projections and routes. The [terminal hash](WIRE_SPEC.md#transcript) includes a chained digest over 1,792 recovered commitment words and all 1,024 bytes of the 256-word ring projection. Successful file verification establishes the verifier checks. Apply the deployment theorem only when its additional premises hold.
 
 ## Reproduce the evidence
 
@@ -296,7 +331,7 @@ The locally emitted `smashies.so` has **783,056 bytes**, **81,399 instruction sl
 | Operation | Samples | Signed bytes | CU per transaction |
 |---|---:|---:|---:|
 | Scratch creation | 129 | 332 | 150 |
-| Proof upload | 1419 | 3,779–4,050 | 77,970–81,942 |
+| Proof upload | 1,419 | 3,779–4,050 | 77,970–81,942 |
 | Stage 1 start | 118 | 604–700 | 147,648–161,179 |
 | Stage 1 continuation | 928 | 283–379 | 1,082,217–1,278,335 |
 | Stage 2 part | 459 | 283–379 | 671,217–1,293,879 |
@@ -332,19 +367,30 @@ The following local samples use the 40,520-byte proof on a shared host under loa
 |---|---:|
 | Chromium WebGPU Limit, warm median | 140.30 |
 | Chromium WebGPU DCA, single proof | 134.6 |
-| WebGPU EpochPIR, single retrieval | 13.3 |
+| WebGPU EpochPIR, two local samples | 13.3 / 13.9 |
 | WebGPU stealth scan, 16,384 candidates | 115.1 |
 | Node Wasm SIMD128 Limit, median prove / verify | 596.14 / 2.62 |
 
 `node web/test/verify_webgpu.mjs --browser` checks actual GPU submissions, including the 128-column fold. The plain Node check uses a WGSL arithmetic model and CPU fallback. A post-proof macOS `phys_footprint` snapshot cannot establish peak allocation or guarantee iOS extension survival.
 
-[FullProverTests](../../ios/Tests/SmashiesTests/FullProverTests.swift) checks all 15 actions in 25 baseline fixtures plus three optional order cases. Set `SMASHIES_LEAN_VECTORS` to the absolute path of `ios/.build` after bundling to compare each Swift proof directly with the CLI file. The packet checks include both PropVault ticket instructions. Dedicated Apple release test processes sampled 32.72 MiB after a transfer proof and 9.52 MiB with retrieval buffers live. Earlier full-suite samples of 45.88 and 30.24 MiB included prior allocations. Retrieval now submits at most 128 rows at a time. No live signing, deployment or cross-device latency bound follows.
+[FullProverTests](../../ios/Tests/SmashiesTests/FullProverTests.swift) checks actions 1–15 in 25 baseline fixtures plus three optional order cases. The action-16 guest test is separate. Set `SMASHIES_LEAN_VECTORS` to the absolute path of `ios/.build` after bundling to compare each Swift proof directly with the CLI file. The packet checks include both PropVault ticket instructions. Dedicated Apple release test processes sampled 32.72 MiB after a transfer proof and 9.52 MiB with retrieval buffers live. Earlier full-suite samples of 45.88 and 30.24 MiB included prior allocations. Retrieval now submits at most 128 rows at a time. No live signing, deployment or cross-device latency bound follows.
 
 ### Audit coverage
 
-The project audit for the 128-column build inspected 6,523 visible theorem names across 67 modules and required 327 declarations. It reported no custom axioms, forbidden references or authored identity statements. The allowed transitive axioms were `propext`, `Classical.choice` and `Quot.sound`. This gate checks dependencies and statement shape. It does not establish the truth of every host premise.
+The project audit for the 35-handler build inspected 6,894 visible theorem names across 70 modules and required 452 declarations. It reported no custom axioms, forbidden references or authored identity statements. The allowed transitive axioms were `propext`, `Classical.choice` and `Quot.sound`. This gate checks dependencies and statement shape. It does not establish the truth of every host premise.
 
-A separate compiled and kernel inspection covered 6,506 theorem entries and 10,109 IR bodies, with zero P0 diagnostics, 61 P1, 2,777 P2 and zero analysis errors. The P1 findings include size-only coverage for the cone encoding and compiler allocation, recursion and sharing reports. Treat the conditional game hypotheses as separate obligations when using the bridge. The counts describe one inspection scope and exclude later incremental checks.
+**[Tested]** The following scoped compiled and kernel inspections each reported zero P0, P1 and analysis errors. Counts are per run. The opening scope includes the ABI, prover, field-counting result, bridge, guest verification and system modules.
+
+| Scope | Theorem entries | IR bodies | P2 |
+|---|---:|---:|---:|
+| Opening and related modules (14) | 1,275 | 3,616 | 683 |
+| Guest and protocol shard modules | 232 | 443 | 58 |
+| EpochPir | 169 | 318 | 91 |
+| TeeAttestation | 83 | 165 | 15 |
+
+P2 includes duplicated terms, allocation diagnostics and premises without unconditional callers. Mutation runs for the two shard modules killed 75 of 78 variants and left three inconclusive. EpochPir killed 71 of 116 with 45 inconclusive. TeeAttestation killed or refuted all 50. A bounded opening rerun killed or refuted 88 of 187 with 99 inconclusive and no survivors. The full default-budget run for that module is incomplete. None of these checks establishes VM or client equivalence.
+
+An earlier compiled and kernel inspection covered 6,506 theorem entries and 10,109 IR bodies, with zero P0 diagnostics, 61 P1, 2,777 P2 and zero analysis errors. The P1 findings include size-only coverage for the cone encoding and compiler allocation, recursion and sharing reports. Treat the conditional game hypotheses as separate obligations when using the bridge. The counts describe one inspection scope and exclude later incremental checks.
 
 ### Earlier independent lean-audit-kit run
 

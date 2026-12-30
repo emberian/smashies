@@ -68,7 +68,7 @@ maker recover the balance, and what does the stranger learn? These questions def
 the safety, progress and privacy results in \decl{System/MasterSystemTheorems.lean}.
 These implications concern specified inputs and histories.
 \flag{Mechanized} marks a Lean result with its premises.
-\flag{Mechanized-Def} denotes a definition. \flag{Assumed} marks an external dependency.
+\flag{Assumed} marks an external dependency. \flag{Open} identifies a missing result.
 
 \subsection*{Master theorem I \quad ELF-to-ledger safety and financial refinement}
 \decl{master_theorem_I_elf_safety_and_financial_refinement}
@@ -88,7 +88,8 @@ market, order, index and routing laws with their own premises.
  \le \mathrm{vault\_spl\_reserve}.
 \]
 \item \textbf{Finality.} A burn at a canonical \code{SPLFSPNT} address persists.
-The four-word sorted-gap model agrees on spend and rollover decisions.
+The four-word model agrees on spend and rollover decisions. Section~\ref{sec:gaps}
+gives the separate result for mutable shards.
 \item \textbf{No bad debt or payout race.} Any number of traders share a funded book
 with $\sum_{i\in L}(C_i+G_i)=R\le T$. Even across arbitrary price gaps, all
 clamped claims fit. Distinct live closes commute at a fixed admitted observation.
@@ -151,7 +152,8 @@ still matches and the notes remain unspent.\\
 \subsection*{From enabled actions to physical transactions}
 \flag{Mechanized} \code{PlsUnitsAndDerived} proves the signed Limit layout in
 \decl{staged_verification_scratch_and_v1_packet_plan_exact}.
-After parameter setup it takes 27 SIMD-0296 v1 packets, 48,495 bytes in total.
+After parameter setup the 11 proof uploads form part of a 27-transaction
+SIMD-0296 v1 plan totaling 48,495 signed bytes.
 The largest is 4,023 bytes against a 4,096-byte cap. The metered transactions
 in Section~\ref{sec:measurement} stayed below 1,350,000 CU each.
 
@@ -246,11 +248,12 @@ A witness-free relay omits private fields by construction. Establishing that a p
 nothing beyond its public statement requires a simulator for the joint distribution.
 
 \subsection*{Single use}
-The intended permanent address derives from the seeds
-$[\texttt{spent},\mathrm{vault},nf]$ under the executing program. Require distinct real
-inputs and check each derived address against the supplied account. Creation of a spent
-marker, delivery and any reserve movement must commit atomically. A failed call must leave
-the note usable. Eviction from the anchor window cannot free the spent address.
+Vault byte 386 fixes replay protection at initialization. Mode 0 creates a
+permanent 48-byte \code{SPLFSPNT} account at
+$[\texttt{spent},\mathrm{vault},nf]$ for each nullifier. Mode 1 splits two
+authenticated gaps in the shard selected by the first byte of $nf$
+(Section~\ref{sec:gaps}). Both burns, delivery and any reserve movement
+commit atomically. Aging out a note root cannot undo a burn.
 
 \boxnote{\textbf{Two domains.} The witness uses $D=H(\mathrm{program}\,\|\,\mathrm{vault})$ for notes and nullifiers.
 The statement uses $H(\mathrm{program}\,\|\,\mathrm{vault}\,\|\,\mathrm{context})$.
@@ -608,8 +611,8 @@ are outside the claim. Inclusion, finality and SPL withdrawal have separate cost
 \clearpage
 \section{Solvency heartbeats and lease exit}\label{sec:lease}
 \subsection*{What is committed}
-The salted 80-byte market opening contains cash, reserved claims, share supply,
-two signed funding indexes and the last slot. The 104-byte position opening
+The 80-byte market opening contains cash, reserved claims, share supply,
+two signed funding indexes, the last slot and a 32-byte salt. The 104-byte position opening
 holds the sizes, collateral, cap, entries, snapshots, maturity and a salt.
 Write $m$ and $p$ for their encodings. The public market commitment is
 $H(\mathtt{37}\|{\rm vault}\|m)$ and $H(\mathtt{36}\|p)$ supplies the salt
@@ -653,19 +656,27 @@ not a liveness theorem.
 \clearpage
 \section{Closing without a venue operator}\label{sec:unwind}
 \subsection*{Private positions with public aggregates}
-In \code{ExternalDexAndDecimals}, \code{ServerlessPerpSys} reconstructs
-the zero-salt market from total cash, reserved cash, LP supply, both funding
-indexes and the slot. A trader supplies the private position for an operation
-that needs it. The market operator need not release a secret state salt.
-The ordinary salted market of Section~\ref{sec:lease} still requires its opening.
+\code{IX_INIT_SERVERLESS_PERP = 34} registers a fresh 128-byte
+\code{SPLFPRP1} market. Its commitment at byte 40 hashes tag \code{0x37},
+the vault key, six zero words and a 32-byte zero salt. Mode 1 at byte 72
+publishes total cash, reserved cash, LP supply, signed long and short
+funding indexes and last slot at bytes 80--127. Anyone can recover this
+opening. The 72-byte salted market still needs a private opening.
 
-\flag{Mechanized} \code{serverless_lift} lifts a permitted book step given
-a zero market salt. \decl{serverless_perp_no_operator_salt_needed_and_always_solvent}
-carries the solvency invariant. In
-\decl{serverless_perp_hides_direction_and_leverage}, three positions with
-$(L,S)=(10,0),(0,200),(50,50)$ share the public opening delta $(10,15)$.
-This proves ambiguity of that delta. It gives no indistinguishability result
-for a stream of observations.
+For opcodes 17--20 append 48 successor bytes to the ordinary payload.
+Including the opcode, the four instructions occupy 81, 121, 89 and 89 bytes.
+\code{PerpGuest} checks both zero-salt hashes, $R\le T$ on each side and
+a nondecreasing slot matching the statement. A trader still supplies the
+private position. In LiteSVM, \code{serverless_perp_lifecycle} exercised
+liquidity, opening, renewal, settlement and expiry.
+
+\flag{Mechanized} \decl{serverlessPerp_public_genesis_and_guards_sound}
+fixes the layout and genesis digest in the guest model.
+\decl{serverless_perp_no_operator_salt_needed_and_always_solvent}
+preserves solvency for admitted book steps. In
+\decl{serverless_perp_hides_direction_and_leverage}, positions
+$(10,0),(0,200),(50,50)$ share one public delta $(10,15)$. This ambiguity
+of a single observation gives no privacy guarantee for a history.
 
 \subsection*{Post, freeze, reveal, burn}
 In the \code{CancelAndUnwind} model a holder posts a nonzero request at
@@ -696,7 +707,7 @@ if the opening remains available. A commitment alone cannot reveal it.
 The guest uses a verified burn without public disclosure. Opcode 29
 checks the oracle and binds the statement digest to a ticket. Opcode 30
 uses the original age and successor after the deadline. It checks the
-snapshot and spent records without a new quote or manager signature.
+snapshot and nullifier burns without a new quote or manager signature.
 
 \clearpage
 \section{Public risk limits on a dark PropVault}\label{sec:prop}
@@ -788,7 +799,7 @@ authenticated observation at settlement.
 \subsection*{Pin a venue matcher}
 Anyone may prepare a compatible \code{.cone}. Sealing checks 512 rows per
 call over 64 calls, preserving row arities, scoped wires and bounded weights.
-For a custom action-15 start, compare the sealed digest with the statement
+For a custom matcher on action 15 or 16, compare the sealed digest with the statement
 and registered PropVault. The bytes are public. The curve opening can stay
 private. Structural checks and SHA-256 binding give no assurance
 that a custom relation enforces the intended economics or that the transcript
@@ -826,19 +837,27 @@ $\Delta D_i+\langle D,e\rangle-[Df]_k$ modulo $q$. Round to recover a byte.
 \code{decrypt_response} give the identity and recovery when $0\le D_i<256$
 and the absolute residual is strictly below $4{,}194{,}303$.
 
-\subsection*{Verifiability after decoding}
-Recompute the four-way path with the queried index and compare to an
-independently obtained, finalized L1 root. Accept only a complete match.
-\flag{Mechanized} \code{vpir_merkle_sound_or_located_collision} assumes an
-honest tree at that root and successful verification. It returns equality
-with that tree's leaf at $i$ or locates a hash collision on the compared paths.
+\subsection*{Modulus switching and verification}
+The keeper accepts binary HTTP POSTs at \code{/pir/epoch} for a 19-bit
+hint and \code{/pir/query} for a fresh query. The online reply starts with
+\verb|EPQR\x00|. The 10-bit modulus switch packs four residues in
+five bytes. The 1,568 rows occupy 1,960 bytes plus the five-byte tag.
+For $L$ levels send $\lfloor(Lw+\lfloor q/2\rfloor)/q\rfloor\bmod L$
+and lift code $y$ to $\lfloor(qy+L/2)/L\rfloor$. Use $L=2^{10}$ for the
+reply and $2^{19}$ for the hint.
 
-\flag{Assumed} Root authenticity, freshness and SHA-256 binding are essential.
-This test has zero slack in the decoded record and adds no SIS range-proof
-noise penalty. The decryption margin still applies. On failure discard locally
-without a query-dependent retry. Availability, private access
-patterns under active failures, client traffic and an independent live root
-source are separate obligations. The network client checks a separate finalized RPC.
+\flag{Mechanized} In \code{EpochPir.lean},
+\decl{compressed_epoch_pir_decrypt_bit_exact} covers both rounding
+steps for byte rows with $|z_j|,|e_j|,|f_j|\le3$. Original noise and reply rounding cost
+$391{,}680+1{,}048{,}577=1{,}440{,}257$. Including the cached hint gives
+\[
+  1{,}440{,}257+1{,}573{,}632=3{,}013{,}889<4{,}194{,}303=\Delta/2 .
+\]
+Recompute the four-way path at the requested index.
+\decl{compressed_merkle_sound_or_located_collision} gives the honest leaf
+or a located collision given a reference tree at the pinned root.
+\flag{Assumed} Clients obtain a fresh finalized root independently.
+On failure they discard locally without a query-dependent retry.
 
 \clearpage
 \section{PIR throughput, communication and trust}\label{sec:survey}
@@ -880,64 +899,73 @@ and precise range checks in verifiable PIR. A ledger with an existing root
 can ask a narrower question about the final bytes, as in Section~\ref{sec:pir}.
 The trust cost shifts to authenticated root publication and path construction.
 
-\flag{Mechanized} \code{PlsUnitsAndDerived} proves
-\decl{epoch_pir_uncompressed_wire_bytes_exact}. The uncompressed reply with a full $U$ and one scalar per
-row would take $1{,}568\cdot257\cdot4=1{,}611{,}904$ bytes in 32-bit words. The
-keeper instead serves a cached 19-bit hint and a 1,960-byte online payload.
-The request and reply frames are 1,041 and 1,965 bytes, respectively.
-\flag{Mechanized} \decl{compressed_epoch_pir_decrypt_bit_exact} accounts for
-both rounding errors and the original noise, bounding the total by 3,013,889.
-Query privacy under composition remains open.
+\subsection*{What crosses the keeper connection?}
+\flag{Mechanized} \decl{epoch_pir_uncompressed_wire_bytes_exact} counts
+$1{,}568\cdot257\cdot4=1{,}611{,}904$ bytes for full polynomials and scalars.
+The ratio to the cached payload is $1{,}611{,}904/1{,}960=822.4$. For a note page,
+\code{smashies-keeper} exchanges 17 and 254,161 bytes at setup, then
+1,041 and 1,965 bytes per query. This excludes HTTP, TLS and independent
+RPC traffic. Browser and Swift clients verified loopback responses with
+simulated RPC accounts. WebGPU samples of 13.3 and 13.9 ms measure local
+retrieval. The server sees page and timing. Composed query privacy remains open.
+
+The \verb|EPIR\x00| request names an epoch and the first leaf of an aligned
+256-record page. The \verb|EPQH\x00| response shares the upper twelve path
+levels across all records. A cached \verb|EPQQ\x00| query sends 256 folded
+32-bit weights. On a root change refresh the hint. Section~\ref{sec:clients}
+compares the cost of a stateless request.
 
 \clearpage
-\section{Sorted gaps and a materialized union}\label{sec:gaps}
-\subsection*{A check whose proof does not age}
-A nullifier consumed before the latest window still rules out a new spend.
-A verifier checking only the active window would lose that fact on rollover.
-Keeping an authenticated chain of all earlier windows would push the cost
-onto old witnesses. The \code{Protocol/TachyonNullifiers.lean} model stores a current
-sorted index and a second index over the materialized union of earlier burns.
+\section{Sharded sorted gaps and rollover}\label{sec:gaps}
+\subsection*{One vault, two storage choices}
+\code{IX_INIT_VAULT = 1} followed by a 32-byte feed selects permanent
+\code{SPLFSPNT} records. Append \code{01} to set vault byte 386 to 1 and
+require sharded burns. For each of the 256 possible first bytes $b$ of a
+nullifier, derive the account from $[\texttt{smash-tc},\mathrm{vault},b]$.
+\code{IX_INIT_TACHYON_SHARD = 31} funds one 120-byte shard. Subsequent
+spends add 0.0000 SOL of permanent nullifier rent.
 
-Map a 256-bit nullifier $n$ to $x=n+1$, leaving $0$ and $2^{256}+1$ as
-sentinels. For adjacent endpoints $\ell,r$ define the binary tree leaf
-\[
-      g(\ell,r)=H(\mathtt{3A}\|\mathrm{LE}_{33}(\ell)\|\mathrm{LE}_{33}(r)).
-\]
-A proof of absence authenticates a gap and requires $\ell<x<r$. Strict
-inequalities exclude the endpoints. Burning $x$ replaces the gap by
-$(\ell,x)$ and $(x,r)$. For example, between 10 and 18, inserting 13 leaves
-12 and 14 admissible on different sides and excludes 13 from both sides.
-
-\begin{tabularx}{\linewidth}{@{}lY@{}}
+\begin{tabularx}{\linewidth}{@{}r r Y@{}}
 \toprule
-Public field & Interpretation in the model\\ \midrule
-Window index & Identifies the current epoch of burns.\\
-Active depth & Specifies the height used to verify the hot index.\\
-Active root & Binds the current sorted gaps.\\
-Materialized-union root & Binds gaps formed after merging all completed windows.\\
+Offset & Bytes & \code{SPLFTCH1} account data\\ \midrule
+0 & 40 & Discriminator followed by the vault key\\
+40 & 8 & Prefix, depth $d\in[1,24]$, six reserved zero bytes\\
+48 & 8 & Little-endian window counter, initially zero\\
+56 & 32 & \code{activeRoot} for burns in this window\\
+88 & 32 & \code{unionRoot} for all burns including this window\\
 \bottomrule
 \end{tabularx}
 
-\subsection*{Rollover moves cost to the indexer}
-Check both roots against the same candidate. On rollover merge historical
-and active cuts, sort, materialize the union, advance the index and install
-the empty active tree. No proof-carrying-data recursion linear in age is
-required. The four public fields are constant in number. Off-chain storage,
-rebuilding, authenticating the historical tree depth and delivering fresh
-paths still have costs.
+\subsection*{Split both trees before settlement}
+Map the little-endian nullifier $n$ to $x=n+1$. Both trees start with
+the gap $(0,2^{256}+1)$. For endpoints encoded in 33 little-endian bytes use
+\[
+ g(\ell,r)=H(\mathtt{3a}\|\ell\|r),\qquad
+ B(L,R)=H(\mathtt{3a01}\|L\|R).
+\]
+\code{IX_TACHYON_BURN_AND_SETTLE = 35} wraps a length-prefixed settlement
+and two paths per nullifier, active first. A little-endian 16-bit length
+includes the inner opcode. Each path starts with the two endpoints and a
+one-byte step count. Require $\ell<x<r\le 2^{256}+1$.
+Use \code{sol_sha256} to replay the path with $g(\ell,r)$ and with
+$B(g(\ell,x),g(x,r))$. Each step carries a direction byte and a sibling.
+Append $d$ implicit right siblings starting at $H(\mathtt{3a})$ and
+pairing each blank with itself. Match the old root and install the new one
+in place. Repeated prefixes use the updated shard. Settlement failure
+rolls back the splits.
 
-\flag{Mechanized} In \code{Smashies.Tachyon}, \code{materialize_honest} and
-\code{rollover_prunes_hot_window} describe the construction.
-\code{nonmembership_sound_or_located_collision} assumes an honest tree.
-\code{union_path} gives absence from both source sets or a located collision
-for a successful opening of the modeled rollover root.
+\code{IX_ROLLOVER_TACHYON_SHARD = 32} advances the counter and restores
+the active sentinel. The union retains every cut. No indexer supplies a
+merged root. Clients still need fresh paths that fit the signed packet.
 
-\flag{Mechanized} \code{CrossVenueAndDiscovery} proves
-\decl{tachyon_four_word_state_bisimulates_pda_nullifier_set} by preserving
-\code{Represents} in both directions. An absent key has two gap openings.
-Acceptance of a spent key locates a collision. \code{pda_two_root_opening_iff}
-needs a complete spent census, a well-formed address and collision exclusion.
-The guest uses spent PDAs. A retrieved digest alone cannot establish adjacency.
+\flag{Mechanized} In \code{TachyonNullifiers.lean},
+\code{Tachyon.Live.split_refines} derives a tree change given a valid tree,
+a verified strict gap with 32-byte siblings and collision exclusion for
+the path and tree inputs. \decl{burned_nullifier_never_verifies_without_collision}
+excludes a later union opening under these premises, even after rollover. The separate
+\decl{tachyon_four_word_state_bisimulates_pda_nullifier_set} relates
+abstract spend decisions. \flag{Open} Full VM refinement of the variable
+path loop remains to be proved. A retrieved digest alone cannot prove absence.
 
 \clearpage
 \section{Diversified stealth delivery}\label{sec:stealth}
@@ -1070,19 +1098,25 @@ checks the capability against the order ID and both outputs against those
 commitments. Ordinary cancellation uses opcode 12.
 
 \subsection*{A MiniSmashie fill against PropVault}
-In \code{CrossVenueAndDiscovery}, \code{CrossVenue.Book} tracks the escrow,
-previous payments and vault. Accept the order predicate and the vault trade
-as one transition. For each asset index $j<8$, compare the sum of escrow,
-payments and venue holdings before and after. The sold mint leaves escrow
-and enters the vault. The bought mint leaves the vault and reaches the inbox.
-All other coordinates are unchanged.
+\code{IX_CROSS_MINI_PROP = 33} takes one \code{ACT_CROSS_MINI_PROP = 16}
+receipt and a 32-byte successor. For equal-decimal mints the guest checks
+the active order, registered PropVault, live observation and pinned matcher.
+The 272-byte context binds 112 bytes of order ID, maker policy, escrow,
+generation and last slot to 160 bytes of venue key, old and new commitments,
+charter and age. The guest updates both accounts atomically. Branch 0
+finishes the order. Branch 128 carries the DCA remainder into the next generation.
 
-\flag{Mechanized} \code{fill_eight_asset_conservation} proves equality per
-coordinate. \decl{partial_fill_preserves_escrow_owner_and_capability}
-covers a positive remainder. \code{fill_quote_and_risk_compliance} checks
-the quote and the risk conditions. Given an initially empty payment list and
-a safe vault, \decl{atomic_cross_venue_always_safe} preserves these balances,
-minimum delivery and vault safety under every accepted continuation.
+The private witness checks the maker's terms and inbox against the same
+trade as the venue quote, fairness and drawdown limits.
+\flag{Mechanized} In \code{CrossVenueAndDiscovery},
+\code{fill_eight_asset_conservation} preserves each total and
+\decl{partial_fill_preserves_escrow_owner_and_capability} covers a positive
+remainder. \decl{atomic_cross_venue_always_safe} assumes a safe vault and
+an initially empty payment list. These results require accepted model steps.
+
+In LiteSVM, \code{cross_mini_prop_limit_and_dca} exercised a Limit fill and
+both slices of a DCA. The host refused an out-of-charter quote. The guest
+refused an edited successor and a call one slot beyond the staging window.
 
 \subsection*{Why generation matters}
 A 30-unit lock with ten-unit slices has 20 units after one fill. Cancellation
@@ -1125,13 +1159,22 @@ calibration would release by time independently of the price.
 privately and deliver a \code{.smashrelay} only when eligible. The maker stays
 online. A relayer sees submission timing and the public statement. It can withhold
 the file. A selective polling pattern may disclose the condition to the data provider.
-\item \textbf{Remote proving.} A maker may provision a personal host or an attested
-SEV-SNP, Nitro or TDX environment. The registry in Section~\ref{sec:dregg}
-binds a stealth address to the measured image. An authenticated envelope protects
-the job. Keep wallet and cancellation secrets off the host.
-\flag{Assumed} Confidentiality and availability now depend on the host, software,
-attestation and operational controls.
+\item \textbf{Remote proving.} Before releasing an opening, the Rust keeper,
+browser WebCrypto and iOS CryptoKit clients validate a pinned X.509 path
+and a fresh signed quote. AMD SEV-SNP and AWS Nitro \code{COSE_Sign1}
+use ECDSA P-384. Intel TDX v4 uses ECDSA P-256. The wallet encrypts
+\code{SPLFMIN1} for the verified address in Section~\ref{sec:dregg}.
+Keep wallet and cancellation keys local. \flag{Assumed} The measured
+software must protect the opening and its delivery key.
+
 \end{enumerate}
+
+\subsection*{Where quote verification runs}
+\code{smashies-keeper} uses \code{tee.rs}. The browser checks evidence
+in \code{web/src/tee-verify.js} and the native client in
+\code{TeeQuoteVerifier.swift}. Each pins the issuer root and checks
+the original signed bytes. The certificate algorithms belong to
+off-chain delegation. No certificate or curve key enters the SPLF proof.
 
 \boxnote{A keeper requires no independent authority over reserves. This design goal
 depends on complete L1 checks of ZK-SPLIFF, Pyth, spend, beneficiary and replay.
@@ -1142,7 +1185,7 @@ A proof-only transport format cannot justify an unconditional zero-custody-risk 
 Cash, venues and local proving require zero \$DREGG. An optional public lease
 uses a single six-decimal classic SPL mint, fixed in the guest as\\
 \code{XkeTXo1125vz5H9svJpGiw4JvLbN8VmMu9cmMvspump}.
-Instructions 22--25 are separate from the fifteen private actions.
+Instructions 22--25 are separate from the sixteen private actions.
 
 \subsection*{Attested enclave registry}
 An operator signs with a fresh 224-byte \code{SPLFKPR1} node and locks at
@@ -1151,15 +1194,22 @@ bounty rate, a platform number $p$ (1 for SEV-SNP, 2 for Nitro, 3 for TDX),
 a 48-byte image measurement $M$, an endpoint digest and a binding to a
 2,096-byte stealth address $A$,
 \[
-   H=\mathrm{SHA256}(\mathtt{3c}\parallel\mathrm{LE}_{8}(p)\parallel M\parallel A).
+   \text{\code{K_BINDING}}=\mathrm{SHA256}(\mathtt{0x3c}\parallel\mathrm{LE}_{8}(p)\parallel M\parallel A).
 \]
-The guest checks the platform range and nonzero fields.
-\flag{Tested} The keeper, browser and native wallet check the endpoint,
-fresh challenge, vendor certificate path and quote signatures before encrypting
-an opening for $A$. \flag{Mechanized} Given the address encoded by the measured
-program, \code{TeeAttestation} derives address equality or a SHA-256 collision
-from acceptance under external validators. The lease records the SHA-256 digest of the 3,088-byte DiversifiedStealth
-delivery ciphertext. The encrypted policy and job remain off chain.
+The guest stores the binding at 152. Clients check the active record, endpoint,
+image and component floors, then require the binding and a fresh 32-byte
+challenge in the signed report data. The lease stores the digest of the
+3,088-byte delivery ciphertext. The opening stays off chain.
+
+\flag{Mechanized} \code{TeeAttestation.lean} gives
+\decl{sev_snp_debug_or_migratable_always_rejected},
+\decl{nitro_zero_pcr0_debug_always_rejected} and
+\decl{tdx_debug_or_sept_ve_always_rejected}. Given external authenticators
+and the address encoded by the measured program,
+\decl{verified_tee_quote_authenticates_dregg_keeper_node_or_collision}
+gives address equality or a SHA-256 collision. Tests used signed fixtures
+and historical vendor paths. Live hardware delegation and revocation
+refresh remain outside this evidence.
 
 \subsection*{What earns a bounty}
 An owner signs with a fresh 208-byte \code{SPLFDRG1} record and deposits
@@ -1348,7 +1398,7 @@ last claim. The receiver checks the recurrence in Section~\ref{sec:wire}.
 
 \clearpage
 \section{The masked transcript}\label{sec:wire}
-The unversioned format has a 288-byte statement starting with
+The 288-byte statement starts with
 \verb|SPLF\x00|, action, asset and branch. The 40,520-byte proof starts
 with \verb|SPLF\x00\x00\x00\x00|. The matrix derivation prefix is
 \code{Smashies/SPLIFF/}. Both decoders require zero at offset four.
@@ -1457,15 +1507,15 @@ from acceptance by the Lean file verifier.
 
 \clearpage
 \section{Outer sumcheck and ring projection}\label{sec:bridge}
-After the first terminal the producer commits to $1{,}835{,}008$ folded
+After the first 15 rounds the producer commits to $1{,}835{,}008$ folded
 digits, three digits each for 256 projection quotients and one Gram
 quotient, and 36 cubic pads. The 1,837,507 digits reduce through 29,
 7, 2 and 1 blocks. Write $S$ for the statement and $P$ for the proof.
 The initial outer state $H(\mathtt{48}\,\|\,S\,\|\,P[0:21632])$ includes
-$u_3$. Extract $\beta$ from this state and put
+$u_3$ under \code{TAG_FS_U3 = 0x48}. Extract $\beta$ and put
 $B(x,y,m)=x+\beta(y+\beta m)$.
 
-\subsection*{Twelve row variables}
+\subsection*{A 12-round outer tie sumcheck over \code{Fp3}}
 Contract the last three first-stage challenges against the two affine
 outputs to obtain $U,V$ on 4,096 rows. Let $l,r$ be the two terminal
 pads and $C$ the accumulated Libra correction. For the first twelve
@@ -1474,7 +1524,15 @@ each of $U+l$, $V+r$ and $C-lV-rU-lr$. Run quadratic sumcheck on
 their batch times $\operatorname{eq}(s,X)$. The verifier starts from
 the batch of the first terminal and checks the final claim against
 the three new values times $\prod_i(s_i t_i+(1-s_i)(1-t_i))$ at the
-outer point $t$.
+outer point $t$. Each new value is a full 4,096-coordinate multilinear
+evaluation
+\[
+  \widetilde F(t)=\sum_{i\in\bits^{12}} F[i]\operatorname{eq}(i,t).
+\]
+\code{SpliffProver.lean} folds adjacent pairs low bit first.
+\code{SpliffOpening.lean} fixes the three values at bytes 22,208--22,279.
+\flag{Mechanized} \code{Spliff.accepted_outer} recovers both replays
+from file acceptance.
 
 \subsection*{All eight slots}
 Let $h=H(\mathtt{45}\,\|\,S\,\|\,P[0:22280])$. Write $w(h,k)$ for the
@@ -1503,8 +1561,9 @@ opens the leaf and the radix equation.
 
 \flag{Open} The projection of the corrected leaf does not establish the
 three roots' child equations or authenticate all masked evaluations.
-\decl{fixed_leaf_mle_bound} applies to two tables fixed before sampling
-a uniform point. The leaf is formed after the outer point.
+In \code{OuterEvaluation.lean}, \decl{fixed_leaf_mle_bound} concerns two
+different tables fixed before sampling a uniform point. The producer
+forms the leaf after the outer point.
 
 \clearpage
 \section{What the core theorems certify}\label{sec:core}
@@ -1559,7 +1618,7 @@ The program is a list of Lean statement handlers and assembly routines.
 the read-only data. The emitter writes the ELF and a separate table of offsets for
 the external Rust integration harness. The guest contains no Rust program.
 The target is less than 1.35 million compute units per verification transaction.
-The guest has 35 handlers. Section~\ref{sec:measurement} identifies the emitted image.
+The dispatcher rejects opcode 0 and selects handlers 1 through 35. Section~\ref{sec:measurement} identifies the emitted image.
 
 \subsection*{Transport before computation}
 A proof page is bound to an uploader. Writes supply kind, offset, total and a
@@ -1578,7 +1637,7 @@ a final payload of 3,520 bytes complete the upload.
 \subsection*{Two logical stages}
 \begin{enumerate}
 \item \code{VerifyStage1} checks the proof prefix, public statement shape,
-Fiat--Shamir updates and the masked recurrence. A receipt binds the scratch
+third root and both Fiat--Shamir recurrences (15 and 12 rounds). A receipt binds the scratch
 key, proof hash, statement and its digest, transcript and claim. Continuations
 walk the sealed cone in descending order. Cursor zero advances the status to 1.
 \item \code{VerifyStage2} checks the linked receipt and sealed verification key.
@@ -1589,8 +1648,8 @@ Only the final hash check advances the receipt to status 2. The folded
 digest alone cannot prove an authenticated witness evaluation.
 \end{enumerate}
 A stage transition is internal evidence. The guest must still check a live root and
-action context. The scratch and receipt are closed on settlement. Nullifier records
-persist. Failure of a later transaction does not undo earlier successful uploads.
+action context. Settlement closes scratch and receipt. Burns persist in the
+selected nullifier store. Failure of a later transaction does not undo earlier successful uploads.
 
 \subsection*{Settlement is time-sensitive}
 For fills the guest checks Pyth owner, verification level, feed, timestamp, exponent,
@@ -1703,8 +1762,10 @@ worst-case compute nor time to inclusion.
 \section{Compact scratch and temporary rent}\label{sec:compact}
 \subsection*{Which bytes must survive between calls?}
 The header and sealed proof occupy $96+40{,}520=40{,}616$ bytes.
-The guest keeps another 2,048 bytes in the account
-and rebuilds transient operands from the proof on each continuation.
+At that offset \code{WORKSPACE_LEN = 2048} reserves space for challenges
+and a 32-byte chained hash. Starting from zero, Stage 1 hashes the previous
+digest and each 6,168-byte heap buffer in descending cursor order. Stage 2
+saves the diagnostic in the receipt and restarts the chain at zero for $T$.
 The modeled rent exemption is $(n+128)\cdot 2\cdot3{,}480$ lamports
 for an account of $n$ bytes.
 
@@ -1740,7 +1801,8 @@ Space & Begin & End & Contents\\ \midrule
  & 30,720 & 32,768 & One expanded ring\\
 2 KiB workspace & 0 & 32 & Running digest\\
  & 32 & 392 & Fifteen cubic challenges\\
- & 392 & 704 & Linear and outer challenges\\
+ & 392 & 416 & Linear challenge\\
+ & 416 & 704 & Twelve outer challenges\\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -1798,6 +1860,8 @@ The original fourteen deterministic cases, eight perpetual
 cases and three PropVault cases have the same 40,520 proof bytes in Lean
 and the browser producer under Node. The public Limit vector has SHA-256
 \par{\small\code{32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246}}\par
+For the same test keys the 27 serialized packet templates have joint SHA-256
+\par{\small\code{808fcc32e157562c226a765eacc2a9912e7d53ffaafc0378159e35b8773aa2eb}}\par
 The startup vector tests reproducibility. New proofs use fresh randomness.
 Keep setup, proving, verification and worker round-trip times separate.
 Load, JIT behavior, hardware and sampling affect wall time.
@@ -1815,7 +1879,7 @@ used eight SIMD128 workers. Warm Limit medians cover ten trials.
 Execution path & Operation & Time (ms)\\ \midrule
 Browser WebGPU & Warm Limit proof, median & 140.30\\
  & DCA proof / verification & 134.6 / 2.2\\
- & EpochPIR & 13.3\\
+ & EpochPIR, local retrieval & 13.3 / 13.9\\
  & Stealth scan, 16,384 candidates & 115.1\\
 Node SIMD128 & Limit prove / verify, median & 596.14 / 2.62\\
 \bottomrule
@@ -1843,10 +1907,55 @@ in Swift, Lean and JavaScript. The packet comparisons also cover both
 ticket instructions and the extended order contexts.
 The fixtures use deterministic seeds and public test keys.
 
-\subsection*{Additional Agave 4.3.2 LiteSVM measurements}
-The same release run exercised the additional settlement instructions
-using signed transactions. The request preserves the receipt and scratch
-through the grace period. The forced exit consumes them.
+\subsection*{A wallet's retrieval budget}
+A cached lookup moves 3,006 bytes. For a new note page, setup adds
+254,178 bytes. The alternative stateless request carries encrypted
+selectors and the response carries four ciphertexts and the shared path.
+The active-gap setup adds a binary tree witness to the hint. These counts
+exclude HTTP, TLS and the independent account read.
+
+\begin{center}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Note page & Request bytes & Response bytes & Total bytes\\ \midrule
+Setup & 17 & 254,161 & 254,178\\
+Cached lookup & 1,041 & 1,965 & 3,006\\
+Stateless lookup & 262,193 & 4,229 & 266,422\\
+\bottomrule
+\end{tabular}
+\end{center}
+\textbf{Table 3.} Binary frames including tags. The byte recovery theorem
+in Section~\ref{sec:pir} covers the cached path.
+
+\clearpage
+\section{Guest dispatch and settlement costs}\label{sec:dispatch}
+\subsection*{Instruction and action numbers}
+The first byte selects a handler. Statement byte 5 identifies the action.
+The dispatcher in function slot 0 rejects opcode 0 and values above 35.
+
+\begin{tabularx}{\linewidth}{@{}llY@{}}
+\toprule
+Opcode & Action & Operation in the emitted guest\\ \midrule
+1--4 & --- & Initialize vault, write page, seal or validate, abort\\
+5--6 & --- & Verify Stage 1 and Stage 2\\
+7--9 & 1--3 & Deposit, transfer, withdraw\\
+10--13 & 4--7 & Create, fill, cancel, cross two orders\\
+14--16 & 8--10 & AMM swap, partition mint, partition redeem\\
+17--20 & 11--14 & Perp liquidity, open, settle or renew, expire\\
+21 & 15 & PropVault liquidity or trade\\
+22--25 & --- & Register or retire, open lease, claim, close\\
+26 & --- & Archive the full note tree and advance the epoch\\
+27--28 & 5, 6 & External fill, delegated cancellation\\
+29--30 & 15 & Request exit, force exit after the grace period\\
+31--32 & --- & Initialize a nullifier shard, roll over its window\\
+33 & 16 & Fill a MiniSmashie against a registered PropVault\\
+34 & --- & Initialize a public perpetual market\\
+35 & Inner & Authenticate both gaps per nullifier and settle\\
+\bottomrule
+\end{tabularx}
+
+\subsection*{Agave 4.3.2 LiteSVM measurements}
+Opcode 35 wraps instructions 7--21, 27, 28, 30 and 33. Path lengths vary.
 
 \begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}
 \toprule
@@ -1856,11 +1965,17 @@ External fill & 27 & 759 & 31,192\\
 Delegated cancellation & 28 & 447 & 24,098\\
 Request exit & 29 & 447 & 13,146\\
 Force exit & 30 & 488 & 16,538\\
+Initialize shard & 31 & 285 & 5,217--8,217\\
+Roll over shard & 32 & 250 & 6,708\\
+Order against PropVault & 33 & 513 & 17,278--24,819\\
+Public perp genesis & 34 & 314 & 726\\
+Shard burn and settlement & 35 & 719--818 & 46,510--47,632\\
 \bottomrule
 \end{tabular*}
 
 \smallskip
-\textbf{Table 3.} One successful call per instruction on the 35-handler guest.
+\textbf{Table 4.} JavaScript-prover release run. Uploads peaked at 4,050 signed bytes
+across routes and 4,023 for the Limit plan in Section~\ref{sec:measurement}.
 
 \clearpage
 \section{Solvency and replay in a history}\label{sec:life}
@@ -1970,9 +2085,11 @@ $L$ be the sum of notes and the two venues' cash. Then
                 L'+\mathrm{out}_{\rm SPL}=L+\mathrm{in}_{\rm SPL}.
 \]
 The invariant in \code{compose_two_venue_ports_always_safe} accumulates
-these deltas even when one venue sits out a step. The examples buy A from
-PropVault with a MiniSmashie escrow, then pair a spot purchase with a
-one-times short. They exercise the model without asserting a deployed route.
+these deltas across steps. The emitted guest implements the order-to-PropVault
+route with opcode 33 (Section~\ref{sec:cancel}) and public perpetual genesis
+with 34 (Section~\ref{sec:unwind}). \decl{crossMiniProp_book_and_posting_sound}
+requires covered debits and an exact escrow split. The paired spot purchase
+and one-times short remain a model example.
 
 \subsection*{An offline keeper}
 \flag{Mechanized} In \code{FinancialCoalgebra},
@@ -1987,7 +2104,7 @@ inclusion nor privacy against compromised hardware.
 
 \subsection*{From a receipt to the private book}
 \flag{Mechanized} \code{witness_all_actions_balance_book} handles the
-15 actions under \code{checkWitness}. When each bucket covers its debits,
+16 actions under \code{checkWitness}. When each bucket covers its debits,
 the updated book has exactly the external mint delta. A crossing includes
 the opposing escrow and proceeds. Matching the actual counterparty and
 opening the public book remain separate tasks.

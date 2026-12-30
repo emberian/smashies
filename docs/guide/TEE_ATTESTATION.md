@@ -19,9 +19,11 @@ The browser and native response is a JSON object. Encode binary values in standa
 | `quote` | Raw report, COSE document or QuoteV4, up to 65,536 bytes |
 | `certificates` | For SNP, an array of three DER certificates ordered VCEK, ASK, ARK. For Nitro and TDX, an empty array. |
 
-The 224-byte active `SPLFKPR1` record supplies platform, image, address binding and endpoint hash. Clients check the bond, tier and endpoint, recompute `SHA256(0x3c || LE8(platform) || measurement48 || address2096)` and require the signed report data to equal the resulting 32 bytes followed by the challenge. A digest matching the registry alone provides no freshness.
+The 224-byte active `SPLFKPR1` record supplies platform, image, address binding and endpoint hash. Clients check the bond, tier and endpoint, recompute `K_BINDING = SHA256(0x3c || LE8(platform) || measurement48 || address2096)` at offset 152 and require the signed report data to equal the resulting 32 bytes followed by the challenge. A digest matching the registry alone provides no freshness.
 
 ## Hardware profiles
+
+The three verifiers check X.509 issuer signatures and the signed hardware message separately. SEV-SNP reports and Nitro `COSE_Sign1` documents use ECDSA P-384. TDX v4 quote signatures use ECDSA P-256. On Apple platforms CryptoKit handles ECDSA and Security verifies RSA-PSS on the AMD CA path. These checks run off chain.
 
 Every path terminates at a platform-specific SHA-256 pin over the root's DER SubjectPublicKeyInfo. The clients verify signatures over the original certificate bodies, issuer names, validity at verification time, CA roles, path length, key usage when present and the root self-signature. They reject unsupported critical extensions. The clients never download a certificate from a URL in evidence.
 
@@ -39,4 +41,4 @@ The [browser](../../web/src/tee-verify.js) and [native wallet](../../ios/Sources
 
 **[Assumed]** Trust the clock, registry source, selected measurements, minimum TCB levels, unrevoked issuer keys, hardware isolation and measured program's handling of keys and report data. Hardware certificates use classical signature schemes. They provide no post-quantum security claim.
 
-**[Open]** These offline profiles do not refresh revocation lists, Intel TCB status or QE identity collateral. Review policy and revocations externally before deployment. A valid signature does not establish rollback protection, continuous availability, trusted price inputs or secret erasure. [Lean](../../lean/Smashies/Protocol/TeeAttestation.lean) models binary parsing and refusal under external authenticators. Client implementation equivalence and live deployment remain separate obligations.
+**[Open]** These offline profiles do not refresh revocation lists, Intel TCB status or QE identity collateral. Review policy and revocations externally before deployment. A valid signature does not establish rollback protection, continuous availability, trusted price inputs or secret erasure. [Lean](../../lean/Smashies/Protocol/TeeAttestation.lean) models binary parsing and [platform-specific refusal checks](AUDIT_AND_PROOFS.md#keeper-attestation) under external authenticators. Client implementation equivalence and live deployment remain separate obligations.

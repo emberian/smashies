@@ -107,9 +107,19 @@ For an A-side DCA that fills to completion, [ChainedProtocolLife](../../lean/Sma
 
 ## From a file to settlement
 
-The uploader derives the program addresses and supplies rent. Prepare sealed key and cone pages once for the selected deployment. Check their hashes against the compiled references. Create a 42,664-byte program-owned scratch account (about 0.2978 SOL refundable at the model rate) with a fresh signer. Send eleven consecutive proof writes and seal. The scratch key signs creation and the first write. Begin `VerifyStage1` with the statement. Check the receipt after each of eight 4,096-row continuations. At status 1, send four `VerifyStage2` calls and check that the completed row count advances through 1, 3, 5 and 7. Status 2 is the guest’s research receipt state. With one settlement this takes 27 transactions after shared setup.
+The uploader derives the program addresses and supplies rent. Prepare sealed key and cone pages once for the selected deployment. Check their hashes against the compiled references. Create a 42,664-byte program-owned scratch account (about 0.2978 SOL refundable at the model rate) with a fresh signer. Send eleven consecutive proof writes and seal. The scratch key signs creation and the first write. Begin `VerifyStage1` with the statement. Check the receipt after each of eight 4,096-row continuations. At status 1, send four `VerifyStage2` calls and check that the completed row count advances through 1, 3, 5 and 7. Status 2 is the guest’s research receipt state. The single-payer Limit plan uses 27 signed v1 transactions after shared setup, 48,495 bytes in total. Its largest packet occupies 4,023 of 4,096 bytes.
 
-Use [the account lists and packet sizes](WIRE_SPEC.md#instructions) to build the corresponding settlement instruction. The browser’s unsigned templates reserve signature space. Sign only after independently checking the program, payer, PDAs, accounts, recent blockhash and full payload. Reconcile the transaction result, spent markers, leaf count, output commitments and any reserve changes. Close abandoned scratch using the uploader, including the linked receipt when required. Earlier successful page transactions remain committed if a later call fails.
+Use [the account lists and packet sizes](WIRE_SPEC.md#instructions) to build the corresponding settlement instruction. The browser’s unsigned templates reserve signature space. Sign only after independently checking the program, payer, PDAs, accounts, recent blockhash and full payload. Reconcile the transaction result, nullifier records or shard roots, leaf count, output commitments and any reserve changes. Close abandoned scratch using the uploader, including the linked receipt when required. Earlier successful page transactions remain committed if a later call fails.
+
+### Choose the nullifier accounts
+
+Read the vault selector at 386. For 0, derive the usual permanent spent PDAs. For 1, use [sharded settlement](WIRE_SPEC.md#sharded-nullifier-settlement). Initialize missing prefixes with opcode 31. Each 120-byte `SPLFTCH1` covers one first byte of a nullifier. Funding is per shard. A subsequent burn locks 0.0000 SOL of new permanent rent.
+
+1. Replay the ordered burns and rollovers for each prefix, then check both roots with [`Shard::verify`](../../crates/smashies-keeper/src/settlement.rs). For every input in receipt order, use `Shard::propose` to prepare the active and union openings. Use the proposed successor for a second burn in the same shard.
+2. Use `settlement::wrap` to put opcode 35 around the complete inner instruction. Check signed size including all paths. A repeated prefix uses the first writable shard and leaves a distinct placeholder. After confirmation compare the shard and market successors with the proposal. On a stale path, refresh the shard before retrying.
+3. Roll a window with opcode 32. It advances the counter and restores the padded active sentinel. Every burn already split the union root. Keep the historical tree available to supply future paths. [EpochPIR](MARKETS_AND_PRIVATE_SYNC.md#binary-frames) retrieves active gap digests only.
+
+### Ordinary settlement routes
 
 **Funded pool fills.** Opcode 11 for action 5 uses the vault’s registered `ShieldedAmmPool`. Include its writable account after Pyth and append the 32-byte successor commitment after opcode 11. Check the order ID, escrow, generation, previous slot, pool key and both state commitments against the [execution domain](WIRE_SPEC.md#settlement-payloads-and-account-order). Public input and output amounts stay zero. A changed pool state invalidates this route. Fetch a new opening and rebuild the proof instead of patching its payload.
 
@@ -121,7 +131,7 @@ For a priced spend, check the slot again before settlement. Clock must fall with
 
 ## Dark midpoint crossing
 
-`CrossMiniPair` uses two independently qualified receipts at a single Pyth price. Both contexts include the same nonzero confidential lot commitment `C_lot`. Each side binds its own order ID, escrow, generation and last slot. The [guest](../../lean/Smashies/Guest/Mini.lean) receives the digest as 32 instruction bytes, checks opposite assets, order state and the common observation, then consumes both legs atomically. The execution uses distinct uploaders, two receipts, two scratch accounts and four spent addresses.
+`CrossMiniPair` uses two independently qualified receipts at a single Pyth price. Both contexts include the same nonzero confidential lot commitment `C_lot`. Each side binds its own order ID, escrow, generation and last slot. The [guest](../../lean/Smashies/Guest/Mini.lean) receives the digest as 32 instruction bytes, checks opposite assets, order state and the common observation, then consumes both legs atomically. The execution uses distinct uploaders, two receipts, two scratch accounts and four nullifier slots. With shards supply four pairs of openings.
 
 With equal mint decimals and price `p` in B per A millionths, a lot of `a` A for `b` B satisfies `a × p = b × 1000000`. At `p = 2500000`, four A units exchange for ten B units. The B seller uses the reverse orientation. Each side must pass its independent output floor. The two makers must privately agree on the [lot opening](WIRE_SPEC.md#private-witness-file) including a common secret 32-byte salt from each right dummy note. Hashing identical lots with independent random salts gives unrelated digests. A shared digest alone cannot establish complementary private quantities. Check opposite sides, complementary flows and both beneficiaries. `ProgramProofs.cow_cross_zero_rug_conservation` assumes the two-leg `Cross` relation.
 
@@ -150,7 +160,13 @@ For eligible common midpoint lots with demand `B` and supply `S` in A atoms, mat
 
 For wSOL(9) and USDC(6), the normalized equality is `a × priceE6 = b × 10⁹`. At 165,000,000 one billion wSOL atoms exchange for 165 million USDC atoms. `decimal_scale_coprime_and_exact_ratio` and `wsol_usdc_9_6_canonical_lots_and_slippage_no_overflow` justify the normalization and bounded products. `staging_window_blocks_stale_replay_and_preserves_dca_cadence` uses the actual clock as the previous execution time. A model admitting the whole 27-transaction sequence within both clocks does not guarantee inclusion.
 
-**MiniSmashie against PropVault.** The atomic model checks the order, quote and vault risk conditions together. `CrossVenue.fill_eight_asset_conservation` preserves each of the eight totals. `partial_fill_preserves_escrow_owner_and_capability` preserves the successor authority. `atomic_cross_venue_always_safe` starts with an empty payment list and safe vault. This model and the external router are separate from opcode 11.
+### Fill directly against a PropVault
+
+For equal-decimal assets use [`IX_CROSS_MINI_PROP = 33`](WIRE_SPEC.md#minismashie-to-propvault) with one `ACT_CROSS_MINI_PROP = 16` receipt and the 32-byte successor. Read the live order at account 7, Pyth at 8 and the registered PropVault at 9. Bind the maker policy in the 112-byte order prefix of the context and the venue matcher in `policyCommit`. Join that prefix to the 160-byte PropVault context. Pass the corresponding 256-byte venue tail only to the prover.
+
+Check maker eligibility, minimum output and inbox against the same trade as the quote, staleness, fairness and drawdown tests. A stale generation, changed commitment or mismatched oracle age requires a fresh snapshot. [The guest](../../lean/Smashies/Guest/Venues.lean) commits the new venue state and advances the order atomically. Branch 0 finishes it, while 128 keeps `cm1` as DCA escrow. The public receipt alone cannot establish the private arithmetic.
+
+**[Tested]** [`cross_mini_prop_limit_and_dca`](../../crates/smashies-tests/src/prop.rs) exercises a Limit and two DCA slices. The producer refuses a toxic quote. The guest refuses a wrong successor and late settlement. **[Mechanized]** `CrossVenue.fill_eight_asset_conservation` and `partial_fill_preserves_escrow_owner_and_capability` cover the accepted model transition.
 
 ## Pools and binary outcomes
 
@@ -162,6 +178,7 @@ For wSOL(9) and USDC(6), the normalized equality is `a × priceE6 = b × 10⁹`.
 
 Follow the [market examples](MARKETS_AND_PRIVATE_SYNC.md) and [settlement layouts](WIRE_SPEC.md#settlement-payloads-and-account-order). Pin the registered market key and predecessor digest before proving. Read a fresh Pyth observation, check its age and confirm that the lease or flow window still matches before submission. The public observation must accompany priced covenant spends even on otherwise unpriced routes.
 
+- To use public aggregates, call [`IX_INIT_SERVERLESS_PERP = 34`](WIRE_SPEC.md#public-perpetual-markets) with a fresh 128-byte `SPLFPRP1` signer before the first deposit. Read mode 1 at offset 72. Use [`Aggregates::decode`](../../crates/smashies-keeper/src/settlement.rs) to check the market commitment against the six words at 80 and a zero salt. Append the 48 successor bytes to each ordinary 17–20 payload. Confirm both cash bounds and the new slot. A 72-byte salted market needs a private opening and takes no suffix.
 - For a live perp close or heartbeat, obtain beneficiary authorization on the zero-valued input. For expiry require slot strictly greater than maturity. Recheck the committed position and pay the bound beneficiary. Opening availability is essential even after expiry.
 - On a PropVault fill, advance only the relevant directional accumulator and keep the peak for the full share epoch. Rebase that peak on supply changes. If another fill wins the same state, fetch the new opening and recompute the quote.
 - For a custom matcher, compare `smashies-cli verify-cone matcher.cone` with the registered digest and the sealed page before starting Stage 1. A structural check leaves the economics and completeness of the custom relation to review. Do not disclose a curve, covenant, position or reserve opening in relay files.
@@ -189,13 +206,15 @@ Base cash, venues and local proving require zero `$DREGG`. No governance token o
 
 ## Park-to-rent keeper leases
 
-The optional [registry and lease handlers](../../lean/Smashies/Guest/DreggLease.lean) use only classic SPL `$DREGG` at `XkeTXo1125vz5H9svJpGiw4JvLbN8VmMu9cmMvspump`. One token equals 1,000,000 base units. These public instructions sit outside the 15 private actions. Wallet addresses, the target, amounts, digests and claim timing are public.
+The optional [registry and lease handlers](../../lean/Smashies/Guest/DreggLease.lean) use only classic SPL `$DREGG` at `XkeTXo1125vz5H9svJpGiw4JvLbN8VmMu9cmMvspump`. One token equals 1,000,000 base units. These public instructions sit outside the 16 private actions. Wallet addresses, the target, amounts, digests and claim timing are public.
 
 ### Register and verify an enclave
 
 1. Allocate a fresh, program-owned 224-byte node and an empty token account controlled by the PDA derived from `["smash-dr", nodeKey]`. The token account must have no delegate or close authority. Use `KeeperNode::register` with both the operator and node signatures. Opcode 22 mode 0 locks at least 1,000 tokens and writes `SPLFKPR1`. Mode 1 returns the recorded bond to the operator and permanently retires that node.
 2. Pick the program, account, image measurement and minimum TCB independently. Request a fresh quote and verify the account through a trusted RPC. The [client procedure](TEE_ATTESTATION.md) covers SEV-SNP, Nitro and TDX, their pinned certificate paths and the address binding. The guest checks the platform range and nonzero fields. The client checks the hardware evidence before encrypting the opening.
 3. Use `Bundle::seal_registered` with fresh random delivery material. Hash exactly the 3,088-byte DiversifiedStealth delivery ciphertext with `sealed_job_digest`. Keep the encrypted policy and job off chain. The digest covers the delivery ciphertext only. The registered runner checks that its address matches the verified binding.
+
+The [Rust keeper](../../crates/smashies-keeper/src/tee.rs), [WebCrypto client](../../web/src/tee-verify.js) and [CryptoKit client](../../ios/Sources/SmashiesCore/TeeQuoteVerifier.swift) check pinned X.509 paths and ECDSA signatures. SEV-SNP reports and Nitro `COSE_Sign1` use P-384, TDX v4 quotes use P-256. Recompute `K_BINDING = SHA256(0x3c ‖ LE8(p) ‖ measurement48 ‖ stealthAddr2096)` and require the signed 64-byte field to be this digest followed by the fresh 32-byte challenge. Review [component policy and revocation limits](TEE_ATTESTATION.md#release-and-evidence) separately. A bond or a registry entry alone cannot authenticate a keeper.
 
 ### Fund, claim and exit
 

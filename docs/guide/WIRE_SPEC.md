@@ -1,6 +1,6 @@
 # ZK-SPLIFF wire reference
 
-[Wallet](README.md) · [Keepers](KEEPER_AND_VENUES.md) · [Audit](AUDIT_AND_PROOFS.md) · [Paper](../paper/smashies.pdf)
+[Wallet](README.md) · [Keepers](KEEPER_AND_VENUES.md) · [Audit](AUDIT_AND_PROOFS.md) · [Paper](../paper/smashies.tex)
 
 [Statement](#public-statement) · [Proof](#proof-frame) · [Transcript](#transcript) · [Parameters](#key-and-cone-artifacts) · [Accounts](#program-accounts) · [Instructions](#instructions) · [Packets](#transaction-size) · [ELF](#reproduce-and-compare)
 
@@ -8,20 +8,20 @@
 
 The unversioned specification uses `SPLIFF_TREE_DEPTH = 16` and `SPLIFF_K = 128`. It starts a **288-byte** statement with `SPLF\x00` and a **32,928-byte** proof with `SPLF\x00\x00\x00\x00`. Use `Smashies/SPLIFF/` for matrix derivation. The `.smashrelay` JSON envelope and SIMD-0296 v1 transaction have independent framing.
 
-**Compatibility check.** The [ABI](../../lean/Smashies/SpliffAbi.lean), [key generator](../../lean/Smashies/SpliffKeys.lean) and [browser constants](../../web/constants.js) at `ccc69af` describe a different build. Its decoder requires `0x02` at byte 4 of each file. Its matrix label also differs. Never patch a header in a proof or reuse a key page across profiles. Inspect generated constants and compare the [digests](#key-and-cone-artifacts) first. File size alone cannot select the profile.
+The [ABI](../../lean/Smashies/Spliff/SpliffAbi.lean), [key generator](../../lean/Smashies/Spliff/SpliffKeys.lean), [layout](../../lean/Smashies/Guest/Layout.lean) and [parameter emitter](../../lean/Smashies/Tools/WebParams.lean) supply the executable values. Compare [browser constants](../../web/src/constants.js) and [artifact digests](#key-and-cone-artifacts) before sealing pages. The proof length alone cannot identify a compatible key.
 
-| Parameter | Unversioned specification | Executable at `ccc69af` |
-|---|---:|---:|
-| `SPLIFF_TREE_DEPTH` | 16 | 7 |
-| `SPLIFF_K` | 128 | 64 |
-| Leaves per epoch, including dummies | 4,294,967,296 | 16,384 |
-| Number of epochs | 1,073,741,824 | 281,474,976,710,656 |
-| Sibling path, three digests per level | 1,536 B | 672 B |
-| Full path, four digests per level | 2,048 B | 896 B |
-| Spend, 109 B plus full path | 2,157 B | 1,005 B |
-| Two-spend fixed witness prefix | 4,765 B | 2,461 B |
+| Parameter | Value |
+|---|---:|
+| Columns × rows | 128 × 32,768 |
+| Four-way levels | 16 |
+| Leaves per epoch, including dummies | 4,294,967,296 |
+| Epochs | 1,073,741,824 |
+| Compact path, 48 siblings | 1,536 B |
+| Full path, 16 quads | 2,048 B |
+| Spend, 109 B plus full path | 2,157 B |
+| Two-spend fixed witness prefix | 4,765 B |
 
-The statement and proof tables specify the unversioned header. The witness offsets, trace schedule, account layout, packet fixtures and emitter commands below describe the executable column. Recompute all variable offsets before changing depth. Consult [Layout](../../lean/Smashies/Layout.lean) and [WebParams](../../lean/Smashies/WebParams.lean) for a particular build.
+A 32-bit index and a 30-bit epoch admit 2⁶² leaf positions over the vault lifetime, about 4.61 × 10¹⁸. Folding still produces 14 columns. The extra depth and width add zero proof bytes.
 
 ## Conventions
 
@@ -33,7 +33,7 @@ Offsets start at zero. `[a,b)` includes byte `a` and stops before `b`. All multi
 
 ## Public statement
 
-`SpliffStatement` occupies exactly **288 bytes**. Compare the [Lean](../../lean/Smashies/SpliffWitness.lean) and [browser](../../web/spliff-wire.js) codecs using the header rule above.
+`SpliffStatement` occupies exactly **288 bytes**. Compare the [Lean](../../lean/Smashies/Spliff/SpliffWitness.lean) and [browser](../../web/src/spliff-wire.js) codecs using the header rule above.
 
 | Offset | Type | Meaning |
 |---:|---|---|
@@ -73,7 +73,7 @@ Lean `SpliffStatement.valid` requires a nonzero domain, two distinct nonzero nul
 | `3D` | Blind rendezvous lot, distinct from the settlement lot |
 | `41 42 43 44 45 46` | First commitment, second commitment, fold weights, sumcheck round, cascade, terminal challenge |
 
-Let `pool = programId:k ‖ vault:k`. The stable note domain is `d = H(pool)`. The statement’s execution domain is `H(pool ‖ context)`. [SpliffCircuit](../../lean/Smashies/SpliffCircuit.lean) defines the following preimages.
+Let `pool = programId:k ‖ vault:k`. The stable note domain is `d = H(pool)`. The statement’s execution domain is `H(pool ‖ context)`. [SpliffCircuit](../../lean/Smashies/Spliff/SpliffCircuit.lean) defines the following preimages.
 
 ```text
 pk = H(21 ‖ sk:k) or H(24 ‖ sk:k ‖ H(25 ‖ spec:96))
@@ -83,37 +83,38 @@ nf = H(tag ‖ d ‖ sk:k ‖ cm:k ‖ index:u32)
 
 The tag is `22` for a nonzero note and `23` for a zero-valued dummy. Real spends must reconstruct the anchor. Both inputs require the correct owner key, a valid index and a path of the required shape.
 
-A compact path contains 48 sibling digests at depth 16 or 21 at depth 7 in level order from the leaf. At each level insert the current digest among three siblings at `index & 3`, hash `11 ‖ child0 ‖ child1 ‖ child2 ‖ child3`, then shift the index right two bits. `E0` is 32 zero bytes. `E(h+1)` is the parent of four `Eh` children. The index range is `0 ≤ index < 4^depth`. A full depth-16 tree has a last index of `0xffffffff` and a count of `0x100000000`.
+A compact path contains 48 sibling digests in level order from the leaf. At each level insert the current digest among three siblings at `index & 3`, hash `11 ‖ child0 ‖ child1 ‖ child2 ‖ child3`, then shift the index right two bits. `E0` is 32 zero bytes. `E(h+1)` is the parent of four `Eh` children. The index range is `0 ≤ index < 4^depth`. A full depth-16 tree has a last index of `0xffffffff` and a count of `0x100000000`.
 
-The [policy serializer](../../web/spliff-wire.js) hashes `30 ‖ opening:k ‖ kind:u8 ‖ scalars ‖ inbox:k ‖ allow:k ‖ alternative:k`. Kinds 0, 1, 2 mean Limit, OCO, DCA. The eleven `u64` scalars are `lower, upper, altLower, altUpper, maxConfBps, slipBps, locked, minOut, expiry, slice, interval` in that order. A table uses bit `i & 7` in byte `i >> 3` for `i = 16 × timeBucket + volBucket`. See [regime calculation](KEEPER_AND_VENUES.md#evaluate-an-order).
+The [policy serializer](../../web/src/spliff-wire.js) hashes `30 ‖ opening:k ‖ kind:u8 ‖ scalars ‖ inbox:k ‖ allow:k ‖ alternative:k`. Kinds 0, 1, 2 mean Limit, OCO, DCA. The eleven `u64` scalars are `lower, upper, altLower, altUpper, maxConfBps, slipBps, locked, minOut, expiry, slice, interval` in that order. A table uses bit `i & 7` in byte `i >> 3` for `i = 16 × timeBucket + volBucket`. See [regime calculation](KEEPER_AND_VENUES.md#evaluate-an-order).
 
 ### Private witness file
 
-Never relay this file. [Witness.encode](../../lean/Smashies/SpliffWitness.lean) writes a 2,461-byte fixed part followed by action context and any action-specific private tail, then an optional covenant extension. `checkWitness` requires 32 context bytes on actions 1 and 4, 32 or 72 on 3, zero on 2, 176 on 5, 80 on 6, 112 on 7 and 104 on 8 through 10, 96 on 11, 208 on 12–14 and 160 on 15. There is no header. A 73-byte note comprises asset `u8` at 0, value `u64` at 1, owner key at 9 and salt at 41. A 1,005-byte spend has the note at 0, secret at 73, index `u32` at 105 and **four** children at each of seven levels starting at 109 (896 bytes). Authentication replaces the selected child. The compact browser sibling list must be expanded for this codec.
+Never relay this file. [Witness.encode](../../lean/Smashies/Spliff/SpliffWitness.lean) writes a 4,765-byte fixed part followed by action context and any action-specific private tail, then an optional covenant extension. `checkWitness` requires 32 context bytes on action 1, zero on 2, 32 or 72 on 3, 32 or 128 on 4, 176 or 184 on 5, 80 or 112 on 6, 112 on 7 and 104 on 8 through 10, 96 on 11, 208 on 12–14 and 160 on 15. There is no header. A 73-byte note comprises asset `u8` at 0, value `u64` at 1, owner key at 9 and salt at 41. A 2,157-byte spend has the note at 0, secret at 73, index `u32` at 105 and **four** children at each of sixteen levels starting at 109 (2,048 bytes). Authentication replaces the selected child. The compact browser sibling list must be expanded for this codec.
 
 | Start | Length | Private field |
 |---:|---:|---|
 | 0 | 64 | Program and vault keys |
-| 64, 1,069 | 1,005 each | Left and right spends |
-| 2,074, 2,147 | 73 each | Output notes 0 and 1 |
-| 2,220 | 185 | Kind, eleven scalar words, inbox, primary and alternate tables |
-| 2,405 | 32 | Policy opening |
-| 2,437, 2,445, 2,453 | 8 each | Sold, received, earliest |
-| 2,461 | Variable | Context as specified under settlement |
-| 2,637 | 16 | Action 5 only, previous A and B reserves as two private `u64` words |
-| 2,557 or 2,669 | 368 | Action 11 or 12–14 respectively. Two 80-byte markets, then two 104-byte positions, prior before successor |
-| 2,621 | 256 | Action 15. Prior state 128, curve 88, next salt 32, shares 8 |
+| 64, 2,221 | 2,157 each | Left and right spends |
+| 4,378, 4,451 | 73 each | Output notes 0 and 1 |
+| 4,524 | 185 | Kind, eleven scalar words, inbox, primary and alternate tables |
+| 4,709 | 32 | Policy opening |
+| 4,741, 4,749, 4,757 | 8 each | Sold, received, earliest |
+| 4,765 | Variable | Context as specified under settlement |
+| 4,941 | 16 | Pool fill, previous A and B reserves as two private `u64` words |
+| 4,949 | 16 | External fill, all zero |
+| 4,861 or 4,973 | 368 | Action 11 or 12–14 respectively. Two 80-byte markets, then two 104-byte positions, prior before successor |
+| 4,925 | 256 | Action 15. Prior state 128, curve 88, next salt 32, shares 8 |
 | After private tail | 0 or 196 | Optional ASCII `COV1` followed by two 96-byte specifications in input order |
 
-The [perp opening](../../lean/Smashies/PerpWire.lean) uses total, reserved, supply as `u64`, two signed `i64` funding indexes, slot and salt. A position has long, short, cash, gain cap, two entries, two signed funding snapshots, maturity and salt. A missing position is 104 zero bytes. The market hash is `H(37 ‖ vault ‖ market:80)`. The PERP-POS note value is cash plus gain cap, its owner is `H(21 ‖ leaseId)` and its note salt is `H(36 ‖ position:104)`.
+The [perp opening](../../lean/Smashies/Protocol/PerpWire.lean) uses total, reserved, supply as `u64`, two signed `i64` funding indexes, slot and salt. A position has long, short, cash, gain cap, two entries, two signed funding snapshots, maturity and salt. A missing position is 104 zero bytes. The market hash is `H(37 ‖ vault ‖ market:80)`. The PERP-POS note value is cash plus gain cap, its owner is `H(21 ‖ leaseId)` and its note salt is `H(36 ‖ position:104)`.
 
-[PropState](../../lean/Smashies/PropAmm.lean) stores A, B, supply, peak NAV (`u128`), slot, buy and sell flow, curve digest and state salt. All other quantities are `u64`. Hash `38 ‖ state:128`. The curve digest hashes three `u64` parameters (anchor, impact, skew), the 32-byte regime table and 32-byte curve salt, with no prefix. Recompute the successor from the transition and next salt.
+[PropState](../../lean/Smashies/Protocol/PropAmm.lean) stores A, B, supply, peak NAV (`u128`), slot, buy and sell flow, curve digest and state salt. All other quantities are `u64`. Hash `38 ‖ state:128`. The curve digest hashes three `u64` parameters (anchor, impact, skew), the 32-byte regime table and 32-byte curve salt, with no prefix. Recompute the successor from the transition and next salt.
 
-Each [covenant](../../lean/Smashies/Covenant.lean) record contains maximum note value, lower and upper slots as `u64`, action mask and confidence cap as `u32`, then regime table and nonzero salt, 32 bytes each. Bit n authorizes action n. A missing side is all zero. Omit the entire extension if neither side has a covenant. A `prop-fill` fixture with one covenant is 3,073 bytes. The extension has no place in the proof relay. The current host predicate checks the covenant owner hash and rule. The [trace](../../lean/Smashies/SpliffTrace.lean) schedules covenant owner `24 ‖ sk ‖ H(25 ‖ spec)` and rule `25 ‖ spec` messages in input order within `covenantBudget`. Other owner slots use `21 ‖ sk`. Create, cancel, crossing and PropVault mint have zero slots, actions 8–10 and sponsored withdrawals have one, and the remaining layouts have two. The host checks both inputs even when their rule messages do not fit.
+Each [covenant](../../lean/Smashies/Protocol/Covenant.lean) record contains maximum note value, lower and upper slots as `u64`, action mask and confidence cap as `u32`, then regime table and nonzero salt, 32 bytes each. Bit n authorizes action n. A missing side is all zero. Omit the entire extension if neither side has a covenant. A `prop-fill` fixture with one covenant is 5,377 bytes. The extension has no place in the proof relay. The current host predicate checks the covenant owner hash and rule. The [trace](../../lean/Smashies/Spliff/SpliffTrace.lean) schedules covenant owner `24 ‖ sk ‖ H(25 ‖ spec)` and rule `25 ‖ spec` messages in input order within `covenantBudget`. Other owner slots use `21 ‖ sk`. Create, cancel, crossing and PropVault mint have zero slots, actions 8–10 and sponsored withdrawals have one, and the remaining layouts have two. The host checks both inputs even when their rule messages are outside the public budget.
 
-For `priceE6 > 0`, pad to `scheduled = active + 3 × remainingBudget` for the witness commitment, projection, Gram and fold. Each included rule adds three real SHA blocks and consumes one slot. For zero price, authorization precludes covenants and `scheduled = active`. The bound never exceeds 64. All remaining columns are zero, including the affine unit. The affine sum uses 64 masked terms. Message construction and routing checks can vary with the witness. **[Mechanized]** [SpliffSchedule](../../lean/Smashies/SpliffSchedule.lean) gives `priced_schedule_independent` and `finished_trace_schedule` for those lengths. [PlsUnitsAndDerived](../../lean/Smashies/PlsUnitsAndDerived.lean) gives `priced_transfer_schedule_exact` for 58, 61 and 64 active columns at a fixed budget of 64. These results concern work counts.
+For a positive price, pad to `scheduled = active + 3 × remainingBudget` for the witness commitment, projection, Gram and fold. Each included rule adds three real SHA blocks and consumes one slot. For zero price, authorization precludes covenants and `scheduled = active`. The bound is 128. All remaining columns are zero, including the affine unit. The affine sum uses 128 masked terms. Message construction and routing checks can vary with the witness. **[Mechanized]** [SpliffSchedule](../../lean/Smashies/Spliff/SpliffSchedule.lean) gives `priced_schedule_independent` and `finished_trace_schedule`. [PlsUnitsAndDerived](../../lean/Smashies/Spliff/PlsUnitsAndDerived.lean) gives `priced_transfer_schedule_exact` for 112, 115 and 118 active columns at a fixed budget of 118. These results concern work counts.
 
-An ordinary action-5 witness has 2,653 bytes. It binds an existing pool at context offset 80, its previous digest at 112 and successor digest at 144. Its old and new balance pairs use the `state` encoding below. The previous state must be initialized and both balances must remain positive. Add the sale to the input side, subtract the payout from the other side and require the new product to be at least the old product. Neither balance opening is part of the execution domain.
+An ordinary action-5 witness has 4,957 bytes. It binds an existing pool at context offset 80, its previous digest at 112 and successor digest at 144. Its old and new balance pairs use the `state` encoding below. The previous state must be initialized and both balances must remain positive. Add the sale to the input side, subtract the payout from the other side and require the new product to be at least the old product. Neither balance opening is part of the execution domain.
 
 On action 7, `C_lot = H(34 ‖ qtyA:u64 ‖ qtyB:u64 ‖ right.note.salt:k)`. For an A sale the quantities are `sold,received`, reversed for a B sale. Both legs use the same secret right-dummy salt.
 
@@ -126,11 +127,11 @@ On actions 8–10, use `Terms.lower,Terms.upper` as the old state pair `x,y`. En
 | 9 | YES supply, NO supply | `(x+sold, y+sold)` with `x = y` |
 | 10 | YES supply, NO supply | Subtract `sold` from the winning side only, without underflow |
 
-The [client memo](../../lean/Smashies/Inbox.lean) is a separate 48-byte object with nonce at 0 (12 bytes), ciphertext at 12 (20 bytes) and tag at 32 (16 bytes). Associated data is ASCII `smashies/inbox/v1` followed by program, vault, recipient hash and origin, 32 bytes each.
+The [client memo](../../lean/Smashies/Protocol/Inbox.lean) is a separate 48-byte object with nonce at 0 (12 bytes), ciphertext at 12 (20 bytes) and tag at 32 (16 bytes). Associated data is ASCII `smashies/inbox/v1` followed by program, vault, recipient hash and origin, 32 bytes each.
 
 ## Proof frame
 
-**[Mechanized]** [SpliffOpening](../../lean/Smashies/SpliffOpening.lean) gives `Smashies.Spliff.Wire.wire_bounds` for the offsets and **32,928-byte** frame. `PlsUnitsAndDerived.splf_frame_kib_ratio_exact` gives 32.15625 KiB. No statement or trailer is embedded. The relay JSON keeps envelope version 1.
+**[Mechanized]** [SpliffOpening](../../lean/Smashies/Spliff/SpliffOpening.lean) gives `Smashies.Spliff.Wire.wire_bounds` for the offsets and **32,928-byte** frame. `PlsUnitsAndDerived.splf_frame_kib_ratio_exact` gives 32.15625 KiB. No statement or trailer is embedded. The relay JSON keeps envelope version 1.
 
 | Start | End | Bytes | Field |
 |---:|---:|---:|---|
@@ -148,12 +149,10 @@ Pack each root separately as 1,792 canonical residues below `q`. For element `i`
 
 ## Transcript
 
-The concrete transcript below follows the 64-column executable at `ccc69af`. Use that build’s header and key bytes to reproduce its fixtures. A depth change affects the message schedule, and a column change affects packing, Gram dimensions and fold challenges.
+Let `S` and `P` be statement and proof bytes. Counters begin at zero. All tags are hexadecimal. See [Gram](../../lean/Smashies/Spliff/SpliffGram.lean), [prover](../../lean/Smashies/Spliff/SpliffProver.lean) and [opening](../../lean/Smashies/Spliff/SpliffOpening.lean).
 
-Let `S` and `P` be statement and proof bytes. Counters begin at zero. All tags are hexadecimal. See [Gram](../../lean/Smashies/SpliffGram.lean), [prover](../../lean/Smashies/SpliffProver.lean) and [opening](../../lean/Smashies/SpliffOpening.lean).
-
-1. Pack three successive witness bits per digit, first bit most significant, in column-major order. Keep the fixed 64-column shape. Commit blocks of 64,000 digits with six further blinding rings. Expand each result using eight balanced radix-15 digits per centered word. After the second layer append the 1,536 mask digits to the child digits before the final block commitment. This gives `u1`. Compute `t = H(41 ‖ S ‖ P[0:6952])`.
-2. Generate Bin1 from successive `H(t ‖ LE32(counter))`. Each pair of little-endian 64-bit words supplies two bit vectors X and D. The signed dot with v is `popcount(X & v) − popcount(D & v)`, summed over the column. Commit the upper Gram triangle, projections and routes as `u2`. Compute `h0 = H(42 ‖ t ‖ P[6952:13896])`. For 64 × 14 fold weights scan successive `H(43 ‖ h0 ‖ LE32(counter))`, discarding 255 and subtracting 127.
+1. Pack the 128 × 32,768 witness bits in column-major order, three bits per coefficient with the first most significant. Retain the final short group. The 1,398,102 coefficients enter 22 blocks of at most 64,000 digits each. Keep six blinding rings per block, even beyond the scheduled prefix. With `r = H(seed ‖ 00)`, commit successive layers with seeds `r ‖ 00`, `r ‖ 01`, `r ‖ 02`. Within each layer append `LE32(blockIndex)` to its seed. Expand each centered residue into eight balanced radix-15 digits. The layers produce 315,392, 71,680 and 28,672 digits from 22, 5 and 2 blocks. Append 1,536 mask digits and commit the 30,208 digits once with `r ‖ 03` to obtain `u1`. Compute `t = H(41 ‖ S ‖ P[0:6952])`.
+2. Generate Bin1 from successive `H(t ‖ LE32(counter))`. Each pair of little-endian 64-bit words supplies two bit vectors X and D. Sum `popcount(X & v) − popcount(D & v)` over the column. Encode the upper Gram triangle, projections and routes as 41,280 + 98,304 + 6,144 = 145,728 digits. Commit three blocks with layer seed `H(seed ‖ 06)`. Commit their 43,008 digits once with `H(seed ‖ 07)` to obtain `u2`. Compute `h0 = H(42 ‖ t ‖ P[6952:13896])`. For 128 × 14 = 1,792 fold weights scan successive `H(43 ‖ h0 ‖ LE32(counter))`, discarding 255 and subtracting 127. The magnitude bound 16,256 fits four balanced radix-15 digits.
 3. Start with claim zero and state `h0`. In each 48-byte round read constant `a` and quadratic `c` and recover `b = claim − 2a − c`. The endpoint at one is `claim − a`. Update the state with `H(44 ‖ state ‖ a ‖ c)`. Form `r` from the first three little-endian 64-bit words, each masked to 61 bits and reduced modulo `p`. Set `claim = a + r(b + rc)`. Require the final claim equal the product of the two masked terminal values plus the correction.
 4. Compute `h = H(45 ‖ S ‖ P[0:14688])`. For `j = 0…3`, take `end` as the terminal triple at index `j mod 2`. The target is `(u1[h[j]] + u2[h[4+j]] + end[0] + 15 end[1] + 225 end[2] + readLE32(h,8+4j)) mod q`. Index unpacked roots by word.
 5. For a transformed vector define the ring `B(v) = Σ 15^i v_i` over the first ten rings. In the producer set slots 0…3 to the four target constant polynomials. Inverse-transform the difference, zero elsewhere, and add its eight centered radix-15 digits coefficientwise to the data rings before adding six blinders. Commit once as `leaf0`.
@@ -164,9 +163,9 @@ The producer samples a fresh Level-9 mask on each rejection. The verifier checks
 
 ## Key and cone artifacts
 
-[SpliffKeys](../../lean/Smashies/SpliffKeys.lean) emits `spliff_vk.bin` as `A_blk ‖ A_leaf`, raw partial-NTT `u32` words in row, column, slot, coefficient order. The first matrix has `7 × 256 × 256` words (1,835,008 bytes). The second starts at 1,835,008 and has `7 × 16 × 256` words (114,688 bytes). The total is 1,949,696 bytes. For the unversioned specification, independently for each matrix concatenate digests `H(ASCII("Smashies/SPLIFF/" + name) ‖ LE32(counter))` with `name` equal to `A_blk` or `A_leaf`. Consume eight little-endian words per digest, discard values ≥ `2q` and reduce the rest modulo `q`. Stop at the exact count. The Lean expansion allows at most one digest per required word and fails on exhaustion.
+[SpliffKeys](../../lean/Smashies/Spliff/SpliffKeys.lean) emits `spliff_vk.bin` as `A_blk ‖ A_leaf`, raw partial-NTT `u32` words in row, column, slot, coefficient order. The first matrix has `7 × 256 × 256` words (1,835,008 bytes). The second starts at 1,835,008 and has `7 × 16 × 256` words (114,688 bytes). The total is 1,949,696 bytes. Independently for each matrix concatenate digests `H(ASCII("Smashies/SPLIFF/" + name) ‖ LE32(counter))` with `name` equal to `A_blk` or `A_leaf`. Consume eight little-endian words per digest, discard values ≥ `2q` and reduce the rest modulo `q`. Stop at the exact count. The Lean expansion allows at most one digest per required word and fails on exhaustion.
 
-[SpliffCone](../../lean/Smashies/SpliffCone.lean) encodes `spliff_cone.bin` as ASCII `CONE`, `u16` version 1, `u16` row count 32,768, then one record per row. Record `i` starts with `count:u8` and has `count` pairs `(wire:u16, scale:i8)`. A zero count means `V[i] = W[i]`. Otherwise sum signed terms. Wires below 32,768 name `W`. Wire `32768+j` names `V[j]` with `j < i`. Wire 65,535 denotes one on active columns. The public schedule sets W, V and this affine constant to zero on all remaining columns. Action 5 omits the seven right-dummy path messages and includes old and new reserve messages before its domain, using 45 active columns. The Lean scope check allows scales −4, −2, −1 and 1 with total absolute weight at most 14 per row. The first 256 bits input the SHA chaining state, the next 512 input sixteen message words. Use least significant bit first inside each big-endian SHA word.
+[SpliffCone](../../lean/Smashies/Spliff/SpliffCone.lean) encodes `spliff_cone.bin` as ASCII `CONE`, `u16` version 1, `u16` row count 32,768, then one record per row. Record `i` starts with `count:u8` and has `count` pairs `(wire:u16, scale:i8)`. A zero count means `V[i] = W[i]`. Otherwise sum signed terms. Wires below 32,768 name `W`. Wire `32768+j` names `V[j]` with `j < i`. Wire 65,535 denotes one on active columns. The public schedule sets W, V and this affine constant to zero on all remaining columns. Action 5 omits the sixteen right-dummy path messages and includes old and new reserve messages before its domain, using 72 active columns. The Lean scope check allows scales −4, −2, −1 and 1 with total absolute weight at most 14 per row. The first 256 bits input the SHA chaining state, the next 512 input sixteen message words. Use least significant bit first inside each big-endian SHA word.
 
 **[Mechanized]** `PlsUnitsAndDerived.cone_encoded_size` counts one byte per row and three per signed term after the header. The source guard counts 8,113 identity rows and 117,310 signed terms in the reference DAG. Given those dimensions, `cone_binary_bytes_exact` proves the length `8 + 32768 + 3 × 117310 = 384706` bytes. Use the [CLI](KEEPER_AND_VENUES.md#local-cli-rehearsal) to reproduce the executable artifacts. Hash the raw payload, excluding the account header.
 
@@ -175,8 +174,6 @@ The producer samples a fresh Level-9 mask on each rejection. The verifier checks
 | `spliff_cone.bin` | `3a56507301134ea81b142ebc9d515577d47d9b1b3f14f1c6d4d2bed1f0b23245` |
 | Unversioned `spliff_vk.bin`, matrix dimensions above | `4a46f11ae9effe6a02e05d62f1211aa05b967672ab3cb4ec7b66b76f720adbea` |
 | Empty root `E16` (value itself) | `309e4f1b96a167dc2ea99bc6e6b9fbd7bd58d800c683ead54e43f841ca951047` |
-| `ccc69af` emitter `spliff_vk.bin` | `1f45760b9408ccae8c3b3ee31efff7cad30c1d9546ace125603b745aefa8f631` |
-| Empty root `E7` (value itself) | `0cf93b15b2325e1664063eb2f041865be708f113c381a994cd48c704c38e331d` |
 
 ## Program accounts
 
@@ -186,20 +183,21 @@ All discriminators below are eight literal ASCII bytes at offset 0. Integer fiel
 
 | Account | Offset | Type and purpose |
 |---|---:|---|
-| Vault, `SPLFVLT1`, 3,328 B | 8, 40, 72 | `k` each, authority, feed ID, reserve A |
+| Vault, `SPLFVLT1`, 4,488 B | 8, 40, 72 | `k` each, authority, feed ID, reserve A |
 | | 104, 136 | `k` current root, `u64` packed epoch and active count |
 | | 144, 152 | Aggregate external liabilities A and B |
 | | 160, 192, 224 | `k` each, mint A, mint B, reserve B |
 | | 256, 288 | `k` each, pool and market keys |
 | | 320, 352 | `k` each, perp and PropVault keys |
-| | 384 | 896 B frontier. Child `j` of level `i` starts at `384 + 32(4i+j)` |
-| | 1,280 | 64 roots × 32 B. Pair cursor `(activeLeafCount / 2) mod 64` |
+| | 384, 385 | `u8` decimals for A and B. The next six bytes align the frontier |
+| | 392 | 2,048 B frontier. Child `j` of level `i` starts at `392 + 32(4i+j)` |
+| | 2,440 | 64 roots × 32 B. Pair cursor `(activeLeafCount / 2) mod 64` |
 | Archived root, `SPLFEPC1`, 80 B | 8, 40, 48 | Vault key, `u64` epoch, 32-byte final root |
 | Order, `SPLFORD1`, 256 B | 8 | Status 1 active, 2 filled, 3 cancelled |
 | | 16, 48 | `k` each, vault, order ID |
 | | 80, 112 | `k` each, policy and escrow commitments |
 | | 144, 152 | Generation and last execution slot |
-| | 160 | 96 bytes reserved |
+| | 160 | Cancellation authority digest at 160, refund commitments at 192 and 224 for opt-in orders |
 | Nullifier, `SPLFSPNT`, 48 B | 8, 16 | Spent word, then `k` nullifier. Seeds `["spent", vault, nf]` |
 | Pool, `SPLFAMM1`, 72 B | 8, 40 | `k` each, vault and state commitment |
 | Market, `SPLFOUT1`, 96 B | 8, 40 | `k` each, vault and state commitment |
@@ -210,11 +208,11 @@ All discriminators below are eight literal ASCII bytes at offset 0. Integer fiel
 | PropVault, `SPLFPRM1`, 128 B | 8, 40 | Vault and state commitment |
 | | 72, 80, 88, 96 | Fairness and drawdown bps, stale centibps per second, matcher digest `k` |
 
-The reserve authority derives from `["smash-va", vault]`. The [custody checks](../../lean/Smashies/Custody.lean) use classic SPL Token. The mint spans 82 bytes with decimals at 44, initialization at 45 and freeze option at 46. A 165-byte token account has mint at 0, authority at 32, amount at 64, delegate option at 72, state at 108, native option at 109 and close option at 129. A checked transfer snapshots both balances, invokes SPL and verifies the exact debit and credit.
+The reserve authority derives from `["smash-va", vault]`. The [custody checks](../../lean/Smashies/Guest/Custody.lean) use classic SPL Token. The mint spans 82 bytes with decimals at 44, initialization at 45 and freeze option at 46. A 165-byte token account has mint at 0, authority at 32, amount at 64, delegate option at 72, state at 108, native option at 109 and close option at 129. A checked transfer snapshots both balances, invokes SPL and verifies the exact debit and credit.
 
 ### Keeper registry and escrow
 
-[Keeper records](../../lean/Smashies/Layout.lean) are program-owned. Amounts use six-decimal base units of the classic SPL `$DREGG` mint `XkeTXo1125vz5H9svJpGiw4JvLbN8VmMu9cmMvspump`.
+[Keeper records](../../lean/Smashies/Guest/Layout.lean) are program-owned. Amounts use six-decimal base units of the classic SPL `$DREGG` mint `XkeTXo1125vz5H9svJpGiw4JvLbN8VmMu9cmMvspump`.
 
 | Account | Offset | Field |
 |---|---:|---|
@@ -232,15 +230,15 @@ The escrow authority PDA uses `["smash-dr", recordKey]` with the node key for a 
 
 ### Epoch rollover and lookup
 
-At `ccc69af` read `word` at vault offset 136. The active count is `word & 0xffff` and the epoch is `word >> 16`. Use opcode `IX_ROLLOVER_TREE = 26` with no payload and ordered accounts `[payer+*, vault+, epochRootPda+, Sys]`. The payer can be any signer. Derive the PDA from `["smash-ep", vault, LE64(epoch)]`. Require a full tree and a successor epoch. Seal the old root, advance the epoch, reset the active count and frontier, clear the history and install the empty root in its first slot. A 16-bit count cannot encode a full depth-16 tree.
+Read `word` at vault offset 136. The active count is `word & 0x3ffffffff` and the epoch is `word >> 34`. Use opcode `IX_ROLLOVER_TREE = 26` with no payload and ordered accounts `[payer+*, vault+, epochRootPda+, Sys]`. The payer can be any signer. Derive the PDA from `["smash-ep", vault, LE64(epoch)]`. Require a full tree and a successor epoch. Seal the old root, advance the epoch, reset the active count and frontier, clear the history and install the empty root in its first slot. The low 34 bits admit the full count 2³².
 
-A receipt can use an active history root or a sealed earlier epoch. Append the read-only epoch record **last**, after any oracle. The fallback in [Roots.anchor](../../lean/Smashies/Roots.lean) checks program ownership, exact size, discriminator, read-only status, matching vault, earlier epoch and root equality. A paired cross has a single optional trailing record shared by both receipts.
+With room for a trailing account, a receipt can use an active history root or a sealed earlier epoch. The external router already occupies all 16 accounts and requires an active anchor. Append the read-only epoch record **last**, after any oracle. The fallback in [Roots.anchor](../../lean/Smashies/Guest/Roots.lean) checks program ownership, exact size, discriminator, read-only status, matching vault, earlier epoch and root equality. A paired cross has a single optional trailing record shared by both receipts.
 
-**[Mechanized]** [EpochRollover](../../lean/Smashies/EpochRollover.lean) gives `epoch_root_layout_exact`, `pack_unpack_roundtrip`, `packed_rollover_step_exact` and `rollover_handler_wired_in_program`. `epoch_root_irreversible_across_life` assumes `WritesOnly`. `forest_capacity_unbounded_u48` explicitly checks refusal at the top epoch.
+**[Mechanized]** [EpochRollover](../../lean/Smashies/Protocol/EpochRollover.lean) gives `epoch_root_layout_exact`, `pack_unpack_roundtrip`, `packed_rollover_step_exact` and `rollover_handler_wired_in_program`. `epoch_root_irreversible_across_life` assumes `WritesOnly`. `forest_capacity_u30` explicitly checks refusal at the top epoch.
 
 ### Additional model encodings
 
-These records have separate consumers. Do not send them as proof pages or assign them settlement opcodes.
+These records have separate consumers. Keep them out of the proof pages.
 
 | Model | Ordered fields | Bytes |
 |---|---|---:|
@@ -248,23 +246,23 @@ These records have separate consumers. Do not send them as proof pages or assign
 | `Tachyon.FourWordL1State` | `windowIdx:LE32bytes ‖ activeDepth:LE16bytes ‖ activeRoot:k ‖ materializedUnionRoot:k` | 112 |
 | `CancelAndUnwind.EscapeShell` | `"SPLFEXT1" ‖ vault:k ‖ venue:k ‖ stateCommit:k ‖ requesterCommit:k ‖ ticketId:u64 ‖ requestedSlot:u64 ‖ deadlineSlot:u64 ‖ zero:16` | 176 |
 
-**[Mechanized]** [CrossVenueAndDiscovery](../../lean/Smashies/CrossVenueAndDiscovery.lean) gives `ticket_fields_spec` and `header_exact`. [CancelAndUnwind](../../lean/Smashies/CancelAndUnwind.lean) gives `escape_shell_roundtrip` and `decodeEscapeShell_rejects_wrong_length`. The discovery tag is `H(3D ‖ vault:k ‖ priceE6:u64 ‖ slot:u64 ‖ qtyA:u64 ‖ qtyB:u64 ‖ secret:k)`.
+**[Mechanized]** [CrossVenueAndDiscovery](../../lean/Smashies/Protocol/CrossVenueAndDiscovery.lean) gives `ticket_fields_spec` and `header_exact`. [CancelAndUnwind](../../lean/Smashies/Protocol/CancelAndUnwind.lean) gives `escape_shell_roundtrip` and `decodeEscapeShell_rejects_wrong_length`. The discovery tag is `H(3D ‖ vault:k ‖ priceE6:u64 ‖ slot:u64 ‖ qtyA:u64 ‖ qtyB:u64 ‖ secret:k)`.
 
 ### SpliffVkPda, SpliffConePda and proof scratch
 
-[SpliffPages](../../lean/Smashies/SpliffPages.lean) uses a shared page format. Only kinds 1 and 2 use seeds `["spl-page", payer, kind:u8]`. Offset 0 is `SPLFPAG1`. Offset 8 holds the uploader key. Offset 40 is total payload bytes (`u32`), 44 is next write offset (`u32`), 48 is kind, 56 is seal state and 64 is the SHA-256 payload digest. Payload starts at 96.
+[SpliffPages](../../lean/Smashies/Guest/SpliffPages.lean) uses a shared page format. Only kinds 1 and 2 use seeds `["spl-page", payer, kind:u8]`. Offset 0 is `SPLFPAG1`. Offset 8 holds the uploader key. Offset 40 is total payload bytes (`u32`), 44 is next write offset (`u32`), 48 is kind, 56 is seal state and 64 is the SHA-256 payload digest. Payload starts at 96.
 
 | Kind | Payload bytes | Account bytes | Tail |
 |---:|---:|---:|---|
 | 1, `SpliffVkPda` | 1,949,696 | 1,949,792 | None |
 | 2, `SpliffConePda` | 384,706 | 384,802 | None |
-| 3, proof scratch | 32,928 | 1,638,680 | 1,605,656 workspace bytes at 33,024 |
+| 3, proof scratch | 32,928 | 41,216 | 8,192 workspace bytes at 33,024 |
 
-The workspace follows the proof on an eight-byte boundary. Relative to 33,024, Stage 1 uses round challenges at 0, two equality tables at 512 and 3,584, expanded weights at 10,240, the affine constant at 32,768 and W and V adjoints at 32,792 and 819,224. Stage 2 reuses workspace for transformed rings, expanded slots, decoded roots and recovered T. Both stages use scratch, so retain it through settlement or abort.
+The workspace starts at 33,024. Relative to that point, Stage 1 uses 6,168 bytes for the bias and 256 cubic coefficients, 360 bytes at 7,168 for round challenges and 24 bytes at 7,528 for the folding challenge. Stage 2 reuses the first 7,168 bytes for the recovered commitment and regenerates the transformed operands in the heap. Retain scratch through settlement or abort.
 
 For kinds 1 and 2 a first write at offset zero creates a 10,240-byte account. Later writes can grow it by at most 10,240 bytes per instruction. For kind 3 first use the System Program to create a fresh signer account at the exact full size with the Smashies program as owner. Require a zero discriminator. The new account signs the first write with the payer. Never send empty growth writes. All uploads are contiguous and keep the same kind, payer and total. Seal checks completeness and hashes the declared payload. For ordinary seals of kinds 1 and 2 it compares the digest with read-only constants. Page state 0 means filling, 1 sealed and 2 linked to a receipt. The mapped-data cap per account is 2,097,152 bytes.
 
-**[Mechanized]** `SpliffPages.page_bounds` and `PlsUnitsAndDerived.staged_verification_scratch_and_v1_packet_plan_exact` cover the executable layout. [CompactScratch](../../lean/Smashies/CompactScratch.lean) defines a separate 41,216-byte layout with an 8,192-byte tail. `compact_scratch_rent_strictly_below_0_30_sol` compares 287,754,240 lamports with 11,406,103,680 at `(bytes + 128) × 6,960`. The ratio exceeds 39.6. The compact calculation does not change the size accepted by the page handler.
+**[Mechanized]** `SpliffPages.page_bounds` and `PlsUnitsAndDerived.staged_verification_scratch_and_v1_packet_plan_exact` cover the executable layout. [CompactScratch](../../lean/Smashies/Guest/CompactScratch.lean) gives the rent calculation `(41,216 + 128) × 6,960 = 287,754,240` lamports, about 0.2878 SOL. The previous 11,406,103,680 lamports were 39.6 times as much. Scratch is refundable on settlement or abort. Quote receipt rent, persistent spent accounts and fees separately.
 
 ### Receipt
 
@@ -280,13 +278,13 @@ For kinds 1 and 2 a first write at offset zero creates a 10,240-byte account. La
 | 400 | 24 | Claim |
 | 424 | 32 | Proof hash |
 | 456 | 8 | Stage 1 descending exclusive row cursor, then completed Stage 2 rank rows |
-| 464 | 32 | `RC_LINEAR` holds the cone digest during Stage 1. Stage 2 overwrites it with SHA-256 of the 24-byte affine constant and the 786,432-byte stored-wire adjoint |
+| 464 | 32 | `RC_LINEAR` holds the cone digest during Stage 1 and the digest of the 6,168-byte folded operator at Stage 2 |
 
-[SpliffVerifierAsm](../../lean/Smashies/SpliffVerifierAsm.lean) sets status 0 and cursor 32,768 after the round checks, storing the statement and its digest, the final transcript and claim, the scratch key and proof hash. The page changes to state 2. Eight Stage 1 continuations each traverse 4,096 sealed cone rows in reverse. Cursor zero advances the receipt to status 1. Stage 2 first hashes the affine constant and W adjoint into `RC_LINEAR`, validates roots and response bounds and prepares the transformed operands. Four calls with identical opcode and accounts advance the rank cursor to 1, 3, 5 and 7. The final call checks the reconstructed hash before setting receipt status 2. The terminal check still lacks an authenticated evaluation of that stored adjoint. The [browser verifier](../../web/smashies-prover.js) checks a file without Solana account state.
+[SpliffVerifierAsm](../../lean/Smashies/Guest/SpliffVerifierAsm.lean) sets status 0 and cursor 32,768 after the round checks, storing the statement and its digest, final transcript, claim, scratch key and proof hash. The page changes to state 2. Eight continuations each traverse 4,096 sealed cone rows in reverse. The guest accumulates 256 committed coefficients plus a bias, folding a separate 128-term virtual polynomial into the bias. Cursor zero advances the receipt to status 1. Stage 2 hashes that diagnostic, validates roots and response bounds, and rebuilds transient operands from the sealed proof. Four calls advance the rank cursor to 1, 3, 5 and 7. Only the final hash check sets status 2. The diagnostic alone cannot authenticate the prover’s fully substituted adjoint. The [browser verifier](../../web/src/smashies-prover.js) checks a file without Solana account state.
 
 ### Pyth and Clock
 
-The guest checks a 134-byte PriceUpdateV2 owned by `rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ`. The `u64` discriminator at 0 is `14840625886530892066`. Verification level at 40 must be 1. Match the 32-byte feed at 41 against the vault. Price `i64` is at 73, confidence `u64` at 81, exponent `i32` at 89 and publish time `i64` at 93. Clock slot and Unix time begin at 0 and 32 in the Clock buffer.
+At an oracle check, the guest requires `s ≤ Clock.slot ≤ s + 20` and matching price and confidence. The guest checks a 134-byte PriceUpdateV2 owned by `rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ`. The `u64` discriminator at 0 is `14840625886530892066`. Verification level at 40 must be 1. Match the 32-byte feed at 41 against the vault. Price `i64` is at 73, confidence `u64` at 81, exponent `i32` at 89 and publish time `i64` at 93. Clock slot and Unix time begin at 0 and 32 in the Clock buffer.
 
 Require positive price, raw confidence at most `floor(rawPrice / 100)` and age in [0,30] seconds. For exponent −6 copy price and confidence. For −8 set `priceE6 = floor(rawPrice / 100)` and `confE6 = ceil((rawConf + rawPrice mod 100) / 100)`. Other exponents fail. Require `priceE6 > confE6`. This normalization accounts for discarded fractional price units. The policy can impose tighter bounds.
 
@@ -296,7 +294,7 @@ The guest uses one-byte opcodes. The discriminator belongs to account data. The 
 
 | Opcode (decimal) | Data after opcode | Accounts in order | Effect |
 |---:|---|---|---|
-| 1 | `feedId:k` | U+*, vault+*, authority, mint A, reserve A, mint B, reserve B | Initialize vault with equal mint decimals and nonzero feed ID |
+| 1 | `feedId:k` | U+*, vault+*, authority, mint A, reserve A, mint B, reserve B | Store both mint decimals (each ≤ 18, gap ≤ 12) and a nonzero feed ID |
 | 2 | `kind:u8, offset:u32, total:u32, bytes` | U+*, page+, Sys | Write a nonempty consecutive slice. Page also signs the first kind-3 write |
 | 3 | Empty | U+*, page+ | Seal one full page |
 | 3 | `01` | U+*, page+ | Validate 512 rows of a custom cone, repeat for all 64 batches |
@@ -309,7 +307,7 @@ For an action-15 start with a nonzero `policyCommit`, insert the read-only regis
 
 ### Settlement dispatch
 
-Settlement opcode is `6 + action`. Byte 5 of the statement is the action. Verification opcodes 5 and 6 are distinct from fill and cancel action codes 5 and 6.
+The default settlement opcode is `6 + action`. [Optional instructions](#optional-order-and-exit-instructions) use 27–30 with action codes 5, 6 and 15. Byte 5 of the statement is the action. Verification opcodes 5 and 6 are distinct from fill and cancel action codes 5 and 6.
 
 | Action | Opcode (decimal) | Relation |
 |---:|---:|---|
@@ -331,7 +329,7 @@ Settlement opcode is `6 + action`. Byte 5 of the statement is the action. Verifi
 
 ### Public keeper instructions
 
-These [handlers](../../lean/Smashies/DreggLease.lean) run separately from settlement. Each length includes the opcode. Fields shown after the opcode are concatenated without padding. Use the signer’s own token account for `wallet`. The final three accounts `mint, authority, token` are the fixed mint, record PDA and classic SPL Token program.
+These [handlers](../../lean/Smashies/Guest/DreggLease.lean) run separately from settlement. Each length includes the opcode. Fields shown after the opcode are concatenated without padding. Use the signer’s own token account for `wallet`. The final three accounts `mint, authority, token` are the fixed mint, record PDA and classic SPL Token program.
 
 | Opcode | Total B | Data after opcode | Ordered accounts |
 |---:|---:|---|---|
@@ -345,14 +343,14 @@ Register and open require a fresh signing record and empty bond or escrow token 
 
 ### Settlement payloads and account order
 
-The [cash handlers](../../lean/Smashies/Roots.lean), [order handlers](../../lean/Smashies/Mini.lean) and [venue handlers](../../lean/Smashies/Venues.lean) use the following layouts. Let `V` be the vault, `N0,N1` the two new spent PDAs, `O` the order, `F` the Pyth account and `X` the pool or market. Define the seven-account prefix `P = [U+*, V+, R+, S+, N0+, N1+, Sys]`. A fresh signer account is program-owned, writable, preallocated to its exact size and has a zero discriminator.
+The [cash handlers](../../lean/Smashies/Guest/Roots.lean), [order handlers](../../lean/Smashies/Guest/Mini.lean) and [venue handlers](../../lean/Smashies/Guest/Venues.lean) use the following layouts. Let `V` be the vault, `N0,N1` the two new spent PDAs, `O` the order, `F` the Pyth account and `X` the pool or market. Define the seven-account prefix `P = [U+*, V+, R+, S+, N0+, N1+, Sys]`. A fresh signer account is program-owned, writable, preallocated to its exact size and has a zero discriminator.
 
 | Opcode | Payload after opcode | Ordered accounts |
 |---|---|---|
 | 7, 9 | Empty | U+*, V+, R+, userToken+, reserve+, mint, authority, tokenProgram, S+, N0+, N1+, Sys |
 | 9, sponsored | `relayerFee:u64` | U+*, V+, R+, recipientAta+, reserve+, mint, authority, tokenProgram, S+, N0+, N1+, Sys, relayerFeeAta+ |
 | 8 | Empty | P |
-| 10 | Empty | P, O+* (fresh) |
+| 10 | Empty or `auth:k ‖ refund0:k ‖ refund1:k` | P, O+* (fresh) |
 | 11 | `newState:k` | P, O+, F, X+ (existing registered pool) |
 | 12 | Empty | P, O+ |
 | 13 | `C_lot:k`, nonzero | P, O+, F, U2+*, R2+, S2+, N20+, N21+, O2+ |
@@ -363,8 +361,12 @@ The [cash handlers](../../lean/Smashies/Roots.lean), [order handlers](../../lean
 | 18 | `newState:k ‖ beneficiary:k ‖ nextMaturity:u64` | P, X+, F, lease+* |
 | 19, 20 | `newState:k ‖ nextMaturity:u64` | P, X+, F, lease+ |
 | 21 | `newState:k` then `config:56` only on first use | P, X+ (signer on first use), F |
+| 27 · `IX_FILL_EXTERNAL_DEX` | `quote:40 ‖ lotSalt:k ‖ routerData` | P, O+, F, sellReserve+, buyReserve+, authority, tokenProgram, sellDestination+, buyInventory+, router |
+| 28 · `IX_DELEGATED_CANCEL` | `capability:k` | P, O+ |
+| 29 · `IX_REQUEST_EXIT` | `newState:k` | U+*, V+, R+, S+, X, F, ticket+, Sys |
+| 30 · `IX_FORCE_EXIT` | `newState:k ‖ originalAge:u64` | P, X+, ticket |
 
-For actions 2, 3, 4, 6, 8 and 9 append F read-only when `priceE6` is nonzero. A priced covenant spend requires a live observation. Other account lists above already include F where required. The [perp handler](../../lean/Smashies/PerpGuest.lean) expects next maturity equal to slot plus 60 on open or heartbeat and zero for a terminal payout. The configuration is `fairness:u64 ‖ drawdown:u64 ‖ stale:u64 ‖ matcherDigest:k`. Initialization uses the standard cone. Subsequent action-15 statements use the configured digest, zero for standard.
+For actions 2, 3, 4, 6, 8 and 9 append F read-only when `priceE6` is nonzero. A priced covenant spend requires a live observation. Other account lists above already include F where required. The [perp handler](../../lean/Smashies/Guest/PerpGuest.lean) expects next maturity equal to the statement slot plus 60 on open or heartbeat and zero for a terminal payout. The configuration is `fairness:u64 ‖ drawdown:u64 ‖ stale:u64 ‖ matcherDigest:k`. Initialization uses the standard cone. Subsequent action-15 statements use the configured digest, zero for standard.
 
 For the domain `H(programId ‖ vault ‖ context)` use the following context bytes, without a length or tag.
 
@@ -373,32 +375,40 @@ For the domain `H(programId ‖ vault ‖ context)` use the following context by
 | 7, 9 (one byte) | Payer key |
 | 9 (`ixLen = 9`) | `recipientAta:k ‖ relayerFeeAta:k ‖ relayerFee:u64` |
 | 8 | Empty |
-| 10 | New order account key |
+| 10 | New order account key, then the optional 96-byte refund binding |
 | 11 | `orderId:k ‖ escrow:k ‖ generation:u64 ‖ lastSlot:u64 ‖ poolKey:k ‖ oldState:k ‖ newState:k` |
 | 12 | `orderId:k ‖ escrow:k ‖ generation:u64 ‖ lastSlot:u64` |
 | 13 | Each side’s order context followed by the same `C_lot:k` |
 | 14–16 | `venueKey:k ‖ oldState:k ‖ newState:k ‖ winner:u64`, zero winner for pool |
 | 17 | `venueKey:k ‖ oldState:k ‖ newState:k` |
 | 18–20 | Same 96-byte prefix as 17, then `leaseId:k ‖ oldPositionCM:k ‖ beneficiary:k ‖ oldMaturity:u64 ‖ nextMaturity:u64` |
-| 21 | Same 96-byte prefix as 17, then `config:56 ‖ ageSeconds:u64` |
+| 21, 29, 30 | Same 96-byte prefix as 17, then `config:56 ‖ ageSeconds:u64` |
+
+### Optional order and exit instructions
+
+These instructions reuse the existing statements and 32,928-byte proofs. Use the appropriate settlement accounts and context.
+
+- **Create and cancel.** For the 128-byte creation context append three nonzero digests to the order ID. Set `auth = H(TAG_CANCEL_PK ‖ capability ‖ orderId)` with tag `0x32`. The 112-byte delegated cancellation context appends `auth` to the ordinary 80-byte live order prefix. Opcode 28 checks the supplied capability and both pinned refund commitments. The private check requires the original asset and whole remaining balance at `terms.inbox`, with a zero second output. Ordinary cancellation uses opcode 12.
+- **External fill.** The 184-byte context appends `router:k ‖ C_lot:k ‖ quote:40` to the live order prefix. Encode the quote as `"SPLFDEX1" ‖ sold:u64 ‖ received:u64 ‖ expiry:u64 ‖ decA:u8 ‖ decB:u8 ‖ zero:6`. The public instruction reveals the raw amounts and lot salt. Use the right dummy salt, a nonempty router payload and exactly 16 accounts. The private trace hashes the lot in place of the two pool messages. For an A sale scale sold by `10^max(decB−decA,0)` and received by `10^max(decA−decB,0)` before the slippage check. Swap these scales for a B sale. Both decimals must be at most 18 with a gap at most 12. The guest checks both reserve balances around the CPI and demands the exact debit and credit.
+- **PropVault exit.** Start with a ready action-15 LP redemption, asset 7, branch 0. Opcode 29 verifies the observation and writes a 176-byte `SPLFEXT1` ticket at `["spl-exit", venue, SHA256(statement)]`. The ticket binds the statement, registered state and deadline. Keep the receipt and scratch open. After slot `requested + 150`, opcode 30 reuses the original age and successor, checks the ticket, snapshot, anchor and unspent notes, and settles without a new oracle or manager signature. The first eligible slot is `requested + 151`. A changed state requires a fresh proof.
 
 ### Sponsored withdrawal
 
-For `[9]` use the payer key as context. For `[9] ‖ LE64(relayerFee)`, hash 64 bytes of program and vault plus 72 bytes of context into `S_DOMAIN` at statement offset 8. The unextended sponsored witness occupies 2,533 bytes, or 2,729 with `COV1`. The recipient account at index 3 must already be initialized for the selected mint. Independently check its intended owner. The fee account at index 12 must belong to signer 0. The owner of the recipient account need not sign or hold SOL. A priced withdrawal appends the oracle, then the epoch record if necessary.
+For `[9]` use the payer key as context. For `[9] ‖ LE64(relayerFee)`, hash 64 bytes of program and vault plus 72 bytes of context into `S_DOMAIN` at statement offset 8. The unextended sponsored witness occupies 4,837 bytes, or 5,033 with `COV1`. The recipient account at index 3 must already be initialized for the selected mint. Independently check its intended owner. The fee account at index 12 must belong to signer 0. The owner of the recipient account need not sign or hold SOL. A priced withdrawal appends the oracle, then the epoch record if necessary.
 
-Require `fee ≤ amountOut` and a positive gross withdrawal. The guest skips zero legs, measures both `TransferChecked` calls and verifies all three final balances. The liability decreases by the gross amount once. The wallet should require `fee < amountOut` for positive proceeds. **[Mechanized]** [Paymaster](../../lean/Smashies/Paymaster.lean) supplies `withdrawal_wire_formats`, `witness_wire_sizes_disjoint`, `paymaster_domain_binds_recipient_and_fee_or_collision` and `paymaster_u64_split_exact`.
+Require `fee ≤ amountOut` and a positive gross withdrawal. The guest skips zero legs, measures both `TransferChecked` calls and verifies all three final balances. The liability decreases by the gross amount once. The wallet should require `fee < amountOut` for positive proceeds. **[Mechanized]** [Paymaster](../../lean/Smashies/Protocol/Paymaster.lean) supplies `withdrawal_wire_formats`, `witness_wire_sizes_disjoint`, `paymaster_domain_binds_recipient_and_fee_or_collision` and `paymaster_u64_split_exact`.
 
 ### Commitment and settlement checks
 
 Settlement requires a status-2 receipt for the action, the corresponding uploader and scratch digest, the saved statement hash and an active or archived root. It creates both spent records, appends the output pair and closes the scratch and receipt to their payer. A crossing uses two such sets and one vault. Deposit and withdrawal update the selected aggregate liability and require reserve coverage after transfer.
 
-Creation saves `cm1` as escrow and starts generation and last slot at zero. Live orders must match vault, ID, policy, status and context. Fill and crossing require price, confidence and slot equal to the observation. For action 5, the guest checks the existing pool against the vault and replaces its nonzero commitment with the distinct nonzero instruction digest. The reserve arithmetic is a private witness obligation. Cancellation reads Clock. Completion increments generation and records the execution slot. Branch 128 keeps the order active and replaces escrow with `cm1`. Other fills and cancellations set a terminal status. The guest cannot infer the private policy from the commitment.
+Creation saves `cm1` as escrow and starts generation and last slot at zero. Live orders must match vault, ID, policy, status and context. Fill and crossing require the live price and confidence to match, with `s ≤ Clock.slot ≤ s + 20` for statement slot `s`. For action 5, the guest checks the existing pool against the vault and replaces its nonzero commitment with the distinct nonzero instruction digest. The reserve arithmetic is a private witness obligation. Cancellation reads Clock. Completion increments generation and records the execution slot. Branch 128 keeps the order active and replaces escrow with `cm1`. Other fills and cancellations set a terminal status. The guest cannot infer the private policy from the commitment.
 
 A venue transition binds the registered key, checks a nonzero new digest and replaces the state commitment. The guest accepts only asset 0 or 1 for action 8 and fixes collateral to asset 0 (A) for actions 9 and 10. This check is stricter than the generic statement decoder. Market creation requires a positive strike and future end. Mint precedes the end. Redeem requires a current observation at or after the end. On first resolution the winner is 2 when `priceE6 − confE6 ≥ strike` or 3 when `priceE6 + confE6 < strike`. An overlapping interval postpones resolution. Later redemptions retain the recorded winner.
 
 ## Transaction size
 
-The [v1 serializer](../../web/solana-tx.js) enforces the **SIMD-0296 4,096-byte** packet budget including signatures. The browser uses version byte `81` hex and one instruction. It encodes three header counts, a `u32` resource mask `0x0c`, recent blockhash, instruction and key counts, sorted keys, two `u32` limits (1,400,000 CU and 67,108,864 loaded bytes), program index, account count, `u16` data length, account indices, data and signature slots. A zeroed slot reserves space for signing. It carries no authority.
+The [v1 serializer](../../web/src/solana-tx.js) enforces the **SIMD-0296 4,096-byte** packet budget including signatures. The browser uses version byte `81` hex and one instruction. It encodes three header counts, a `u32` resource mask `0x0c`, recent blockhash, instruction and key counts, sorted keys, two `u32` limits (1,400,000 CU and 67,108,864 loaded bytes), program index, account count, `u16` data length, account indices, data and signature slots. A zeroed slot reserves space for signing. It carries no authority.
 
 With `n` distinct keys including the program, `m` instruction account indices, `b` data bytes including opcode and `s` signers, the size is `42 + 32n + 8 + 4 + m + b + 64s`. For a proof write use `n = 4`, `m = 3`, `b = 10 + payload` and two signers on the first write, one thereafter. At 3,700 payload bytes the first packet is 4,023 bytes and subsequent full packets are 3,959. The last 3,328 bytes fit in 3,587. Nine uploads cover the proof.
 
@@ -408,9 +418,11 @@ The first transaction targets the System Program. Its instruction data is `0:u32
 
 ## Loader and executable
 
-The aligned loader input starts with an eight-byte account count. For each full record, byte 0 is `ff`, bytes 1, 2 and 3 mark signer, writable and executable, key starts at 8, owner at 40, lamports at 72, data length at 80 and data at 88. [World](../../lean/Smashies/World.lean) defines the resize allowance and next aligned offset. A duplicate uses an eight-byte stub. After all accounts come instruction-data length (`u64`), instruction data and program ID. These loader bytes are outside the signed-packet calculation.
+The aligned loader input starts with an eight-byte account count. For each full record, byte 0 is `ff`, bytes 1, 2 and 3 mark signer, writable and executable, key starts at 8, owner at 40, lamports at 72, data length at 80 and data at 88. [World](../../lean/Smashies/System/World.lean) defines the resize allowance and next aligned offset. A duplicate uses an eight-byte stub. After all accounts come instruction-data length (`u64`), instruction data and program ID. These loader bytes are outside the signed-packet calculation.
 
-[Emitted ELF](../../lean/Smashies/Emit.lean) is ELF64 little-endian sBPFv3. [SbpfDecode](../../lean/Smashies/SbpfDecode.lean) checks the mapped segments and decodes slots. Machine ID is 247, flags 3, ELF header length 64 and program-header length 56. Checked assembly requires entry slot zero and equality with the assembled slots. [SpliffPages](../../lean/Smashies/SpliffPages.lean) defines the read-only prefix as eight empty roots `E0…E7` followed by the two 32-byte digests for VK and cone. A table at 320 holds 32,769 `u32` byte offsets into the cone. The first 32,768 are row starts beginning at 8. The terminal sentinel is `384706`, the exclusive end of the final row.
+[Emitted ELF](../../lean/Smashies/Tools/Emit.lean) is ELF64 little-endian sBPFv3. [SbpfDecode](../../lean/Smashies/Vm/SbpfDecode.lean) checks the mapped segments and decodes slots. Machine ID is 247, flags 3, ELF header length 64 and program-header length 56. Checked assembly requires entry slot zero and equality with the assembled slots. [SpliffPages](../../lean/Smashies/Guest/SpliffPages.lean) defines the read-only prefix as seventeen empty roots `E0…E16` followed by the two 32-byte digests for VK and cone. A table at 608 holds 32,769 `u32` byte offsets into the cone. The first 32,768 are row starts beginning at 8. The terminal sentinel is `384706`, the exclusive end of the final row.
+
+The compact guest in this build has 687,584 bytes and 69,465 instruction slots. The SHA-256 of `smashies.so` is `c1b6d9790969e74cd255862234eef73b715774de06ee1a0e7365223a077b815a`. This identifies a local image. Verify a deployed program independently.
 
 ## Reproduce and compare
 
@@ -436,12 +448,12 @@ shasum -a 256 "$checkdir/spliff_vk.bin" "$checkdir/spliff_cone.bin"
 shasum -a 256 "$checkdir/limit/statement.bin" "$checkdir/limit/proof.bin"
 ```
 
-The 2,653-byte private fixture at `ccc69af` uses public test secrets. With its `seed.bin`, the Lean and JavaScript provers produced the same proof bytes.
+The 4,957-byte private Limit fixture uses public test secrets. With its `seed.bin`, the Lean and JavaScript provers produce the same proof bytes.
 
 | File | SHA-256 |
 |---|---|
-| `statement.bin` | `317fda427adb7ba150be9a8e6a6112dc7e392c8f4b0c30d54f7a284145d5fe56` |
-| `proof.bin` | `5ea318a8a42ccb259b8b3a5c63129afe06ed55f63aab5f1683e4eb9c38cee1ae` |
+| `statement.bin` | `7b8f96e071f36c4bfea510c455ccd7ba56df2d2550e86ab040fcb9ace7e20bb1` |
+| `proof.bin` | `f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07` |
 
 For an independently identified installation, set `RPC_URL` and `PROGRAM_ID` from a trusted release and check its cluster genesis hash. The following optional comparison requires an online Solana CLI. No deployed program ID is assumed.
 

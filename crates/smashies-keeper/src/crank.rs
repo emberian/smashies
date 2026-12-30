@@ -73,6 +73,23 @@ pub enum Venue {
         order: Key,
         pool: Key,
     },
+    ExternalDex {
+        order: Key,
+        reserve_sell: Key,
+        reserve_buy: Key,
+        treasury: Key,
+        inventory: Key,
+        router: Key,
+    },
+    DelegatedCancel {
+        order: Key,
+    },
+    RequestExit {
+        market: Key,
+    },
+    ForceExit {
+        market: Key,
+    },
     Cross {
         order: Key,
         other_payer: Key,
@@ -139,6 +156,7 @@ pub enum Outcome {
     Spent,
     Emitted,
     MatcherSealed,
+    ExitRequested,
 }
 
 pub(crate) fn guest(
@@ -173,7 +191,9 @@ impl Route {
             if let Venue::Market {
                 market,
                 fresh: false,
-            } = self.venue
+            }
+            | Venue::RequestExit { market }
+            | Venue::ForceExit { market } = self.venue
             {
                 return Ok(Some(market.0));
             }
@@ -181,12 +201,20 @@ impl Route {
         }
         Ok(None)
     }
+    fn exit_ticket(&self, market: Address, r: &Relay) -> Address {
+        pda(
+            self.program.0,
+            &[b"spl-exit", market.as_ref(), &r.statement_hash],
+        )
+    }
     fn settlement(&self, r: &Relay) -> Result<Step> {
         let a = r.action();
         let payload = unhex(&self.payload)?;
         let feed = self.pyth.map(|k| ro(k.0));
-        let priced =
-            matches!(a, 5 | 7 | 10..=15) || (matches!(a, 2 | 3 | 4 | 6 | 8 | 9) && r.price() != 0);
+        let mut opcode = IX_SETTLE_BASE as u8 + a;
+        let priced = !matches!(self.venue, Venue::ForceExit { .. })
+            && (matches!(a, 5 | 7 | 10..=15)
+                || (matches!(a, 2 | 3 | 4 | 6 | 8 | 9) && r.price() != 0));
         require(priced == feed.is_some(), "wrong Pyth account selection")?;
         let mut accounts = vec![sign(self.payer.0), rw(self.vault.0), rw(self.receipt())];
         if let (
@@ -219,7 +247,78 @@ impl Route {
             (4 | 6, Venue::Order { order }) => {
                 accounts.push(AccountMeta::new(order.0, a == 4));
                 accounts.extend(feed);
-                0
+                if a == 4 && !payload.is_empty() {
+                    require(
+                        payload.len() == 96 && payload.chunks_exact(32).all(|h| h != [0; 32]),
+                        "missing cancellation or refund commitment",
+                    )?;
+                    96
+                } else {
+                    0
+                }
+            }
+            (6, Venue::DelegatedCancel { order }) => {
+                opcode = IX_DELEGATED_CANCEL as u8;
+                accounts.push(rw(order.0));
+                accounts.extend(feed);
+                32
+            }
+            (
+                5,
+                Venue::ExternalDex {
+                    order,
+                    reserve_sell,
+                    reserve_buy,
+                    treasury,
+                    inventory,
+                    router,
+                },
+            ) => {
+                require(
+                    payload.len() > 72
+                        && payload.len() < V1_PACKET_BYTES
+                        && &payload[..8] == b"SPLFDEX1"
+                        && word(&payload, 8) > 0
+                        && word(&payload, 16) > 0
+                        && word(&payload, 24) >= r.slot()
+                        && payload[34..40] == [0; 6]
+                        && payload[40..72] != [0; 32]
+                        && r.statement()[S_ASSET] <= 1,
+                    "invalid external quote",
+                )?;
+                crate::external_dex::DecimalNormalizer::new(payload[32], payload[33])?;
+                opcode = IX_FILL_EXTERNAL_DEX as u8;
+                accounts.push(rw(order.0));
+                accounts.extend(feed);
+                accounts.extend([
+                    rw(reserve_sell.0),
+                    rw(reserve_buy.0),
+                    ro(pda(self.program.0, &[b"smash-va", self.vault.0.as_ref()])),
+                    ro(Address::new_from_array(TOKEN_PROGRAM)),
+                    rw(treasury.0),
+                    rw(inventory.0),
+                    ro(router.0),
+                ]);
+                payload.len()
+            }
+            (15, Venue::RequestExit { market } | Venue::ForceExit { market }) => {
+                require(
+                    r.branch() == 0 && r.statement()[S_ASSET] as usize == ASSET_PROP_LP,
+                    "exit requires LP redemption",
+                )?;
+                let ticket = self.exit_ticket(market.0, r);
+                if matches!(self.venue, Venue::RequestExit { .. }) {
+                    opcode = IX_REQUEST_EXIT as u8;
+                    accounts.truncate(4);
+                    accounts.push(ro(market.0));
+                    accounts.extend(feed);
+                    accounts.extend([rw(ticket), ro(SYSTEM)]);
+                    32
+                } else {
+                    opcode = IX_FORCE_EXIT as u8;
+                    accounts.extend([rw(market.0), ro(ticket)]);
+                    40
+                }
             }
             (5, Venue::Fill { order, pool }) => {
                 accounts.push(rw(order.0));
@@ -308,7 +407,7 @@ impl Route {
                 .all(|m| m.pubkey != self.program.0 && unique.insert(m.pubkey)),
             "duplicate settlement account",
         )?;
-        let mut data = vec![IX_SETTLE_BASE as u8 + a];
+        let mut data = vec![opcode];
         data.extend(payload);
         Ok(guest(self.program.0, Phase::Settle, accounts, data))
     }
@@ -703,7 +802,24 @@ pub fn resume_crank(chain: &mut impl ChainTransport, job: &Crank<'_>) -> Result<
         if first {
             job.check_setup(&snapshot, state)?;
         }
-        // A priced proof can be staged early, but its settlement slot is exact.
+        // Once the ticket exists, a retry must not try to initialize it again.
+        if let Venue::RequestExit { market } = r.venue {
+            let ticket = r.exit_ticket(market.0, job.relay);
+            if let Some(account) = chain.accounts(&[ticket])?.get(&ticket) {
+                if !vacant(Some(account)) {
+                    let d = &account.data;
+                    require(
+                        typed(account, r.program.0, EXIT_LEN, MAGIC_EXIT)
+                            && bytes::<32>(d, X_VAULT) == r.vault.0.to_bytes()
+                            && bytes::<32>(d, X_VENUE) == market.0.to_bytes()
+                            && bytes::<32>(d, X_REQUESTER) == job.relay.statement_hash,
+                        "invalid exit ticket",
+                    )?;
+                    return Ok(Outcome::ExitRequested);
+                }
+            }
+        }
+        // A priced settlement still needs the authenticated price and confidence.
         if let (
             Progress::Verifying {
                 parts: STAGE2_PARTS,

@@ -16,7 +16,9 @@ def fixture (name : String) (price := 2000000) (conf := 100) (slot := 400000000)
     unless checkWitness s w do throw "perpetual fixture fails the private predicate"
     return (s,w)
   let kind := if name.contains "dca" || name == "cancel" then 2 else if name.contains "oco" then 1 else 0
-  let action := if name.startsWith "create-" then 4 else if name.startsWith "cross" then 7
+  let dex := name == "external"
+  let action := if dex then 5 else if name == "cancel-delegated" then 6
+    else if name.startsWith "create-" then 4 else if name.startsWith "cross" then 7
     else if name == "oco0" || name == "oco1" || name == "dca" then 5 else actions.idxOf name + 1
   if action > 10 then throw "unknown action"
   let asset := if name.endsWith "cross1" then 1 else 0
@@ -37,13 +39,13 @@ def fixture (name : String) (price := 2000000) (conf := 100) (slot := 400000000)
     | _ => terms
   let opening := sk 17
   let sold := if kind == 2 then 250000 else locked
-  let received := if action == 8 then 2000000 else if asset == 0 then sold*price/1000000 else sold*1000000/price
+  let received := if dex then sold*price/1000000000 else if action == 8 then 2000000 else if asset == 0 then sold*price/1000000 else sold*1000000/price
   let cash := mk 2 0 1000000
   let empty := mk 3 0 0
   let moved := mk 4 0 1000000
   let spare := mk 5 0 0
   let win := if preimage.size == 168 && action == 10 then getLE preimage 160 8 else 2
-  let id := if action == 2 then 2 else if action == 3 then 4 else (32+action).toUInt8
+  let id := if name == "cancel-delegated" then 8 else if action == 2 then 2 else if action == 3 then 4 else (32+action).toUInt8
   let left := mk id (if action == 10 then win else asset) (if action == 1 then 0 else locked)
   let right := if action == 2 then empty else if action == 3 then spare else mk (id+64) asset 0
   let some first := (appendPairPure Tree.emptyFrontier 0 (cash.cm d) (empty.cm d)) | throw "first pair"
@@ -52,7 +54,8 @@ def fixture (name : String) (price := 2000000) (conf := 100) (slot := 400000000)
       idx (left.cm d) (right.cm d)) | throw "input pair"
   let l : Spend := ⟨left,sk id,idx,path⟩
   let r : Spend := ⟨right,sk (if action == 2 then 3 else if action == 3 then 5 else id+64),idx+1,path⟩
-  let (out0,out1) := match action with
+  let refund := (mk 9 asset locked,mk 10 asset 0)
+  let (out0,out1) := if name == "cancel-delegated" then refund else match action with
     | 1 => (cash,empty)
     | 2 => (moved,spare)
     | 3 => (mk 7 0 0,mk 8 0 0)
@@ -64,7 +67,12 @@ def fixture (name : String) (price := 2000000) (conf := 100) (slot := 400000000)
   let lot := if asset == 0 then lotMessage right.salt sold received else lotMessage right.salt received sold
   let state := fun a b => sha256 (stateMessage vault a b)
   let fillCtx := frame #[sk 10,state 10000000 22000000,state (10000000+sold) (22000000-received)]
+  let auth := sha256 (frame #[tag TAG_CANCEL_PK,sk 18,sk 14])
   let ctx := if !preimage.isEmpty then preimage.extract 64 preimage.size
+    else if name == "create-delegated" then frame #[sk 14,auth,refund.1.cm d,refund.2.cm d]
+    else if name == "cancel-delegated" then frame #[sk 14,left.cm d,le 0 16,auth]
+    else if dex then frame #[sk 14,left.cm d,le 0 16,sk 10,sha256 lot,"SPLFDEX1".toUTF8,
+      le sold 8,le received 8,le terms.expiry 8,tag 9,tag 6,le 0 6]
     else if action == 5 || action == 6 || action == 7 then
       frame #[sk 14,left.cm d,le 0 16,(if action == 7 then sha256 lot else if action == 5 then fillCtx else ByteArray.empty)]
     else if action == 8 then frame #[sk 10,state 10000000 22000000,state 11000000 20000000,le 0 8]
@@ -72,10 +80,10 @@ def fixture (name : String) (price := 2000000) (conf := 100) (slot := 400000000)
     else if action == 10 then frame #[sk 10,state sold sold,state 0 sold,le win 8]
     else stream (sk 11) (contextLength action)
   let w : Witness := ⟨pool,ctx,l,r,out0,out1,terms,opening,sold,received,0,
-    if action == 5 then le 10000000 8 ++ le 22000000 8 else ByteArray.empty,(none,none)⟩
+    if dex then le 0 16 else if action == 5 then le 10000000 8 ++ le 22000000 8 else ByteArray.empty,(none,none)⟩
   let s : SpliffStatement := {
     action, asset, branch, domain := sha256 (frame #[pool,ctx])
-    anchor := if action == 1 then emptyRoot 7 else root
+    anchor := if action == 1 then emptyRoot SPLIFF_TREE_DEPTH else root
     nf0 := l.nf d, nf1 := r.nf d, cm0 := out0.cm d, cm1 := out1.cm d
     policyCommit := if action ≥ 4 && action ≤ 7 then terms.commit opening else zero32
     amountIn := if action == 1 then 1000000 else 0
@@ -117,16 +125,16 @@ def selfTest : IO Unit := do
   for i in [:2*SPLIFF_Z_MAX+1] do
     let d := Int.ofNat i - SPLIFF_Z_MAX
     check (recombine (digits15 d 4) == d) "four-digit folding range"
-  for a in [-1073741624,-8128,0,8128,1073741624] do
+  for a in [-1073741624,-16256,0,16256,1073741624] do
     check (recombine (digits15 a 8) == a) "balanced digits"
-  for name in ["deposit","transfer","withdraw","limit","oco0","oco1","dca","cross"] ++ PerpFixtures.names ++ PropFixtures.names do
+  for name in ["deposit","transfer","withdraw","limit","oco0","oco1","dca","cross","external","create-delegated","cancel-delegated"] ++ PerpFixtures.names ++ PropFixtures.names do
     let (s,w) ← IO.ofExcept (fixture name)
     let some parsed := Witness.decode w.encode | throw (IO.userError "witness codec")
     check (parsed.encode == w.encode && checkWitness s parsed) "witness round trip"
     let started ← IO.monoMsNow
     let p ← proveWithSeed s w (seedFor s)
     check (verifySpliff s.encode p) name
-    IO.println s!"  [Tested] {name} bytes={p.size} reference proof and checks {(← IO.monoMsNow)-started} ms"
+    IO.println s!"  [OK] {name} bytes={p.size} reference proof and checks {(← IO.monoMsNow)-started} ms"
     if name == "transfer" then
       -- Recommit the edited note so that conservation is the rejecting predicate.
       for n in [{w.out0 with asset := 1}, {w.out0 with value := w.out0.value+1}] do
@@ -134,7 +142,7 @@ def selfTest : IO Unit := do
         check (changed.valid && !checkWitness changed {w with out0 := n}) "unbalanced transfer"
     if name == "limit" then
       check (Sha256.hex (sha256 p) ==
-        "5ea318a8a42ccb259b8b3a5c63129afe06ed55f63aab5f1683e4eb9c38cee1ae") "Limit transcript vector"
+        "f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07") "Limit transcript vector"
       for off in [0,Wire.u1,Wire.u2,Wire.rounds,Wire.terminal,Wire.terminal+24,
           Wire.mask,Wire.leaf0,Wire.challenge,Wire.response] do
         check (!verifySpliff s.encode (p.set! off (p[off]! ^^^ 1))) s!"edited section {off}"
@@ -162,7 +170,7 @@ def selfTest : IO Unit := do
       let idx := Policy.regimeIdx s.slot s.priceE6 s.confE6
       let forged := {w.terms with allow := w.terms.allow.set! (idx/8) 0}
       check (!checkWitness {s with policyCommit := forged.commit w.opening} {w with terms := forged}) "regime"
-      check (!checkWitness {s with anchor := emptyRoot 7} w) "membership"
-  IO.println "  [Tested] SPLIFF research transcripts and private-witness refusals"
+      check (!checkWitness {s with anchor := emptyRoot SPLIFF_TREE_DEPTH} w) "membership"
+  IO.println "  [OK] SPLIFF research transcripts and private-witness refusals"
 
 end Smashies.SpliffTests

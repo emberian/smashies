@@ -7,6 +7,27 @@ open Smashies.Layout Smashies.SpliffAbi
 /-- Read-only account offsets for the integration harness. -/
 def testAbi : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("IX_ROLLOVER_TREE", IX_ROLLOVER_TREE),
+  ("ACT_CREATE_ORDER", ACT_CREATE_ORDER),
+  ("ACT_FILL_ORDER", ACT_FILL_ORDER),
+  ("ACT_CANCEL_ORDER", ACT_CANCEL_ORDER),
+  ("IX_FILL_EXTERNAL_DEX", IX_FILL_EXTERNAL_DEX),
+  ("IX_DELEGATED_CANCEL", IX_DELEGATED_CANCEL),
+  ("IX_REQUEST_EXIT", IX_REQUEST_EXIT),
+  ("IX_FORCE_EXIT", IX_FORCE_EXIT),
+  ("O_CANCEL_AUTH", O_CANCEL_AUTH),
+  ("O_REFUND0", O_REFUND0),
+  ("O_REFUND1", O_REFUND1),
+  ("MAGIC_EXIT", MAGIC_EXIT.toNat),
+  ("TAG_CANCEL_PK", TAG_CANCEL_PK.toNat),
+  ("EXIT_LEN", EXIT_LEN),
+  ("X_VAULT", X_VAULT),
+  ("X_VENUE", X_VENUE),
+  ("X_STATE", X_STATE),
+  ("X_REQUESTER", X_REQUESTER),
+  ("X_ID", X_ID),
+  ("X_REQUESTED", X_REQUESTED),
+  ("X_DEADLINE", X_DEADLINE),
+  ("EXIT_GRACE", EXIT_GRACE),
   ("MAGIC_EPOCH_ROOT", MAGIC_EPOCH_ROOT.toNat),
   ("E_VAULT", E_VAULT),
   ("E_EPOCH", E_EPOCH),
@@ -73,6 +94,11 @@ def testAbi : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("PERP_LEASE_SLOTS", PERP_LEASE_SLOTS),
   ("PERP_MM_BPS", PERP_MM_BPS),
   ("PERP_MAX_FUND_STEP", PERP_MAX_FUND_STEP),
+  ("V_DECIMALS_A", V_DECIMALS_A),
+  ("V_DECIMALS_B", V_DECIMALS_B),
+  ("MAX_STAGING_SLOTS", MAX_STAGING_SLOTS),
+  ("SPLIFF_TREE_DEPTH", SPLIFF_TREE_DEPTH),
+  ("SPLIFF_TREE_CAPACITY", SPLIFF_TREE_CAPACITY),
   ("V_FRONTIER", V_FRONTIER),
   ("V_HISTORY", V_HISTORY),
   ("VAULT_DATA_LEN", VAULT_DATA_LEN),
@@ -147,12 +173,32 @@ def testAbi : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("SCRATCH_LEN", Smashies.SpliffPages.scratchLen),
   ("PROOF_LEN", Smashies.SpliffPages.proofLen)]
 
+/-- Independent sBPF test counterparty. Only emitted on explicit request
+    by the integration harness. Its PDA owns the test buy inventory. -/
+private def fixtureRouter : Except String ByteArray :=
+  open Smashies.Sbpf Smashies.Stm Smashies.Custody Smashies.AccountWalk in
+  let swap := Stm.all [
+    walkAccountsStm, count 4, size 8, fixedKey (acctKeyAddr 3) tokenId,
+    save 13056 (.lit (strToU64LE "test-dex")), seed 0 (ptr 13056) 8, derive 0 1,
+    cAccount 0 1 true false, cAccount 1 2 true false, cAccount 2 0 false true,
+    .storeHeap .b1 payload.toUInt16 3, save (payload+1) (ix 0), invoke 3 3 9 2]
+  assembleChecked [compileEntryFunction swap] (Smashies.Spliff.le 0 8)
+
 def main (args : List String) : IO UInt32 := do
+  if let ["router-fixture", path] := args then
+    IO.FS.writeBinFile path (← IO.ofExcept fixtureRouter)
+    return 0
   if let ["prepare-turn", dir] := args then
     Smashies.TurnFixture.prepare dir
     return 0
   if let ["check-adjoint", dir] := args then
     Smashies.TurnFixture.checkAdjoint dir
+    return 0
+  if let ["check-fill", input, side, sold, received] := args then
+    let some x := sold.toNat? | throw (IO.userError "invalid debit")
+    let some y := received.toNat? | throw (IO.userError "invalid credit")
+    unless side == "0" || side == "1" do throw (IO.userError "invalid side")
+    IO.ofExcept (Smashies.CheckTurn.check (← IO.FS.readBinFile input) (some (side == "1",x,y)))
     return 0
   if let ["check-turn", input] := args then
     let bytes ← IO.FS.readBinFile input

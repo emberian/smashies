@@ -4,9 +4,9 @@ import Smashies.Spliff.SpliffProofs
 import Smashies.System.ProtocolProgress
 
 /-! Permissionless epoch-tree rollover and immutable historical Merkle root anchors.
-`V_OFF_LEAF_COUNT` bit-packs `(epochIdx <<< 16) ||| activeLeafCount` inside the
-existing 8-byte word without altering `VAULT_DATA_LEN = 3328` or Epoch 0 values.
-Once an active 7-level 4-ary tree reaches `16,384` leaves, anyone can invoke
+`V_OFF_LEAF_COUNT` bit-packs `(epochIdx <<< 34) ||| activeLeafCount` inside the
+existing 8-byte word without altering `VAULT_DATA_LEN = 4488` or Epoch 0 values.
+Once an active 16-level 4-ary tree reaches `4,294,967,296` leaves, anyone can invoke
 `IX_ROLLOVER_TREE` to seal the completed root into an immutable `SPLFEPC1` PDA
 and reset the active frontier for the next epoch. -/
 namespace Smashies.EpochRollover
@@ -16,7 +16,7 @@ open Smashies.Spliff Smashies.ProgramProofs
 
 /-! ## On-chain layout and permanent discriminator immutability -/
 
-def MAX_EPOCH_IDX : Nat := 0xffffffffffff
+def MAX_EPOCH_IDX : Nat := 1073741823
 
 def parameters : List (String × Nat) := [
   ("IX_ROLLOVER_TREE", IX_ROLLOVER_TREE),
@@ -40,7 +40,7 @@ theorem epoch_root_layout_exact :
     MAGIC_EPOCH_ROOT = 0x31435045464c5053 ∧
     E_VAULT = 8 ∧ E_VAULT + 32 = E_EPOCH ∧
     E_EPOCH + 8 = E_ROOT ∧ E_ROOT + 32 = EPOCH_ROOT_LEN ∧
-    EPOCH_ROOT_LEN = 80 ∧ MAX_EPOCH_IDX = 281474976710655 ∧
+    EPOCH_ROOT_LEN = 80 ∧ MAX_EPOCH_IDX = 1073741823 ∧
     MAGIC_EPOCH_ROOT ∉
       [0, MAGIC_VAULT_U64, MAGIC_ORDER_U64, MAGIC_NULLIFIER_U64,
        MAGIC_SCRATCH_U64, MAGIC_RECEIPT, MAGIC_POOL, MAGIC_MARKET,
@@ -52,7 +52,7 @@ theorem epoch_root_immutable_forever :
 
 theorem rollover_handler_wired_in_program :
     Smashies.Program.handlers[IX_ROLLOVER_TREE - 1]? = some Smashies.Roots.rolloverTree ∧
-    Smashies.SpliffVerifierAsm.appendIndex = 27 :=
+    Smashies.SpliffVerifierAsm.appendIndex = 31 :=
   ⟨rfl, rfl⟩
 
 /-! ## Sealed `SPLFEPC1` world projection and whole-chain persistence -/
@@ -160,16 +160,16 @@ theorem epoch_root_unique_across_life
   exact ⟨p₁.2.2.1.symm.trans p₂.2.2.1, p₁.2.2.2.1.symm.trans p₂.2.2.2.1,
     p₁.2.2.2.2.symm.trans p₂.2.2.2.2⟩
 
-/-! ## Exact 64-bit `(epochIdx <<< 16) ||| activeLeafCount` bit-packing algebra -/
+/-! ## Exact 64-bit `(epochIdx <<< 34) ||| activeLeafCount` bit-packing algebra -/
 
 def packEpochLeaf (epochIdx active : UInt64) : UInt64 :=
-  (epochIdx <<< 16) ||| (active &&& 0xffff)
+  (epochIdx <<< 34) ||| (active &&& 0x3ffffffff)
 
 def unpackActiveLeaf (word : UInt64) : UInt64 :=
-  word &&& 0xffff
+  word &&& 0x3ffffffff
 
 def unpackEpochIdx (word : UInt64) : UInt64 :=
-  word >>> 16
+  word >>> 34
 
 def totalNotesCommitted (word : UInt64) : Nat :=
   (unpackEpochIdx word).toNat * SPLIFF_TREE_CAPACITY + (unpackActiveLeaf word).toNat
@@ -182,10 +182,10 @@ def canRollover (word : UInt64) : Bool :=
   unpackEpochIdx word < MAX_EPOCH_IDX.toUInt64
 
 def rolloverWord (word : UInt64) : UInt64 :=
-  (unpackEpochIdx word + 1) <<< 16
+  (unpackEpochIdx word + 1) <<< 34
 
-private theorem nat_and_65535 (n : Nat) : n &&& 65535 = n % 65536 := by
-  simpa using Nat.and_two_pow_sub_one_eq_mod n 16
+private theorem nat_and_17179869183 (n : Nat) : n &&& 17179869183 = n % 17179869184 := by
+  simpa using Nat.and_two_pow_sub_one_eq_mod n 34
 
 private theorem nat_and_63 (n : Nat) : n &&& 63 = n % 64 := by
   simpa using Nat.and_two_pow_sub_one_eq_mod n 6
@@ -221,16 +221,16 @@ private theorem nat_shl_or_eq_add : ∀ (k x y : Nat), y < 2^k →
         hdivL, hdivSum, ← ih, Nat.testBit_or]
 
 private theorem unpackActiveLeaf_toNat (word : UInt64) :
-    (unpackActiveLeaf word).toNat = word.toNat % 65536 := by
-  change (word &&& 0xffff).toNat = word.toNat % 65536
+    (unpackActiveLeaf word).toNat = word.toNat % 17179869184 := by
+  change (word &&& 0x3ffffffff).toNat = word.toNat % 17179869184
   rw [UInt64.toNat_and]
-  exact nat_and_65535 word.toNat
+  exact nat_and_17179869183 word.toNat
 
 private theorem unpackEpochIdx_toNat (word : UInt64) :
-    (unpackEpochIdx word).toNat = word.toNat / 65536 := by
-  change (word >>> 16).toNat = word.toNat / 65536
+    (unpackEpochIdx word).toNat = word.toNat / 17179869184 := by
+  change (word >>> 34).toNat = word.toNat / 17179869184
   rw [UInt64.toNat_shiftRight]
-  change word.toNat >>> 16 = word.toNat / 65536
+  change word.toNat >>> 34 = word.toNat / 17179869184
   rw [Nat.shiftRight_eq_div_pow]
 
 theorem canAppendPair_iff (word : UInt64) :
@@ -281,7 +281,7 @@ theorem epoch_zero_backward_compatible (active : UInt64)
     unpackEpochIdx active = 0 ∧
     unpackActiveLeaf active = active ∧
     totalNotesCommitted active = active.toNat := by
-  have hlt : active.toNat < 65536 := by
+  have hlt : active.toNat < 17179869184 := by
     simp only [SPLIFF_TREE_CAPACITY, SPLIFF_TREE_ARITY, SPLIFF_TREE_DEPTH] at h
     omega
   have ha : unpackActiveLeaf active = active := by
@@ -292,7 +292,7 @@ theorem epoch_zero_backward_compatible (active : UInt64)
     rw [unpackEpochIdx_toNat, Nat.div_eq_of_lt hlt]
     rfl
   have hp : packEpochLeaf 0 active = active := by
-    change ((0 : UInt64) <<< 16) ||| unpackActiveLeaf active = active
+    change ((0 : UInt64) <<< 34) ||| unpackActiveLeaf active = active
     rw [ha]
     apply UInt64.toNat_inj.mp
     simp
@@ -300,17 +300,17 @@ theorem epoch_zero_backward_compatible (active : UInt64)
   simp [totalNotesCommitted, he, ha]
 
 theorem pack_unpack_roundtrip (epoch active : UInt64)
-    (hep : epoch.toNat ≤ MAX_EPOCH_IDX) (hact : active.toNat < 65536) :
+    (hep : epoch.toNat ≤ MAX_EPOCH_IDX) (hact : active.toNat < 17179869184) :
     unpackEpochIdx (packEpochLeaf epoch active) = epoch ∧
     unpackActiveLeaf (packEpochLeaf epoch active) = active := by
-  have hpack : (packEpochLeaf epoch active).toNat = epoch.toNat * 65536 + active.toNat := by
+  have hpack : (packEpochLeaf epoch active).toNat = epoch.toNat * 17179869184 + active.toNat := by
     unfold packEpochLeaf
     rw [UInt64.toNat_or, UInt64.toNat_shiftLeft, UInt64.toNat_and]
-    change ((epoch.toNat <<< 16) % 2^64) ||| (active.toNat &&& 65535) = _
-    rw [Nat.shiftLeft_eq, show (2 : Nat)^16 = 65536 from rfl,
+    change ((epoch.toNat <<< 34) % 2^64) ||| (active.toNat &&& 17179869183) = _
+    rw [Nat.shiftLeft_eq, show (2 : Nat)^34 = 17179869184 from rfl,
       Nat.mod_eq_of_lt (by simp only [MAX_EPOCH_IDX] at hep; omega),
-      nat_and_65535, Nat.mod_eq_of_lt hact]
-    simpa using nat_shl_or_eq_add 16 epoch.toNat active.toNat hact
+      nat_and_17179869183, Nat.mod_eq_of_lt hact]
+    simpa using nat_shl_or_eq_add 34 epoch.toNat active.toNat hact
   constructor
   · apply UInt64.toNat_inj.mp
     rw [unpackEpochIdx_toNat, hpack]
@@ -320,9 +320,9 @@ theorem pack_unpack_roundtrip (epoch active : UInt64)
     omega
 
 theorem packEpochLeaf_masks_active :
-    packEpochLeaf 1 0x10002 = 0x10002 ∧
-    unpackEpochIdx (packEpochLeaf 1 0x10002) = 1 ∧
-    unpackActiveLeaf (packEpochLeaf 1 0x10002) = 2 := by decide
+    packEpochLeaf 1 0x400000002 = 0x400000002 ∧
+    unpackEpochIdx (packEpochLeaf 1 0x400000002) = 1 ∧
+    unpackActiveLeaf (packEpochLeaf 1 0x400000002) = 2 := by decide
 
 theorem packed_append_pair_step_exact (word : UInt64) (ok : canAppendPair word = true) :
     unpackEpochIdx (word + 2) = unpackEpochIdx word ∧
@@ -331,7 +331,7 @@ theorem packed_append_pair_step_exact (word : UInt64) (ok : canAppendPair word =
     (((word + 2) >>> 1) &&& (63 : UInt64)) = (((unpackActiveLeaf word + 2) >>> 1) &&& (63 : UInt64)) ∧
     totalNotesCommitted (word + 2) = totalNotesCommitted word + 2 := by
   obtain ⟨heven, hle⟩ := (canAppendPair_iff word).mp ok
-  have hmod : word.toNat % 65536 ≤ 16382 := by
+  have hmod : word.toNat % 17179869184 ≤ 4294967294 := by
     simpa [unpackActiveLeaf_toNat, SPLIFF_TREE_CAPACITY, SPLIFF_TREE_ARITY, SPLIFF_TREE_DEPTH] using hle
   have hw := word.toNat_lt
   have hadd : (word + 2).toNat = word.toNat + 2 := by
@@ -339,9 +339,9 @@ theorem packed_append_pair_step_exact (word : UInt64) (ok : canAppendPair word =
     change (word.toNat + 2) % 2^64 = word.toNat + 2
     apply Nat.mod_eq_of_lt
     omega
-  have hactAdd : (unpackActiveLeaf word + 2).toNat = word.toNat % 65536 + 2 := by
+  have hactAdd : (unpackActiveLeaf word + 2).toNat = word.toNat % 17179869184 + 2 := by
     rw [UInt64.toNat_add, unpackActiveLeaf_toNat]
-    change (word.toNat % 65536 + 2) % 2^64 = word.toNat % 65536 + 2
+    change (word.toNat % 17179869184 + 2) % 2^64 = word.toNat % 17179869184 + 2
     apply Nat.mod_eq_of_lt
     omega
   have hepEq : unpackEpochIdx (word + 2) = unpackEpochIdx word := by
@@ -358,9 +358,9 @@ theorem packed_append_pair_step_exact (word : UInt64) (ok : canAppendPair word =
     change (((word + 2).toNat >>> 1) &&& 63) = (((unpackActiveLeaf word + 2).toNat >>> 1) &&& 63)
     rw [nat_and_63, nat_and_63, Nat.shiftRight_eq_div_pow, Nat.shiftRight_eq_div_pow,
       hadd, hactAdd]
-    change ((word.toNat + 2) / 2) % 64 = ((word.toNat % 65536 + 2) / 2) % 64
-    have hsplit : word.toNat = 65536 * (word.toNat / 65536) + word.toNat % 65536 :=
-      (Nat.div_add_mod word.toNat 65536).symm
+    change ((word.toNat + 2) / 2) % 64 = ((word.toNat % 17179869184 + 2) / 2) % 64
+    have hsplit : word.toNat = 17179869184 * (word.toNat / 17179869184) + word.toNat % 17179869184 :=
+      (Nat.div_add_mod word.toNat 17179869184).symm
     omega
   refine ⟨hepEq, hactEq, ?_, hringEq, ?_⟩
   · rw [hactEq, hactAdd]
@@ -391,11 +391,11 @@ theorem packed_rollover_step_exact (word : UInt64) (ok : canRollover word = true
     simp
   obtain ⟨hepOut, hactOut⟩ := pack_unpack_roundtrip (unpackEpochIdx word + 1) 0 hbound (by decide)
   rw [← hpackEq] at hepOut hactOut
-  have hrollNat : (rolloverWord word).toNat = ((unpackEpochIdx word).toNat + 1) * 65536 := by
+  have hrollNat : (rolloverWord word).toNat = ((unpackEpochIdx word).toNat + 1) * 17179869184 := by
     unfold rolloverWord
     rw [UInt64.toNat_shiftLeft, hep1]
-    change ((((unpackEpochIdx word).toNat + 1) <<< 16) % 2^64) = _
-    rw [Nat.shiftLeft_eq, show (2 : Nat)^16 = 65536 from rfl]
+    change ((((unpackEpochIdx word).toNat + 1) <<< 34) % 2^64) = _
+    rw [Nat.shiftLeft_eq, show (2 : Nat)^34 = 17179869184 from rfl]
     apply Nat.mod_eq_of_lt
     simp only [MAX_EPOCH_IDX] at hlt
     omega
@@ -410,11 +410,11 @@ theorem packed_rollover_step_exact (word : UInt64) (ok : canRollover word = true
   have hz : (unpackActiveLeaf (rolloverWord word)).toNat = 0 := by rw [hactOut]; rfl
   simp only [totalNotesCommitted, hepOut, hep1, hz, hfull, Nat.add_mul, Nat.one_mul, Nat.add_zero]
 
-theorem forest_capacity_unbounded_u48 :
+theorem forest_capacity_u30 :
     (MAX_EPOCH_IDX + 1) * SPLIFF_TREE_CAPACITY = 4611686018427387904 ∧
-    canRollover 16384 = true ∧
-    rolloverWord 16384 = 65536 ∧
-    canRollover (packEpochLeaf (MAX_EPOCH_IDX.toUInt64) 16384) = false := by
+    canRollover 4294967296 = true ∧
+    rolloverWord 4294967296 = 17179869184 ∧
+    canRollover (packEpochLeaf (MAX_EPOCH_IDX.toUInt64) 4294967296) = false := by
   decide +kernel
 
 /-! ## Fresh empty-tree Merkle progression at `activeLeafCount = 0` -/
@@ -692,7 +692,7 @@ theorem init_guest_matches_empty_forest
   cases hget
 
 /-- Producer constructing `GuestMatchesForestVault` for an arbitrary active
-Epoch-0 tree (`word = leaves.size.toUInt64 ≤ 16,384`) whose latest root is at
+Epoch-0 tree (`word = leaves.size.toUInt64 ≤ 4,294,967,296`) whose latest root is at
 `ProtocolProgress.historyHead leaves.size`. -/
 theorem epoch_zero_guest_matches_forest
     (id vaultKey : Pubkey) (W : World) (epochPda : Nat → Pubkey)
@@ -802,33 +802,33 @@ fresh-frontier Merkle progression, immutable `SPLFEPC1` decoding and refusals,
 withdrawal boundary in `ProtocolProgress`. -/
 theorem epoch_rollover_nonvacuity_example :
     (packEpochLeaf 0 4 = 4 ∧ unpackEpochIdx 4 = 0 ∧ unpackActiveLeaf 4 = 4) ∧
-    (unpackEpochIdx (packEpochLeaf 7 16382 + 2) = 7 ∧
-     unpackActiveLeaf (packEpochLeaf 7 16382 + 2) = 16384 ∧
-     canRollover (packEpochLeaf 7 16382 + 2) = true ∧
-     canAppendPair (rolloverWord (packEpochLeaf 7 16382 + 2)) = true) ∧
+    (unpackEpochIdx (packEpochLeaf 7 4294967294 + 2) = 7 ∧
+     unpackActiveLeaf (packEpochLeaf 7 4294967294 + 2) = 4294967296 ∧
+     canRollover (packEpochLeaf 7 4294967294 + 2) = true ∧
+     canAppendPair (rolloverWord (packEpochLeaf 7 4294967294 + 2)) = true) ∧
     (∃ root path,
       Tree.appendPairPure Tree.emptyFrontier 0 zero32 zero32 = some (root, path) ∧
       Tree.authenticate zero32 0 path = root ∧
       Tree.authenticate zero32 1 path = root) ∧
     (∃ (U : World) (s : ProtocolProgress.FixedTreeVault)
        (n : ProtocolProgress.LiveNoteRecord) (t : ProtocolProgress.ForestVault),
-      s.leafCount = 16384 ∧
+      s.leafCount = 4294967296 ∧
       ProtocolProgress.Terminal ProtocolProgress.FixedTreeVaultSys s ∧
       SealedEpochRoot sampleId U samplePda0 sampleVault 0 s.activeRoot ∧
       (let nextRing : Fin SPLIFF_ROOT_HISTORY → ByteArray := fun _ =>
         ProtocolProgress.currentTreeRoot #[] SPLIFF_TREE_DEPTH
-       GuestMatchesForestVault sampleId sampleVault U (rolloverWord 16384) nextRing
+       GuestMatchesForestVault sampleId sampleVault U (rolloverWord 4294967296) nextRing
          (fun _ => samplePda0) (ProtocolProgress.rolloverEpoch s.toForestVault)) ∧
       ProtocolProgress.ForestVaultSys.step () (ProtocolProgress.rolloverEpoch s.toForestVault)
         (.withdraw n) (some (ASSET_MINT_A, 1)) t ∧
       t.liveNotes = []) := by
   have h0 := epoch_zero_backward_compatible 4 (by decide)
-  have w7 : canAppendPair (packEpochLeaf 7 16382) = true := by decide
-  have hstep := packed_append_pair_step_exact (packEpochLeaf 7 16382) w7
-  have hep7 := (pack_unpack_roundtrip 7 16382 (by decide) (by decide)).1
-  have hact7 := (pack_unpack_roundtrip 7 16382 (by decide) (by decide)).2
-  have hrollOk : canRollover (packEpochLeaf 7 16382 + 2) = true := by decide
-  have hroll := packed_rollover_step_exact (packEpochLeaf 7 16382 + 2) hrollOk
+  have w7 : canAppendPair (packEpochLeaf 7 4294967294) = true := by decide
+  have hstep := packed_append_pair_step_exact (packEpochLeaf 7 4294967294) w7
+  have hep7 := (pack_unpack_roundtrip 7 4294967294 (by decide) (by decide)).1
+  have hact7 := (pack_unpack_roundtrip 7 4294967294 (by decide) (by decide)).2
+  have hrollOk : canRollover (packEpochLeaf 7 4294967294 + 2) = true := by decide
+  have hroll := packed_rollover_step_exact (packEpochLeaf 7 4294967294 + 2) hrollOk
   obtain ⟨root, path, _, hpure, ha0, ha1⟩ :=
     post_rollover_first_pair_authenticates Tree.emptyFrontier zero32 zero32
       (by simp [Tree.emptyFrontier]) rfl rfl
@@ -858,9 +858,9 @@ theorem epoch_rollover_nonvacuity_example :
     List.eq_nil_of_length_eq_zero (s.inv.archive.trans s.first)
   have hrelRaw := epoch_zero_guest_matches_forest sampleId sampleVault (mkSealedWorld fv.activeRoot)
     (fun _ => samplePda0) fv s.first harchEmpty s.inv.bound
-  have hfvFull : fv.activeLeafCount = 16384 := hfull
+  have hfvFull : fv.activeLeafCount = 4294967296 := hfull
   have hrel0 : GuestMatchesForestVault sampleId sampleVault (mkSealedWorld fv.activeRoot)
-      16384 (fun i => if i = ProtocolProgress.historyHead fv.activeLeafCount
+      4294967296 (fun i => if i = ProtocolProgress.historyHead fv.activeLeafCount
         then fv.activeRoot else zero32) (fun _ => samplePda0) fv := by
     refine ⟨hrelRaw.epoch_eq.trans ?_, hrelRaw.active_eq.trans ?_,
       hrelRaw.epoch_bound, hrelRaw.active_ring, hrelRaw.sealed_archive⟩
@@ -873,15 +873,15 @@ theorem epoch_rollover_nonvacuity_example :
       fv.curEpoch.toUInt64 fv.activeRoot := by
     rw [hcurU64]
     exact hseal0
-  have hcan16384 : canRollover 16384 = true := by decide
+  have hcan4294967296 : canRollover 4294967296 = true := by decide
   have hconst {α β : Type} (x : β) (a : α) : (fun _ => x) a = x := rfl
   have hringReset := hconst (ProtocolProgress.currentTreeRoot #[] SPLIFF_TREE_DEPTH)
     (⟨0, by decide⟩ : Fin SPLIFF_ROOT_HISTORY)
   have hrollStep := @guest_rollover_step_matches_forest sampleId sampleVault
-    (mkSealedWorld fv.activeRoot) (mkSealedWorld fv.activeRoot) 16384
+    (mkSealedWorld fv.activeRoot) (mkSealedWorld fv.activeRoot) 4294967296
     (fun i => if i = ProtocolProgress.historyHead fv.activeLeafCount then fv.activeRoot else zero32)
     (fun _ => ProtocolProgress.currentTreeRoot #[] SPLIFF_TREE_DEPTH)
-    (fun _ => samplePda0) fv hrel0 s.inv hcan16384
+    (fun _ => samplePda0) fv hrel0 s.inv hcan4294967296
     (fun e he => by change e < s.curEpoch at he; rw [s.first] at he; cases he)
     hsealCur hringReset
   have _ := guest_forest_live_note_anchor_accepted hrollStep.2.2.2 hrollStep.2.1

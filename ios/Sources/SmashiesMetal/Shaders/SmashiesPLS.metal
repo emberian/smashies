@@ -17,6 +17,24 @@ constant uint32_t PIR_RADIUS = 4194303u;  // floor(PIR_DELTA / 2)
 constant uint32_t STEALTH_EDGE = 536870812u; // floor((P_LS - 1) / 4) = P_LS >> 2
 constant uint32_t REV3[8] = {0u, 4u, 2u, 6u, 1u, 5u, 3u, 7u};
 
+// One invocation per row. A bit selects all 14 signed weights with a
+// mask. Each sum lies in [-16256, 16256] even with all 128 columns set.
+kernel void pls_fold_rows(
+    device const uint4* rows [[buffer(0)]],
+    device const int* weights [[buffer(1)]],
+    device short* out [[buffer(2)]],
+    constant uint& scheduled [[buffer(3)]],
+    uint row [[thread_position_in_grid]])
+{
+    uint4 bits = rows[row];
+    int sums[14] = {};
+    for (uint col = 0; col < scheduled; ++col) {
+        int mask = -int((bits[col >> 5] >> (col & 31u)) & 1u);
+        for (uint j = 0; j < 14; ++j) sums[j] += weights[14 * col + j] & mask;
+    }
+    for (uint j = 0; j < 14; ++j) out[14 * row + j] = short(sums[j]);
+}
+
 inline uint32_t pls_canon(uint32_t x) {
     return x >= P_LS ? (x - P_LS) : x;
 }
@@ -272,10 +290,10 @@ kernel void pls_epoch_pir_inner(
 }
 
 // ---------------------------------------------------------------------------
-// 4b. EpochPIR fused 704 x 256 negacyclic Toeplitz evaluation + byte decode
+// 4b. EpochPIR fused 1568 x 256 negacyclic Toeplitz evaluation + byte decode
 // ---------------------------------------------------------------------------
 // Evaluates both the online query inner product and the client negacyclic-rotated
-// hint inner product for all 704 shard byte rows in parallel, subtracts v[row, rot],
+// hint inner product for all 1568 shard byte rows in parallel, subtracts v[row, rot],
 // and decodes each recovered shard byte via floor(((phase + delta/2) mod P_LS) / delta).
 kernel void pls_epoch_pir_batch(
     device const int32_t* dbRows [[buffer(0)]],    // rowCount * 256 (0..255)

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Single-source protocol constants mirrored verbatim from `lean/Smashies/SpliffAbi.lean`
+// Single-source protocol constants mirrored verbatim from `lean/Smashies/Spliff/SpliffAbi.lean`
 // and the opening, layout and keeper lease definitions.
 
 import Foundation
@@ -18,13 +18,13 @@ public enum SpliffConstants {
     public static let fp3Nonresidue: UInt64 = 5
 
     // MARK: - Circuit & Positive-Cone Dimensions
-    public static let spliffK: Int = 64
+    public static let spliffK: Int = 128
     public static let spliffM: Int = 32_768
     public static let shaRows: Int = 27_648
     public static let arithRows: Int = 5_120
     public static let spliffTau: Int = 14
     public static let alphaMax: Int = 127
-    public static let zMax: Int = 8_128
+    public static let zMax: Int = 16_256
     public static let bin1Rows: Int = 256
     public static let maxConeL1: Int = 14
 
@@ -49,12 +49,12 @@ public enum SpliffConstants {
 
     // MARK: - 4-ary SHA-256 Shielded Note Tree
     public static let treeArity: Int = 4
-    public static let treeDepth: Int = 7
-    public static let treeCapacity: Int = 16_384
+    public static let treeDepth: Int = 16
+    public static let treeCapacity: Int = 4_294_967_296
     public static let rootHistory: Int = 64
-    public static let epochPirShardBytes: Int = 32 + treeDepth * 96 // 704 bytes
+    public static let epochPirShardBytes: Int = 32 + treeDepth * 96 // 1568 bytes
     public static let epochPirRecordCount: Int = 256
-    public static let epochPirEpochBytes: Int = epochPirRecordCount * epochPirShardBytes // 180,224 bytes
+    public static let epochPirEpochBytes: Int = epochPirRecordCount * epochPirShardBytes // 401,408 bytes
 
     // MARK: - Shielded Asset Codes
     public static let assetMintA: UInt8 = 0
@@ -116,6 +116,10 @@ public enum SpliffConstants {
     public static let ixKeeperLeaseOpen: UInt8 = 23
     public static let ixKeeperLeaseClaim: UInt8 = 24
     public static let ixKeeperLeaseClose: UInt8 = 25
+    public static let ixFillExternalDex: UInt8 = 27
+    public static let ixDelegatedCancel: UInt8 = 28
+    public static let ixRequestExit: UInt8 = 29
+    public static let ixForceExit: UInt8 = 30
     public static let keeperNodeLen = 224
     public static let dreggLeaseLen = 208
     public static let minKeeperBondDregg: UInt64 = 1_000_000_000
@@ -126,10 +130,14 @@ public enum SpliffConstants {
     public static let perpMaxFundStep: UInt64 = 100
 
     // MARK: - SPLF Wire Frame & Statement Offsets
-    public static let proofMagic: [UInt8] = [0x53, 0x50, 0x4c, 0x46, 0x02] // "SPLF\x02"
-    public static let proofVersion: UInt8 = 2
+    public static let proofMagic: [UInt8] = [0x53, 0x50, 0x4c, 0x46, 0x00]
     public static let statementBytes: Int = 288
     public static let maxProofBytes: Int = 65_536
+
+    public static let spendBytes = 73 + 32 + 4 + treeDepth * 128
+    public static let witnessPrefixBytes = 64 + 2 * spendBytes + 2 * 73 + 185 + 32 + 24
+    public static let scratchLen = 41_216
+    public static let scratchRentEstimate: UInt64 = UInt64(scratchLen + 128) * 6_960
 
     public static let wireU1: Int = 8
     public static let wireU2: Int = 6_952

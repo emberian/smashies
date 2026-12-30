@@ -41,7 +41,7 @@
         <code id="anchor"></code></div>
       </article>
       <article>
-        <div class="spread"><h2>Commitment tree</h2><span class="counter">Depth 7</span></div>
+        <div class="spread"><h2>Commitment tree</h2><span class="counter">Depth 16 · 4.29B notes</span></div>
         <svg class="tree" viewBox="0 0 344 102" role="img" aria-label="Four child nodes per parent node">
           <path d="M172 11V30M43 54V30H301V54M129 54V30M215 54V30"/>
           <g id="branches"></g>
@@ -75,7 +75,7 @@
         <output id="dropStatus" role="status"></output>
         <label>Saved in this vault<select id="dropSelect"></select></label>
         <details id="attachOpening"><summary>Match a payment to its Merkle path</summary>
-          <p>For payments, the delivery holds the note salt. Obtain the opening independently. The JSON file needs base58 program and vault, asset (0 or 1), raw value, index, hex anchor and 21 hex siblings. Include the hex commitment (cm) to save it before the link arrives.</p>
+          <p>For payments, the delivery holds the note salt. Obtain the opening independently. The JSON file needs base58 program and vault, asset (0 or 1), raw value, index, hex anchor and 48 hex siblings. Include the hex commitment (cm) to save it before the link arrives.</p>
           <label>Note opening · JSON<input type="file" id="dropOpening" accept=".json"></label>
           <div class="actions"><button id="matchDrop">Check opening</button>
             <button id="queueOpening">Save for incoming link</button></div>
@@ -104,7 +104,7 @@
           <button id="refreshWallet" hidden>Refresh SOL</button><button id="disconnectWallet" hidden>Disconnect</button></div>
         <output id="walletAddress"></output><output id="walletStatus" role="status"></output>
         <div class="info"><b>Refundable scratch balance</b>
-          <p id="rentComparison"></p>Estimates use 6,960 lamports per byte. The current guest requires the full account. Review the RPC quote before signing.</div>
+          <p id="rentComparison"></p>Settlement or abort returns the scratch balance. The estimate includes 128 bytes of account overhead. Review the RPC quote before signing.</div>
         <label>Verified program address<input id="deployedProgram" placeholder="Base58 program ID" spellcheck="false"></label>
         <label>Keeper relay · optional<input id="keeperUrl" placeholder="https://…/relay" autocomplete="off"></label>
         <p class="help">Only explicit actions contact the wallet, RPC or keeper. Relay requests expose the public statement and proof. Acceptance queues a job. Sponsorship requires a keeper with your route and quote.</p>
@@ -196,7 +196,7 @@
     <article class="exports" id="exports" hidden>
       <div class="spread"><h2>Proof &amp; handoff</h2><div class="actions"><button id="verify">Verify again</button><button id="tamper">Test 1-byte edit</button></div></div>
       <p id="orderId"></p>
-      <p class="help">Research preview only. Verification does not yet prove the full private computation. The preview debits a simulated AMM on a local copy. Use test notes only.</p>
+      <p class="help">The prover runs the 32,768-row positive-cone circuit verified in Lean. This preview uses a local AMM simulation and test notes. A verified transcript alone cannot authorize spending.</p>
       <div class="actions"><button id="relay" class="primary"><i data-icon="down"></i>Proof only · .smashrelay</button>
         <button id="packets">Unsigned v1 packets</button><button id="delegate">Delegate · .minismash</button></div>
       <p class="help">Proof only includes the public statement and proof. The delegated opening reveals amounts, price bands and tables. Share it only with a trusted keeper.</p>
@@ -264,11 +264,11 @@
         <div class="actions"><button id="stealthSeal" disabled>Seal message</button><button id="stealthOpen" disabled>Decapsulate</button>
           <button id="stealthEdit" disabled>Test edit</button></div>
         <output id="deliveryResult"></output>
-        <p class="help">The viewing key lives only in this tab. The ring experiment makes no security-level or sender-authentication claim.</p>
+        <p class="help">The viewing key lives only in this tab. Check the sender independently and verify the note path before spending.</p>
       </article>
       <article>
         <h2><i data-icon="radar"></i> EpochPIR sync</h2>
-        <p>Query one of 256 shards. The client checks seven levels of a 4-ary path against a pinned root.</p>
+        <p>Query one of 256 shards. The client checks sixteen levels of a 4-ary path against a pinned root.</p>
         <div class="pair"><label>Shard set<select id="shardSet"><option value="notes" selected>Notes</option><option value="gaps">Sorted gaps</option><option value="file">Local file</option></select></label>
           <label>Index · 0–255<input id="shard" inputmode="numeric" value="2"></label></div>
         <div id="externalEpoch" hidden>
@@ -283,7 +283,7 @@
     <article class="exports" id="scanBench">
       <div class="spread"><h2><i data-icon="pulse"></i> Local performance</h2><span class="chip" id="scanTier">Checking compute…</span></div>
       <p>Scan synthetic announcements with a fresh viewing key. Compare GPU results with the CPU and verify three sealed messages.</p>
-      <button id="benchmark">WebGPU / SIMD benchmark &amp; 16,384-note stealth scan</button>
+      <button id="benchmark">WebGPU / SIMD stealth scan</button>
       <output id="benchmarkResult" aria-live="polite"></output>
       <p class="help">Timings include transfers and decoding. A trial result still needs a full delivery check.</p>
     </article>
@@ -295,7 +295,7 @@
         <label>First slot<input id="covFirst" inputmode="numeric" value="400000000"></label><label>Last slot<input id="covLast" inputmode="numeric" value="400216000"></label></div>
       <div class="actions"><button class="primary" id="covMake">Build &amp; check</button><button id="covProve">Prove test transfer</button></div>
       <output id="covResult"></output>
-      <p class="help">Test transfers spend a sample note on a separate fork. The host checks the secret rule. Production enforcement and observation authentication remain open.</p>
+      <p class="help">Test transfers spend a sample note on a separate fork. The local prover checks your rule against the sample price and slot. This preview uses simulated observations.</p>
     </article>
   </section>
 

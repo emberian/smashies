@@ -2215,7 +2215,7 @@ private theorem extract_fill_step {s : SpliffStatement} {w : Witness}
     w.out1.value + w.sold = w.left.note.value ∧
     (s.asset = 0 →
       w.terms.eligible s.branch s.priceE6 s.confE6 s.slot w.earliest
-        w.left.note.value w.sold w.received = true) := by
+        w.left.note.value w.sold w.received w.scaleA w.scaleB = true) := by
   unfold checkWitness at hok
   have hleft := band_l hok; have hpred := band_r hok
   have hout1_cm := beq_iff_eq.mp (band_r hleft)
@@ -2234,12 +2234,12 @@ private theorem extract_fill_step {s : SpliffStatement} {w : Witness}
       w.out1.asset == s.asset && w.out1.value + w.sold == w.left.note.value &&
       (if s.asset == 0 then
          w.terms.eligible s.branch s.priceE6 s.confE6 s.slot w.earliest
-           w.left.note.value w.sold w.received
+           w.left.note.value w.sold w.received w.scaleA w.scaleB
        else
          w.terms.permits (s.branch % 128) s.priceE6 s.confE6 s.slot && w.earliest ≤ s.slot &&
          w.received ≥ w.terms.minOut && w.sold == w.left.note.value &&
          w.left.note.value == w.terms.locked && s.branch ≤ 1 &&
-         w.sold * 1000000 * (10000 - w.terms.slipBps) ≤ w.received * s.priceE6 * 10000) := by
+         w.sold * w.scaleB * 1000000 * (10000 - w.terms.slipBps) ≤ w.received * w.scaleA * s.priceE6 * 10000) := by
     rcases hact with h5 | h7
     · unfold Witness.predicate at hpred
       rw [h5] at hpred; dsimp only [ACT_FILL_ORDER] at hpred

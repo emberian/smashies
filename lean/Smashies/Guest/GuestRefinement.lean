@@ -3,9 +3,9 @@
   Smashies.GuestRefinement
   GNU AGPL-3.0-only
 
-  Mechanized refinement of all 26 production `sBPFv3` guest handlers in `Program.handlers`
+  Mechanized refinement of all 30 production `sBPFv3` guest handlers in `Program.handlers`
   under the 64-bit `GuestMem` + `HostEnv` operational semantics `Stm.Exec`:
-  1. Static + semantic discriminator-guard & write-target safety across all 26 `Program.handlers`
+  1. Static + semantic discriminator-guard & write-target safety across all 30 `Program.handlers`
      (`program_handlers_never_mutate_spent_nullifier`), proving that no handler ever mutates or
      closes an account whose pre-state discriminator equals `MAGIC_NULLIFIER_U64` (or `MAGIC_EPOCH_ROOT`)
      and discharging `ProgramProofs.WritableChange` from `Stm.Exec` + `RuntimeCommitsTurn`.
@@ -52,7 +52,7 @@ open Smashies.ProgramProofs
 open Smashies.CheckTurn
 open Smashies.Coalgebra
 
-/-! ### 1. Static + Semantic Nullifier Finality Across All 26 `Program.handlers` -/
+/-! ### 1. Static + Semantic Nullifier Finality Across All 30 `Program.handlers` -/
 
 /-- Exact syntactic account-pointer recognizer (`acctPtr i`). -/
 def acctPtrIdx? : Expr → Option Nat
@@ -324,7 +324,7 @@ private def checkGuardedLoop : Nat → List GuardJob → UInt64 → List UInt64 
 def checkGuardedWrites (s : Stm) (initMask : UInt64 := 0) : Option UInt64 :=
   checkGuardedLoop 8192 [.stm s] initMask []
 
-/-- Every handler in `Program.handlers` (all 26 production handlers, including `DreggLease` and `rolloverTree`)
+/-- Every handler in `Program.handlers` (all 30 production handlers, including `DreggLease` and `rolloverTree`)
     passes `checkGuardedWrites` starting from `0`! -/
 def allHandlersGuarded : Bool :=
   Program.handlers.all fun h => (checkGuardedWrites h 0).isSome
@@ -704,7 +704,7 @@ def SlotNullifierSafe (id : Pubkey) (W U : World) (ms : List AccountMetaSpec) : 
     (W k).owner ≠ id ∨
     ProgramProofs.tag (record id (W k)) ∈ mutableTags
 
-/-- **[Mechanized] Nullifier Finality Across All 26 `Program.handlers`
+/-- **[Mechanized] Nullifier Finality Across All 30 `Program.handlers`
     (`program_handlers_never_mutate_spent_nullifier`)**:
     Every handler in `Program.handlers` (including `keeperRegister`, `keeperLeaseOpen`,
     `keeperLeaseClaim`, `keeperLeaseClose`, and `rolloverTree`) passes `checkGuardedWrites`,
@@ -744,6 +744,39 @@ theorem program_handlers_never_mutate_spent_nullifier
     rwa [heq]
   · intro k v ep rt hseal
     exact EpochRollover.sealed_epoch_root_step hwc k v ep rt hseal
+
+/-- The deployed dispatch table, including the append-only ticket.
+    The semantic obligations below use actual pre/post account records. -/
+theorem settlement_dispatch :
+    handlers[IX_FILL_EXTERNAL_DEX-1]? = some fillExternalDex ∧
+    handlers[IX_DELEGATED_CANCEL-1]? = some delegatedCancel ∧
+    handlers[IX_REQUEST_EXIT-1]? = some requestExit ∧
+    handlers[IX_FORCE_EXIT-1]? = some forceExit ∧ MAGIC_EXIT ∉ mutableTags :=
+  ⟨rfl,rfl,rfl,rfl,by decide⟩
+
+theorem exit_ticket_persistence {id k : Pubkey} {W U : World}
+    (writes : WritableChange id W U) (ticket : ProgramProofs.tag (record id (W k)) = MAGIC_EXIT) :
+    record id (U k) = record id (W k) := by
+  apply Classical.byContradiction
+  intro changed
+  exact settlement_dispatch.2.2.2.2 (ticket ▸ writes k changed)
+
+/-- Conditional on the committed runtime frame, guarded slots and the
+    measured deltas checked by the snapshot reader. -/
+theorem external_fill_snapshot_sound {id v : Pubkey} {derive : Derive}
+    {W U : World} {ms : List AccountMetaSpec} {os : List Nat} {bufOut : ByteArray}
+    {keys : List Pubkey} {side : Bool} {sold received : Nat}
+    (commit : RuntimeCommitsTurn id W U ms os bufOut)
+    (slots : SlotNullifierSafe id W U ms)
+    (measured : dexDeltas id derive v keys W U side sold received)
+    (prior : ∀ second, readBook id W ⟨v,second⟩ keys ≤ vault_spl_reserve id derive ⟨v,second⟩ W) :
+    WritableChange id W U ∧ ∀ second, let a : Asset := ⟨v,second⟩
+      Posting (readBook id W a keys) (vault_spl_reserve id derive a W)
+        (readBook id U a keys) (vault_spl_reserve id derive a U) ∧
+      readBook id U a keys ≤ vault_spl_reserve id derive a U := by
+  refine ⟨(program_handlers_never_mutate_spent_nullifier commit slots).2.1, fun second => ?_⟩
+  have p := (dexDeltas_posting measured second).1
+  exact ⟨p,p.backed (prior second)⟩
 
 /-! ### 2. Handler-Level SPL Reserve & Vault Liability Conservation (`funded_exec_satisfies_posting`) -/
 
@@ -1237,7 +1270,7 @@ def hasNoSmashVaSeedLoop : Nat → List Stm → Bool
 def hasNoSmashVaSeed (s : Stm) : Bool :=
   hasNoSmashVaSeedLoop 8192 [s]
 
-/-- Every handler in `Program.handlers` other than `funded false` (index `6`) and `funded true` (index `8`)
+/-- Every handler in `Program.handlers` other than `funded false` (index `6`) and the withdrawal and external fill handlers
     either contains zero `.invokeSigned` CPIs (`initVault` at index `0`) or never derives `"smash-va"`,
     and every vault-accepting non-`funded` handler preserves `V_OFF_POOL_BAL` (`keeperRegister` at index `21`
     binds `acct 1` to `KEEPER_NODE_LEN = 224 ≠ VAULT_DATA_LEN`)! -/
@@ -1245,11 +1278,13 @@ theorem non_funded_handlers_preserve_pool_bal_and_never_debit_vault :
     hasNoInvokeSigned Roots.initVault = true ∧
     preservesPoolBalAndNoVaultDebit (Roots.funded false) = false ∧
     preservesPoolBalAndNoVaultDebit (Roots.funded true) = false ∧
+    preservesPoolBalAndNoVaultDebit Mini.fillExternalDex = false ∧
     (Program.handlers.zipIdx.all fun (h, idx) =>
-      idx == 0 || idx == 6 || idx == 8 || hasNoSmashVaSeed h) = true ∧
+      idx == 0 || idx == 6 || idx == 8 || idx+1 == IX_FILL_EXTERNAL_DEX || hasNoSmashVaSeed h) = true ∧
     (Program.handlers.zipIdx.all fun (h, idx) =>
-      idx == 0 || idx == 6 || idx == 8 || idx == 21 || preservesPoolBalAndNoVaultDebit h) = true :=
-  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel⟩
+      idx == 0 || idx == 6 || idx == 8 || idx+1 == IX_FILL_EXTERNAL_DEX || idx == 21 || preservesPoolBalAndNoVaultDebit h) = true :=
+  ⟨by decide +kernel, by decide +kernel, by decide +kernel, by decide +kernel,
+    by decide +kernel, by decide +kernel⟩
 
 theorem poolBal_static_refusal_checks :
     hasNoInvokeSigned (.invokeSigned 0 0 0 0 0) = false ∧
@@ -1303,13 +1338,13 @@ theorem poolBal_static_refusal_checks :
 /-- Anchor authentication established by `Roots.anchor r` under `Stm.Exec`:
     either `S_ANCHOR` matches one of the 64 active historical roots `V_HISTORY[0..63]` of `acct 1`,
     or the trailing readonly account is a live immutable `MAGIC_EPOCH_ROOT` PDA of `acct 1` with
-    `E_EPOCH < (V_OFF_LEAF_COUNT >>> 16)` and `E_ROOT == S_ANCHOR`! -/
+    `E_EPOCH < (V_OFF_LEAF_COUNT >>> 34)` and `E_ROOT == S_ANCHOR`! -/
 def AnchorAuthenticated (id : Pubkey) (W : World) (vaultKey : Pubkey) (anchor32 : ByteArray) : Prop :=
   let vData := record id (W vaultKey)
   (∃ idx < SPLIFF_ROOT_HISTORY, sliceBytes vData (V_HISTORY + 32 * idx) 32 = anchor32) ∨
   (∃ epKey : Pubkey, ∃ epIdx : UInt64,
     EpochRollover.SealedEpochRoot id W epKey vaultKey epIdx anchor32 ∧
-    epIdx.toNat < ((readU64LE vData V_OFF_LEAF_COUNT).toNat >>> 16))
+    epIdx.toNat < ((readU64LE vData V_OFF_LEAF_COUNT).toNat >>> 34))
 
 /-- Operational contract of `Roots.ready act payer r scratch` + `Roots.settle` on a `WalkedState`,
     capturing every guard and `SYS_SOL_SHA256` / `closeAccountAndRefund` check executed by the guest

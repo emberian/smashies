@@ -35,6 +35,12 @@ public enum SolanaV1TransactionBuilder {
     public enum Key: String, CaseIterable, Sendable {
         case program, payer, vault, scratch, receipt, vk, cone, nf0, nf1, wallet, reserve, mint, authority, token
         case order, feed, venue, newState, payer2, receipt2, scratch2, nf20, nf21, order2, lot, lease, beneficiary
+        case sellReserve, buyReserve, sellDestination, buyInventory, ticket
+    }
+
+    public enum Exit: Sendable {
+        case request
+        case force(age: UInt64)
     }
 
     public struct Route: Sendable {
@@ -46,6 +52,8 @@ public enum SolanaV1TransactionBuilder {
         public var strike, maturity, nextMaturity: UInt64?
         public var sponsor: PaymasterQuote?
         public var epochRoot: Data?
+        public var exit: Exit?
+        public var orderContext, capability, lotSalt, routerData: Data?
 
         public init(keys: [Key: Data], blockhash: Data, scratchLamports: UInt64) {
             self.keys = keys
@@ -174,7 +182,7 @@ public enum SolanaV1TransactionBuilder {
         let fresh = Account(scratch.key, signer: true, write: true)
         let receipt = Account(try r.key(.receipt), write: true)
         let cone = Account(try r.key(.cone))
-        let create = try le(0) + word(r.scratchLamports) + word(1_638_680) + r.key(.program)
+        let create = try le(0) + word(r.scratchLamports) + word(UInt64(SpliffConstants.scratchLen)) + r.key(.program)
         var plan = [
             try packet(program: system.key, blockhash: r.blockhash, accounts: [payer, fresh], data: create)
         ]
@@ -208,6 +216,23 @@ public enum SolanaV1TransactionBuilder {
             return key
         }
         var accounts = try [rw(.vault), rw(.receipt)]
+        if let exit = r.exit {
+            guard a == 15, s.branch == 0, s.asset == SpliffConstants.assetPropLP, !r.initialize else {
+                throw TransportError.invalid("Exit requires a PropVault redemption")
+            }
+            accounts.append(try rw(.scratch))
+            let payload: Data
+            switch exit {
+            case .request:
+                accounts += try [ro(.venue), ro(.feed), rw(.ticket), system]
+                payload = try Data([SpliffConstants.ixRequestExit]) + successor()
+            case .force(let age):
+                accounts += try [rw(.nf0), rw(.nf1), system, rw(.venue), ro(.ticket)]
+                payload = try Data([SpliffConstants.ixForceExit]) + successor() + word(age)
+            }
+            if let epoch = r.epochRoot { accounts.append(Account(epoch)) }
+            return try tx(r, accounts, payload)
+        }
         if a == 1 || a == 3 {
             accounts += try [rw(.wallet), rw(.reserve), ro(.mint), ro(.authority), ro(.token)]
         }
@@ -225,7 +250,39 @@ public enum SolanaV1TransactionBuilder {
         if (4...7).contains(a) {
             accounts.append(try rw(.order, a == 4))
             if a == 5 || a == 7 { accounts.append(try ro(.feed)) }
-            if a == 5 {
+            if let raw = r.orderContext {
+                let ctx = Data(raw)
+                guard ctx.prefix(32) == (try r.key(.order)),
+                      try SmashiesCrypto.sha256(r.key(.program), r.key(.vault), ctx) == s.domain else {
+                    throw TransportError.invalid("Order context mismatch")
+                }
+                switch (a, ctx.count) {
+                case (4, 128):
+                    for i in [32, 64, 96] where ctx[i..<(i + 32)].allSatisfy({ $0 == 0 }) {
+                        throw TransportError.invalid("Missing refund binding")
+                    }
+                    payload += ctx.dropFirst(32)
+                case (6, 112):
+                    guard let cap = r.capability, cap.count == 32, cap.contains(where: { $0 != 0 }),
+                          try SmashiesCrypto.sha256Tagged(SpliffConstants.tagCancelPk, cap, r.key(.order)) == ctx.suffix(32)
+                    else { throw TransportError.invalid("Cancellation capability mismatch") }
+                    payload = Data([SpliffConstants.ixDelegatedCancel]) + cap
+                case (5, 184):
+                    guard r.epochRoot == nil, let salt = r.lotSalt, salt.count == 32,
+                          let data = r.routerData, !data.isEmpty, ctx[144..<152] == Data("SPLFDEX1".utf8) else {
+                        throw TransportError.invalid("Invalid router payload")
+                    }
+                    let sold = ctx.subdata(in: 152..<160)
+                    let bought = ctx.subdata(in: 160..<168)
+                    let lot = SmashiesCrypto.sha256Tagged(SpliffConstants.tagCrossLot,
+                        s.asset == 0 ? sold : bought, s.asset == 0 ? bought : sold, salt)
+                    guard lot == ctx[112..<144] else { throw TransportError.invalid("Lot mismatch") }
+                    accounts += try [rw(.sellReserve), rw(.buyReserve), ro(.authority), ro(.token),
+                                     rw(.sellDestination), rw(.buyInventory), Account(ctx.subdata(in: 80..<112))]
+                    payload = Data([SpliffConstants.ixFillExternalDex]) + ctx.suffix(40) + salt + data
+                default: throw TransportError.invalid("Unexpected order extension")
+                }
+            } else if a == 5 {
                 guard !r.initialize else { throw TransportError.invalid("Fill requires a funded pool") }
                 accounts.append(try rw(.venue))
                 payload += try successor()

@@ -445,7 +445,8 @@ def small (seed : ByteArray) (label : UInt8) : Poly :=
     let b := draw seed label i
     (b[0]!.toNat % 4 : Nat) - (b[1]!.toNat % 4 : Int)
 
-def shardSize := 32 + SPLIFF_TREE_DEPTH * 96
+def recordBytes := 32 * (1 + 3 * SPLIFF_TREE_DEPTH)
+def shardSize := recordBytes
 
 /-- Fixed-width serialization. Child offsets are reconstructed locally
 from the requested index, never chosen by the server. -/

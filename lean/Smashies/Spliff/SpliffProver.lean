@@ -113,10 +113,10 @@ private def proveTrace (s : SpliffStatement) (w : Witness) (tr : Trace) (seed : 
   let y ← IO.ofExcept (projection j tr)
   let routes ← IO.ofExcept (route s w tr (fpChallenge (sha256 (t.push 1))))
   let data := metadata g y routes
-  let u2 := encodeRoot (blockCommit data (sha256 (seed.push 6)))
+  let u2 := encodeRoot (blockCommit (commitLayer data (sha256 (seed.push 6))) (sha256 (seed.push 7)))
   let pre := head ++ u2
   let h := preAlpha stmt pre
-  let alpha := randomSmall (tag TAG_FS_ALPHA ++ h) (64*SPLIFF_TAU) 255
+  let alpha := randomSmall (tag TAG_FS_ALPHA ++ h) (SPLIFF_K*SPLIFF_TAU) 255
   let z := foldZ tr alpha
   let rho := randomSmall (h.push 0) SPLIFF_TAU 255
   let sigma := randomSmall (h.push 1) SPLIFF_TAU 255
@@ -128,7 +128,7 @@ private def proveTrace (s : SpliffStatement) (w : Witness) (tr : Trace) (seed : 
   unless projectionTie j left y u do throw (IO.userError "Bin1 projection mismatch")
   let claim := gramClaim g u v lambda
   -- Only real compressions contribute the affine unit. With both indices
-  -- in [0,64], the high bit of unsigned subtraction is exactly i < active.
+  -- in [0,SPLIFF_K], the high bit of unsigned subtraction is exactly i < active.
   let mut leftOne : Int := 0
   let mut rightOne : Int := 0
   for i in [:SPLIFF_K] do

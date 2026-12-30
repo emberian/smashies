@@ -74,16 +74,16 @@ public struct ConeEvaluator: Sendable {
 
     public struct Trace: Sendable {
         public let active, scheduled: Int
-        public let w, v: [UInt64]
+        public let w, v: [UInt128]
     }
 
     public func buildTrace(statement s: SpliffStatement, witness: Witness) throws -> Trace {
         let schedule = try witness.schedule(s)
-        var w = [UInt64](repeating: 0, count: C.spliffM)
+        var w = [UInt128](repeating: 0, count: C.spliffM)
         var v = w
-        func put(_ start: Int, _ width: Int, _ x: UInt128, _ mask: UInt64) {
+        func put(_ start: Int, _ width: Int, _ x: UInt128, _ mask: UInt128) {
             for i in 0..<width {
-                w[start + i] |= (0 &- UInt64((x >> i) & 1)) & mask
+                w[start + i] |= (0 &- UInt128((x >> i) & 1)) & mask
             }
         }
         var states: [[UInt32]] = []
@@ -94,7 +94,7 @@ public struct ConeEvaluator: Sendable {
             block += H.le64(UInt64(msg.count * 8).byteSwapped)
             var state = SHACompression.initial
             for offset in stride(from: 0, to: block.count, by: 64) {
-                let mask = UInt64(1) << states.count
+                let mask = UInt128(1) << states.count
                 let words = (0..<16).map { H.readLE32(block, at: offset + 4 * $0).byteSwapped }
                 for (i, x) in (state + words).enumerated() { put(32 * i, 32, UInt128(x), mask) }
                 state = SHACompression.next(state, words)
@@ -108,7 +108,7 @@ public struct ConeEvaluator: Sendable {
         let active = states.count
         let scheduled = active + schedule.reserved
         try requireProof(scheduled <= C.spliffK, "compression schedule")
-        let one = UInt64.max >> (64 - active)
+        let one = UInt128.max >> (UInt128.bitWidth - active)
         put(29840, 8, UInt128(s.regime), one)
         for (i, table) in schedule.tables.enumerated() {
             let mask = i == 0 ? one & ~6 : (1 << i)
@@ -129,8 +129,8 @@ public struct ConeEvaluator: Sendable {
             put(27728, 64, acc, mask)
             products.append((acc + ((x >> shift) & 65535) * y) * UInt128(mask >> k))
         }
-        // Three planes hold parity and the two carries. Every operation
-        // covers 64 columns. Complemented inputs borrow across the planes.
+        // Three words hold parity and the two carries. Every operation
+        // covers 128 columns. Complemented inputs borrow across the words.
         for i in w.indices {
             let start = rows[i]
             let end = rows[i + 1]
@@ -139,13 +139,13 @@ public struct ConeEvaluator: Sendable {
                 continue
             }
             let wide = scales[start] == -4
-            var a: UInt64 = 0
-            var b: UInt64 = 0
-            var c: UInt64 = 0
+            var a: UInt128 = 0
+            var b: UInt128 = 0
+            var c: UInt128 = 0
             for k in (start + (wide ? 2 : 1))..<end {
                 let j = Int(wires[k])
                 let x = j == 65535 ? one : j < C.spliffM ? w[j] : v[j - C.spliffM]
-                let sign = scales[k] < 0 ? UInt64.max : 0
+                let sign = scales[k] < 0 ? UInt128.max : 0
                 let carry = (a ^ sign) & x
                 c ^= (b ^ sign) & carry
                 b ^= carry
@@ -187,11 +187,11 @@ public struct ConeEvaluator: Sendable {
     }
 
     func routes(_ tr: Trace, _ challenge: Fp3) -> [Fp3] {
-        var result = [Fp3](repeating: .zero, count: 64)
+        var result = [Fp3](repeating: .zero, count: C.spliffK)
         for i in 0..<256 {
             let word = tr.v[ports[i] - C.spliffM]
             for k in 0..<tr.scheduled {
-                result[k] = result[k] * challenge + Fp3(a: (word >> k) & 1, b: 0, c: 0)
+                result[k] = result[k] * challenge + Fp3(a: UInt64((word >> k) & 1), b: 0, c: 0)
             }
         }
         return result

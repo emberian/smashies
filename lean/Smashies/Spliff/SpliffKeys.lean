@@ -12,7 +12,7 @@ def encodePLS (xs : Array Nat) : ByteArray := Id.run do
 /-- Sample uniformly in the evaluation basis. Each row is column-major
     with 256 consecutive evaluations per matrix entry. -/
 def deriveKey (name : String) (width : Nat) : Array Nat := Id.run do
-  let label := ("Smashies/SPLIFF/v2/" ++ name).toUTF8
+  let label := ("Smashies/SPLIFF/" ++ name).toUTF8
   let n := SPLIFF_NSIS * width
   let mut key := Array.emptyWithCapacity n
   for i in [:n] do

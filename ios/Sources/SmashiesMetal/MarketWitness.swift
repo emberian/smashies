@@ -246,7 +246,7 @@ extension Witness {
         try requireProof(successor.present && successor != prior && successor == H.sha256(next), "PropVault state")
         if prior.present {
             try requireProof(prior == H.sha256(old) && s.terms == context.field(120), "PropVault history")
-            if fill || burn { messages.append(old) }
+            messages.append(old)
         } else {
             try requireProof(
                 !fill && supply == 0 && priorSlot == 0 && tail.amount(48) == 0 && tail.amount(56) == 0

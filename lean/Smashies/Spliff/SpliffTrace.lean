@@ -87,7 +87,8 @@ private def schedule (s : SpliffStatement) (w : Witness) :
   if s.action ≥ ACT_CREATE_ORDER && s.action ≤ ACT_CROSS_PAIR then
     ms := ms.push (frame #[tag TAG_ORDER_POL,w.opening,w.terms.encode])
   if s.action == ACT_CROSS_PAIR then ms := ms.push (w.lot s.asset)
-  if s.action == ACT_FILL_ORDER then
+  if s.action == ACT_FILL_ORDER && w.external then ms := ms.push (w.lot s.asset)
+  if s.action == ACT_FILL_ORDER && !w.external then
     let vault := w.pool.extract 32 64
     let (x,y) := w.fillBefore
     let (a,b) := w.fillAfter s.asset
@@ -99,8 +100,7 @@ private def schedule (s : SpliffStatement) (w : Witness) :
     let (x,y) := w.nextPair s
     ms := ms.push (stateMessage vault x y)
   if s.action == ACT_PROP_AMM then
-    -- Two full mint paths leave room for only the successor (63 blocks).
-    if s.branch == 1 || (s.asset == ASSET_PROP_LP && w.context.extract 32 64 != zero32) then
+    if w.context.extract 32 64 != zero32 then
       ms := ms.push w.propState.message
     ms := ms.push (w.propNext s).message
     if s.branch == 1 then ms := ms.push w.propCurve.encode

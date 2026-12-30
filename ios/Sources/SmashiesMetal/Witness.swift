@@ -70,7 +70,7 @@ public struct Witness: Sendable {
             key = data.field(73)
             index = H.readLE32(data, at: 105)
             try requireProof(index < C.treeCapacity, "leaf index")
-            path = data.field(109, 896)
+            path = data.field(109, C.treeDepth * 128)
         }
     }
 
@@ -85,27 +85,29 @@ public struct Witness: Sendable {
     public static func decode(_ bytes: Data) throws -> Self { try Self(bytes) }
 
     public init(_ bytes: Data) throws {
-        let sizes = [2461, 2493, 2533, 2541, 2565, 2573, 2653, 2877, 2925, 3037]
+        let prefix = C.witnessPrefixBytes
+        let sizes = [0, 32, 72, 80, 104, 112, 128, 192, 200, 416, 464, 576].map { prefix + $0 }
         let base = sizes.contains(bytes.count) ? bytes.count : bytes.count - Covenant.suffixBytes
         try requireProof(sizes.contains(base), "witness size")
         let end: Int
-        switch base {
-        case 2653: end = 2637
-        case 2877: end = base - 256
-        case 2925, 3037: end = base - 368
+        switch base - prefix {
+        case 192, 200: end = base - 16
+        case 416: end = base - 256
+        case 464, 576: end = base - 368
         default: end = base
         }
         pool = bytes.field(0, 64)
-        left = try Spend(bytes.field(64, 1005))
-        right = try Spend(bytes.field(1069, 1005))
-        out0 = try Note(bytes.field(2074, 73))
-        out1 = try Note(bytes.field(2147, 73))
-        terms = bytes.field(2220, 185)
-        opening = bytes.field(2405)
-        sold = bytes.amount(2437)
-        received = bytes.amount(2445)
-        earliest = bytes.amount(2453)
-        context = bytes.field(2461, end - 2461)
+        left = try Spend(bytes.field(64, C.spendBytes))
+        right = try Spend(bytes.field(64 + C.spendBytes, C.spendBytes))
+        let outputs = 64 + 2 * C.spendBytes
+        out0 = try Note(bytes.field(outputs, 73))
+        out1 = try Note(bytes.field(outputs + 73, 73))
+        terms = bytes.field(outputs + 146, 185)
+        opening = bytes.field(prefix - 56)
+        sold = bytes.amount(prefix - 24)
+        received = bytes.amount(prefix - 16)
+        earliest = bytes.amount(prefix - 8)
+        context = bytes.field(prefix, end - prefix)
         tail = bytes.field(end, base - end)
         if base != bytes.count {
             let pair = try Covenant.decodeSuffix(bytes.field(base, Covenant.suffixBytes))
@@ -121,7 +123,9 @@ public struct Witness: Sendable {
         let prop = a == 15
         let contexts = [0, 32, 0, 32, 32, 176, 80, 112, 104, 104, 104, 96, 208, 208, 208, 160]
         let sponsored = a == 3 && context.count == 72
-        try requireProof(context.count == contexts[a] || sponsored, "context length")
+        let alternate = (a == 4 && context.count == 128) || (a == 5 && context.count == 184)
+            || (a == 6 && context.count == 112)
+        try requireProof(context.count == contexts[a] || sponsored || alternate, "context length")
         try requireProof(tail.count == (perp ? 368 : prop ? 256 : a == 5 ? 16 : 0), "private tail")
         let notes = [left.note, right.note, out0, out1]
         try requireProof(perp || notes.allSatisfy { $0.asset != C.assetPerpPos }, "unleased position")
@@ -192,13 +196,13 @@ public struct Witness: Sendable {
         ]
         if perp {
             try checkPerp(s, messages: &ms, sums: &sums, products: &products)
-            products += Array(repeating: (0, 0), count: 16 - products.count)
+            products += Array(repeating: (0, 0), count: C.spliffK / 4 - products.count)
         } else if prop {
             try checkProp(s, messages: &ms, products: &products)
-            products += Array(repeating: (sold, price), count: 16 - products.count)
+            products += Array(repeating: (sold, price), count: C.spliffK / 4 - products.count)
         } else {
             try checkCash(s, messages: &ms, products: &products)
-            for i in products.count..<16 { products.append((terms.amount(73), UInt128(i))) }
+            for i in products.count..<(C.spliffK / 4) { products.append((terms.amount(73), UInt128(i))) }
         }
         ms.append(pool + context)
         return CompressionSchedule(
@@ -219,7 +223,11 @@ public struct Witness: Sendable {
         for n in [x, y] { adjust(n.asset, n.value, true) }
         for n in [out0, out1] { adjust(n.asset, n.value, false) }
         if (4...7).contains(a) { try checkOrder(s, messages: &messages) }
-        if a == 5 || a >= 8 { try checkVenue(s, messages: &messages, products: &products) }
+        if a == 5 && context.count == 184 {
+            products += [(0, 0), asset == 0 ? (sold, 0) : (0, sold)]
+        } else if a == 5 || a >= 8 {
+            try checkVenue(s, messages: &messages, products: &products)
+        }
         switch a {
         case 1:
             try requireProof(asset <= 1 && x.value == 0 && y.value == 0, "deposit")
@@ -282,7 +290,13 @@ public struct Witness: Sendable {
         } else {
             try requireProof(generation == 0 && before == locked, "locked amount")
         }
-        if s.action == 6 { return }
+        if s.action == 6 {
+            if context.count == 112 {
+                try requireProof(out0.pk == p.inbox && out0.asset == s.asset && out0.value == before
+                    && out1.value == 0, "delegated refund")
+            }
+            return
+        }
         let alt = s.branch == 1
         let price = UInt128(s.priceE6)
         try requireProof(
@@ -296,7 +310,16 @@ public struct Witness: Sendable {
         let forward = s.asset == 0
         let input = sold * (forward ? price : 1_000_000)
         let output = received * (forward ? 1_000_000 : price)
-        try requireProof(Wide(input) * Wide(10000 - t.amount(41)) <= Wide(output) * Wide(10000), "slippage")
+        let external = s.action == 5 && context.count == 184
+        let decA = external ? Int(context[176]) : 0
+        let decB = external ? Int(context[177]) : 0
+        try requireProof(decA <= 18 && decB <= 18 && abs(decA - decB) <= 12, "mint decimals")
+        let factor = (0..<abs(decA - decB)).reduce(UInt128(1)) { x, _ in x * 10 }
+        let scaleA = Wide(decB > decA ? factor : 1)
+        let scaleB = Wide(decA > decB ? factor : 1)
+        let debit = Wide(input) * (forward ? scaleA : scaleB) * Wide(10000 - t.amount(41))
+        let credit = Wide(output) * (forward ? scaleB : scaleA) * Wide(10000)
+        try requireProof(debit <= credit, "slippage")
         if forward && kind == .dca {
             try requireProof(
                 sold == slice && before <= locked && before % slice == 0
@@ -307,11 +330,19 @@ public struct Witness: Sendable {
         } else {
             try requireProof(sold == locked && before == locked && s.branch <= 1, "fill amount")
         }
-        if s.action == 7 {
+        if s.action == 7 || external {
             let lot =
                 Data([C.tagCrossLot]) + H.le64(UInt64(forward ? sold : received))
                 + H.le64(UInt64(forward ? received : sold)) + right.note.salt
-            try requireProof(input == output && context.field(80) == H.sha256(lot), "lot")
+            if external {
+                try requireProof(right.note.salt.present && context.field(80).present
+                    && context.field(112) == H.sha256(lot) && context.field(144, 8) == Data("SPLFDEX1".utf8)
+                    && context.amount(152) == sold && context.amount(160) == received
+                    && context.word(168) == p.expiry && !context.field(178, 6).present
+                    && !tail.present, "external fill")
+            } else {
+                try requireProof(input == output && context.field(80) == H.sha256(lot), "lot")
+            }
             messages.append(lot)
         }
     }

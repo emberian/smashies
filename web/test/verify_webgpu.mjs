@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared checks for the local Node fallback and a secure Chromium page.
-import {P_LS as P,TEST_STATEMENT,TEST_WITNESS,TEST_SEED} from '../src/constants.js';
+import {P_LS as P,SPLIFF_K as K,SPLIFF_M as M,SPLIFF_TAU as TAU,TEST_STATEMENT,TEST_WITNESS,TEST_SEED} from '../src/constants.js';
 import {check,hex,sha,un64} from '../src/bytes.js';
 import {blockCommit,prepareBlock,proveSpliff,proveSpliffAsync,verifySpliff} from '../src/smashies-prover.js';
 import {benchmarkStealth,recordBytes,syncEpoch} from '../src/private-sync.js';
-import {computeWGSL,initWebGpu,webGpuStatus,gpuArithmeticCheck,gpuBlockCommitBatch,
+import {fold} from '../src/spliff-cone.js';
+import {computeWGSL,gpuFold,initWebGpu,webGpuStatus,gpuArithmeticCheck,gpuBlockCommitBatch,
   gpuScanStealthBatch,gpuEpochPirInnerProducts,gpuEpochPirQuery} from '../src/webgpu.js';
 
-const digest='5ea318a8a42ccb259b8b3a5c63129afe06ed55f63aab5f1683e4eb9c38cee1ae';
+const digest='f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07';
 const same=(xs,ys,msg)=>check(xs.length===ys.length && xs.every((x,i)=>x===ys[i]),msg);
 async function rejects(run,msg) {
   try {await run();} catch (e) {if (e.message.includes(msg)) return;throw e;}
@@ -104,13 +105,13 @@ async function scanEdges() {
 }
 
 async function epoch(gpu) {
-  check(recordBytes===704);
-  const matrix=Int32Array.from({length:704*256},(_,i)=>i<256?P-1:(Math.imul(i,2027011)%P));
+  check(recordBytes===1568);
+  const matrix=Int32Array.from({length:recordBytes*256},(_,i)=>i<256?P-1:(Math.imul(i,2027011)%P));
   const vector=Int32Array.from({length:256},(_,i)=>i%3===0?1-P:P-1-i);
   const before=webGpuStatus().submissions.epoch;
   const answer=await gpuEpochPirInnerProducts(matrix,vector);
   const q=BigInt(P);
-  for (let j=0;j<704;j++) {
+  for (let j=0;j<recordBytes;j++) {
     let sum=0n;
     for (let k=0;k<256;k++) sum+=BigInt(matrix[j*256+k])*BigInt(vector[k]);
     check(answer[j]===Number((sum%q+q)%q),'PIR dot mismatch at '+j);
@@ -130,7 +131,11 @@ export async function verifyWebGpu({requireGpu=false,sizes=[4096,16384]}={}) {
   if (!globalThis.navigator?.gpu) check(!gpu,'Expected CPU fallback');
   const vectors=gpu || typeof process!=='undefined' ? await arithmetic(gpu) : 0;
   await blocks(gpu);
+  const words=Array.from({length:K>>>5},(_,i)=>Uint32Array.from({length:M},(_,j)=>Math.imul(4*j+i,0x9e3779b9)));
+  const alpha=Int8Array.from({length:K*TAU},(_,i)=>(i*13)%255-127);
+  same(await gpuFold(words,alpha,K),fold(words,alpha,K),'Full-width fold mismatch');
   const limit=await proof(gpu);
+  if (gpu) check(webGpuStatus().submissions.fold>=2,'Expected GPU folds');
   await scanEdges();
   const scans=[];
   for (const size of sizes) {

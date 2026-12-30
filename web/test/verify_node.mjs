@@ -14,14 +14,14 @@ import {sha,random,hex,unhex,hash,concat,le,un64,b64} from '../src/bytes.js';
 import {m61,fpAdd,fpSub,fpMul,mul,matVec,ntt,digits,normOK,sampleLevel9,entropyBytes,
   baseDraw,acceptShift,expNeg192} from '../src/spliff-field.js';
 import {matcherDigest,parseCone,buildTrace,evaluateCone,gram,fold,packColumns} from '../src/spliff-cone.js';
-import {decimalE6,formatE6,regimeIndex,encodeDelegate,decodeStatement,encodeStatement,
+import {witnessPrefixBytes,spendBytes,decimalE6,formatE6,regimeIndex,encodeDelegate,decodeStatement,encodeStatement,
   permits,checkWitness,noteCommit,decodeWitness,encodeWitness,balanced,merkleTree,pathRoot,ownerPk,nullifier} from '../src/spliff-wire.js';
 import {createPool,prepare,verificationKey,proveSpliff,verifySpliff,proofRelay,verifyRelay,offsets,stream,runJob} from '../src/smashies-prover.js';
 import {marketRoute,sealMatcher,verifyStage1,packetPlan,compareElf,packet,settlement} from '../src/solana-tx.js';
 import * as V from '../ui/vault.js';
 import * as D from '../ui/devnet-wallet.js';
-import {payoff,impact,propQuote,propRisk} from '../src/markets.js';
-import {stealthAddress,stealthSeal,stealthOpen,rotatedHints,verifyShard,syncEpoch,packedEpoch,gapShards} from '../src/private-sync.js';
+import {payoff,impact,propQuote,propRisk,propTransition} from '../src/markets.js';
+import {stealthAddress,stealthSeal,stealthOpen,rotatedHints,verifyShard,syncEpoch,packedEpoch,gapShards,recordBytes} from '../src/private-sync.js';
 import {turboEnabled} from '../wasm/turbo.js';
 
 const webRoot=new URL('../',import.meta.url);
@@ -104,8 +104,8 @@ test('M61 / Fp3, eight degree-32 slots, negacyclic product and balanced radix 15
   assert.deepEqual(matVec(full,full),matVec(full,full,17*256,250*256));
   assert.deepEqual(matVec(full,full),matVec(full,full,17*256,250*256,false));
   console.log('WebAssembly SIMD enabled',turboEnabled);
-  for (const a of [-(P>>>1),-8128,-8,-7,0,7,8,8128,P>>>1,P-1]) {
-    const d=digits(a,Math.abs(a)<=8128?4:8);
+  for (const a of [-(P>>>1),-C.SPLIFF_Z_MAX,-8,-7,0,7,8,C.SPLIFF_Z_MAX,P>>>1,P-1]) {
+    const d=digits(a,Math.abs(a)<=C.SPLIFF_Z_MAX?4:8);
     assert(d.every(x=>Math.abs(x)<=7));
     assert.equal(d.reduceRight((x,y)=>x*15+y,0),a>P/2?a-P:a);
   }
@@ -134,7 +134,7 @@ test('CDT strict boundaries, entropy order, Q192 rejection and both response nor
   big.fill(200000);assert(!normOK(big));assert(!normOK(big.subarray(1)));
 });
 
-test('4-ary depth-7 SHA tree, asset conservation, local changes and authenticated restore',async()=>{
+test('4-ary depth-16 SHA tree, asset conservation, local changes and authenticated restore',async()=>{
   for (const n of [0,32,55,56,64,104,119,120,129,4096]) {
     const b=random(n);same(sha(b),await hash(b));
   }
@@ -142,7 +142,7 @@ test('4-ary depth-7 SHA tree, asset conservation, local changes and authenticate
   const tree=merkleTree(leaves);
   for (const i of [0,1,2,3,4,15,16,255,256]) {
     const p=tree.path(i);
-    assert.equal(p.length,21);same(pathRoot(leaves[i],i,p),tree.anchor);
+    assert.equal(p.length,48);same(pathRoot(leaves[i],i,p),tree.anchor);
     assert.notDeepEqual(pathRoot(leaves[i],i^1,p),tree.anchor);
   }
   assert.throws(()=>merkleTree(Array(C.SPLIFF_TREE_CAPACITY+1).fill(leaves[0])));
@@ -176,14 +176,15 @@ test('Decimal u64, 2D regimes, OCO selection, DCA schedule and denial checks',()
   for (const [kind,branch] of [[0,0],[1,1],[2,0]]) {
     const {statement,witness,venue,newState}=V.draftFill(v,policy(v,kind),V.fixture,branch);
     const opening=decodeWitness(witness);
-    assert.equal(witness.length,2653);
+    assert.equal(spendBytes,2157);
+    assert.equal(witness.length,witnessPrefixBytes+192);
     assert.deepEqual(opening.reserves,v.pool.map(BigInt));
     same(opening.context.slice(80,112),venue);
     same(opening.context.slice(144),newState);
     assert.equal(opening.received,V.quote(v,0,opening.sold));
-    assert.throws(()=>proveSpliff(statement,edited(witness,2637)),/reserve/);
-    assert.throws(()=>proveSpliff(statement,witness.subarray(0,2637)));
-    assert.throws(()=>proveSpliff(statement,edited(witness,2461+112)));
+    assert.throws(()=>proveSpliff(statement,edited(witness,witnessPrefixBytes+176)),/reserve/);
+    assert.throws(()=>proveSpliff(statement,witness.subarray(0,witnessPrefixBytes+176)));
+    assert.throws(()=>proveSpliff(statement,edited(witness,witnessPrefixBytes+112)));
     for (const replacement of [new Uint8Array(32),opening.context.slice(112,144)]) {
       const stale=decodeWitness(witness.slice());
       stale.context.set(replacement,144);
@@ -193,11 +194,11 @@ test('Decimal u64, 2D regimes, OCO selection, DCA schedule and denial checks',()
     const s=decodeStatement(statement);
     assert.equal(s.branch,kind===2?128:branch);
     same(encodeStatement(s),statement);same(encodeWitness(decodeWitness(witness)),witness);
-    assert.throws(()=>proveSpliff(statement,edited(witness,2221)));
+    assert.throws(()=>proveSpliff(statement,edited(witness,witnessPrefixBytes-240)));
   }
 });
 
-test('64-column cone trace, Gram, INT8 fold and Bin1 against scalar dot products',()=>{
+test('128-column cone trace, Gram, INT8 fold and Bin1 against scalar dot products',()=>{
   const v=V.newVault(),{statement,witness}=V.draftFill(v,policy(v),V.fixture);
   const cone=parseCone(un64(C.CONE_BASE64));
   const weights=Int8Array.from(stream(Uint8Array.of(8),K*TAU),x=>x%255-127);
@@ -205,14 +206,17 @@ test('64-column cone trace, Gram, INT8 fold and Bin1 against scalar dot products
     const trace=buildTrace(cone,decodeStatement(statement),decodeWitness(witness));
     return {g:gram(trace.v,trace.scheduled),z:fold(trace.w,weights,trace.scheduled),trace};
   });
-  assert.equal(trace.used,45);
-  assert.equal(trace.scheduled,51);
+  assert.equal(trace.used,72);
+  assert.equal(trace.scheduled,78);
   assert.deepEqual(evaluateCone(cone,trace.w,trace.used),trace.v);
   assert.deepEqual(g,gram(trace.v));
   assert.deepEqual(z,fold(trace.w,weights));
-  for (const plane of [trace.w,trace.v]) assert(plane.hi32.every(x=>(x>>>(trace.used-32))===0));
-  const bit=(v,i,j)=>((j<32?v.lo32:v.hi32)[i]>>>j)&1;
-  for (let i=0;i<K;i++) for (const j of [0,31,32,63,i]) {
+  const bit=(v,i,j)=>(v[j>>>5][i]>>>(j&31))&1;
+  for (const rows of [trace.w,trace.v]) for (let i=0;i<rows.length;i++) {
+    const used=Math.max(0,Math.min(32,trace.used-32*i));
+    assert(rows[i].every(x=>x<2**used));
+  }
+  for (let i=0;i<K;i++) for (const j of [0,31,32,63,64,95,96,127,i]) {
     let n=0;
     for (let k=0;k<M;k++) n+=bit(trace.v,k,i)*bit(trace.v,k,j);
     assert.equal(g[i*K+j],n);
@@ -242,6 +246,19 @@ test('64-column cone trace, Gram, INT8 fold and Bin1 against scalar dot products
   }
 });
 
+test('All four column words contribute through the signed fold endpoints',()=>{
+  assert.equal(K,128);
+  const rows=Array.from({length:K>>>5},()=>new Uint32Array(M).fill(0xffffffff));
+  const alpha=Int8Array.from({length:K*TAU},(_,i)=>i%2?-127:127);
+  for (const scheduled of [0,32,65,97,K]) {
+    const z=fold(rows,alpha,scheduled);
+    assert(z.every((x,i)=>x===scheduled*alpha[i%TAU]));
+  }
+  const path=Array.from({length:C.SPLIFF_TREE_DEPTH*3},(_,i)=>sha([i]));
+  assert.notDeepEqual(pathRoot(sha([9]),0xffffffff,path),pathRoot(sha([9]),0x7fffffff,path));
+  assert.throws(()=>pathRoot(sha([9]),2**32,path));
+});
+
 // Supply the browser Worker API over actual Node threads. No database,
 // network or browser is required for this parity and timing check.
 class ModuleWorker {
@@ -261,13 +278,13 @@ class ModuleWorker {
 async function checkParallel(s,w,seed,proof) {
   const saved=globalThis.Worker;
   globalThis.Worker=ModuleWorker;
-  const lanes=Math.min(8,Math.max(2,availableParallelism()-1));
-  const pool=createPool(lanes);
+  const workers=Math.min(8,Math.max(2,availableParallelism()-1));
+  const pool=createPool(workers);
   try {
     await pool.ready;
     const start=performance.now();
     const first=await pool.prove(s,w,seed);
-    console.log(lanes+'-lane first prove after key setup',(performance.now()-start).toFixed(2),'ms');
+    console.log(workers+'-worker first prove after key setup',(performance.now()-start).toFixed(2),'ms');
     same(first,proof);
     const timings=[],checks=[];
     for (let i=0;i<10;i++) {
@@ -300,7 +317,7 @@ test('Lean fixture → JS, deterministic bytes, fresh JS → Lean, mutations and
   const local=duration('Node same-seed prove',()=>proveSpliff(s,w,seed));
   same(local,proof);
   assert.equal(local.length,32928);
-  assert.equal(hex(sha(local)),'5ea318a8a42ccb259b8b3a5c63129afe06ed55f63aab5f1683e4eb9c38cee1ae');
+  assert.equal(hex(sha(local)),'f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07');
   console.log('Matched limit',local.length,hex(sha(local)));
   await checkParallel(s,w,seed,proof);
   assert(duration('Node verify',()=>verifySpliff(s,local)));
@@ -333,7 +350,9 @@ test('Lean fixture → JS, deterministic bytes, fresh JS → Lean, mutations and
   }
   assert(!verifyRelay({...exported,witness:''}));
   assert(!verifyRelay({...exported,version:2}));
-  assert.equal(C.SPLIFF_PROOF_VERSION,2);
+  same(js.slice(0,5),concat(le(C.SPLIFF_PROOF_MAGIC_U32),[0]));
+  same(statement.slice(0,5),js.slice(0,5));
+  assert.throws(()=>decodeStatement(edited(statement,4)));
   assert.equal(C.WIRE_SIZE,32928);
   assert.deepEqual(Object.values(offsets),[8,6952,13896,14616,14664,14688,21632,21664]);
   for (const off of [offsets.u1,offsets.u2,offsets.leaf0]) {
@@ -376,6 +395,37 @@ function instruction(p,signers=1) {
   return p.slice(start,start+len);
 }
 
+test('External router and delegated refund contexts match the Lean prover',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'spliff-orders-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  for (const name of ['external','create-delegated','cancel-delegated']) {
+    run('fixture-spliff',dir,name);
+    const [s,w,k,p]=await Promise.all(['statement','witness','seed','proof'].map(x=>bytes(join(dir,x+'.bin'))));
+    same(proveSpliff(s,w,k),p);
+    const opening=decodeWitness(w),ctx=opening.context;
+    same(encodeWitness(opening),w);
+    const r=Object.fromEntries(['payer','blockhash','receipt','scratch','nf0','nf1','feed','authority','token',
+      'sellReserve','buyReserve','sellDestination','buyInventory'].map(x=>[x,random(32)]));
+    Object.assign(r,{program:opening.pool.slice(0,32),vault:opening.pool.slice(32),order:ctx.slice(0,32),
+      orderContext:ctx,capability:sha(sha(opening.pool),[18]),lotSalt:opening.right.note.salt,routerData:Uint8Array.of(1)});
+    const ix=instruction(settlement(s,r),name==='create-delegated'?2:1);
+    if (name==='external') {
+      same(ctx.slice(176,178),Uint8Array.of(9,6));
+      same(ix,concat([C.IX_FILL_EXTERNAL_DEX],ctx.slice(144),r.lotSalt,r.routerData));
+      assert.throws(()=>settlement(s,{...r,lotSalt:random(32)}),/Lot mismatch/);
+      for (const offset of [112,144,152,160,168,176,178]) {
+        const context=edited(ctx,offset);
+        if (offset===176) context[offset]=19;
+        assert.throws(()=>checkWitness({...decodeStatement(s),domain:sha(opening.pool,context)},{...opening,context}));
+      }
+    } else if (name==='create-delegated') same(ix,concat([C.IX_SETTLE_BASE+4],ctx.slice(32)));
+    else {
+      same(ix,concat([C.IX_DELEGATED_CANCEL],r.capability));
+      assert.throws(()=>settlement(s,{...r,capability:random(32)}),/capability/);
+    }
+  }
+});
+
 test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit settlement packets',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'spliff-actions-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -383,8 +433,8 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
     'wallet','reserve','mint','authority','token','order','feed','payer2','receipt2','scratch2',
     'nf20','nf21','order2','lot','venue','newState'].map(k=>[k,random(32)]));
   const cone=parseCone(un64(C.CONE_BASE64));
-  const scheduledByAction=[0,64,64,64,62,51,63,64,64,63,64,52,54,54,54];
-  const propSchedule={'prop-mint':63,'prop-fill':53,'prop-redeem':51};
+  const scheduledByAction=[0,118,118,118,116,78,117,118,118,117,118,79,81,81,81];
+  const propSchedule={'prop-mint':117,'prop-fill':80,'prop-redeem':78};
   const actions=['deposit','transfer','withdraw','create','oco0','oco1','dca','cancel','cross','cross1',
     'amm','mint','redeem','perp-lp','perp-redeem','perp-open-long','perp-open-short','perp-open-hedged',
     'perp-heartbeat','perp-close','perp-expire','prop-mint','prop-fill','prop-redeem'];
@@ -400,7 +450,7 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
     assert(trace.used<=trace.scheduled && trace.scheduled<=K,action);
     same(encodeWitness(opening),w);same(encodeStatement(decoded),s);
     if (decoded.action>=C.ACT_PERP_LP) {
-      const r={...route,...marketRoute(s,opening.context),vk:random(32),cone:random(32),scratchLamports:12000000000n};
+      const r={...route,...marketRoute(s,opening.context),vk:random(32),cone:random(32),scratchLamports:D.solanaRentExemptLamports(C.SCRATCH_LEN)};
       const plan=packetPlan(s,proof,r);
       assert.equal(Object.values(plan).flat().length,25);
       const open=decoded.action===C.ACT_PERP_OPEN;
@@ -412,7 +462,23 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
       if (r.lease) accounts.push(r.lease);
       assert.equal(keys[at-3],accounts.length);
       accounts.forEach((a,i)=>same(keys.slice(42+32*keys[at+i],74+32*keys[at+i]),a));
-      assert.throws(()=>proveSpliff(s,edited(w,2461+opening.context.length),seed));
+      assert.throws(()=>proveSpliff(s,edited(w,witnessPrefixBytes+opening.context.length),seed));
+      if (action==='prop-redeem') {
+        const ticket=random(32);
+        same(instruction(settlement(s,{...r,ticket,exit:'request'})),concat([C.IX_REQUEST_EXIT],r.newState));
+        same(instruction(settlement(s,{...r,ticket,exit:'force',age:1})),concat([C.IX_FORCE_EXIT],r.newState,le(1,8)));
+      }
+      if (action==='prop-mint') {
+        // A second mint authenticates both inventory states, even on the
+        // two-input branch. Keep the same contribution and LP share ratio.
+        const next=decodeWitness(w.slice());
+        next.tail.set(concat(le(10000,8),le(20000,8),le(10000,8),le(40000000000n,16)));
+        next.context.set(sha(propTransition(decoded,next).messages[0]),32);
+        next.context.set(sha(propTransition(decoded,next).messages[1]),64);
+        const repeat={...decoded,domain:sha(next.pool,next.context)};
+        assert(checkWitness(repeat,next));
+        assert.equal(buildTrace(cone,repeat,next).used,120);
+      }
       if (action==='prop-fill') {
         assert(opening.covenants[0]);
         assert.throws(()=>proveSpliff(s,w.slice(0,-196),seed));
@@ -447,7 +513,7 @@ function checkPackets(statement,proof,w) {
     'order','feed','nf0','nf1'].map(k=>[k,random(32)]));
   r.venue=w.context.slice(80,112);
   r.newState=w.context.slice(144,176);
-  r.scratchLamports=12000000000n;
+  r.scratchLamports=D.solanaRentExemptLamports(C.SCRATCH_LEN);
   const plan=packetPlan(statement,proof,r);
   const all=Object.values(plan).flat();
   assert.equal(all.length,25);
@@ -514,8 +580,8 @@ for (const mode of ['single','nested']) test(mode+' module worker proves and ver
   t.after(()=>worker.terminate());
   const [ready]=await once(worker,'message');
   assert(ready.ready,ready.error);
-  assert.equal(ready.version,2);
-  assert.equal(ready.lanes,mode==='nested'?8:1);
+  assert(!('version' in ready));
+  assert.equal(ready.workers,mode==='nested'?8:1);
   console.log(mode+' worker setup including Lean vector',ready.setupMs.toFixed(2),'ms');
   const v=V.newVault(),proves=[],checks=[],totals=[];
   const count=mode==='nested'?10:1;
@@ -556,7 +622,7 @@ test('Offline service worker cache normalizes the scope, query string and fragme
   await events.install({waitUntil:p=>p});await events.activate({waitUntil:p=>p});
   for (const url of cached) assert((await readFile(path(url.slice(scope.length)))).length>0);
   assert(cached.has(scope+'ui/devnet-wallet.js'));
-  for (const name of ['','index.html','src/spliff-worker.js','src/spliff-lane.js','src/spliff-cone.js','src/spliff-field.js','src/spliff-wire.js']) {
+  for (const name of ['','index.html','src/spliff-worker.js','src/spliff-task.js','src/spliff-cone.js','src/spliff-field.js','src/spliff-wire.js']) {
     let reply;
     events.fetch({request:{url:scope+name+'?offline=1#studio',method:'GET'},respondWith:x=>reply=x});
     assert.equal(await reply,scope+(name||'index.html'));
@@ -619,13 +685,13 @@ test('Priced transfers reserve the same work for zero, one or two covenants',()=
     s.nf1=nullifier(sha(w.pool),sk,noteCommit(sha(w.pool),note),idx,true);
     assert(checkWitness(s,w));
     const trace=buildTrace(cone,s,w);
-    assert.equal(trace.used,58+3*w.covenants.filter(Boolean).length);
-    assert.equal(trace.scheduled,64);
+    assert.equal(trace.used,112+3*w.covenants.filter(Boolean).length);
+    assert.equal(trace.scheduled,118);
     const unpriced={...s,priceE6:0n,confE6:0n};
     if (left || right) assert.throws(()=>checkWitness(unpriced,w));
     else {
       assert(checkWitness(unpriced,w));
-      assert.equal(buildTrace(cone,unpriced,w).scheduled,58);
+      assert.equal(buildTrace(cone,unpriced,w).scheduled,112);
     }
   }
 });
@@ -689,11 +755,12 @@ test('EpochPIR encrypted batch, rotated adjoint, located 4-ary delivery and loca
     pk:ownerPk(sha(le(i))),salt:sha(le(256+i))}));
   const tree=merkleTree(leaves),epoch=syncEpoch(leaves);
   const packed=concat(...leaves.map((x,i)=>concat(x,...tree.path(i))));
-  assert.equal(packed.length,180224);
+  assert.equal(recordBytes,1568);
+  assert.equal(packed.length,401408);
   assert.throws(()=>packedEpoch(packed.subarray(1),tree.anchor));
   const imported=packedEpoch(packed,tree.anchor);
   same(imported.retrieve(173,imported.root),leaves[173]);
-  const corrupt=packedEpoch(edited(packed,704*173+100),tree.anchor);
+  const corrupt=packedEpoch(edited(packed,recordBytes*173+100),tree.anchor);
   assert.equal(corrupt.retrieve(173,corrupt.root),null);
   const record=concat(leaves[6],...tree.path(6));
   assert.equal(verifyShard(record,7,tree.anchor),null);
@@ -708,15 +775,14 @@ test('EpochPIR encrypted batch, rotated adjoint, located 4-ary delivery and loca
   assert.equal(server.retrieve(2,edited(server.root,1)),null);
 });
 
-test('Compact scratch baseline, live ABI and measured virtual-wire frontier',()=>{
-  assert.equal(D.COMPACT_WORKSPACE_LEN,8192);
-  assert.equal(D.COMPACT_SCRATCH_LEN,41216);
-  const cost=D.solanaRentExemptLamports(D.COMPACT_SCRATCH_LEN);
+test('Compact scratch ABI and measured virtual-wire frontier',()=>{
+  assert.equal(C.WORKSPACE_LEN,8192);
+  assert.equal(C.SCRATCH_LEN,41216);
+  const cost=D.solanaRentExemptLamports(C.SCRATCH_LEN);
   assert.equal(cost,287754240n);
   assert.equal((Number(cost)/1e9).toFixed(4),'0.2878');
-  assert.equal(C.SCRATCH_LEN,1638680);
-  assert.equal(D.solanaRentExemptLamports(C.SCRATCH_LEN),11406103680n);
-  assert(396n*cost<10n*D.solanaRentExemptLamports(C.SCRATCH_LEN));
+  assert.equal(C.SCRATCH_LEN,C.SCRATCH_HEADER_LEN+C.WIRE_SIZE+C.WORKSPACE_LEN);
+  assert(396n*cost<10n*D.solanaRentExemptLamports(1638680));
   const {rows,wires}=parseCone(un64(C.CONE_BASE64)),live=new Set();
   let peak=0;
   for (let i=M-1;i>=0;i--) {

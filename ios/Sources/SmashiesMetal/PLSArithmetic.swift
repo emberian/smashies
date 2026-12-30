@@ -308,7 +308,7 @@ public enum PLSArithmetic {
 
     /// Deterministically expands `A_blk` (`width = 256`) or `A_leaf` (`width = 16`) matching `SpliffKeys.lean`.
     public static func deriveKey(name: String, width: Int) -> [UInt32] {
-        let label = Array(("Smashies/SPLIFF/v2/" + name).utf8)
+        let label = Array(("Smashies/SPLIFF/" + name).utf8)
         let total = nsis * width
         var key = [UInt32]()
         key.reserveCapacity(total)
@@ -378,6 +378,7 @@ public enum PLSArithmetic {
 
         var ctr: UInt32 = 0
         while out.count < count {
+            guard ctr < max(128, count) else { return [] }
             input[baseLen] = UInt8(ctr & 0xff)
             input[baseLen + 1] = UInt8((ctr >> 8) & 0xff)
             input[baseLen + 2] = UInt8((ctr >> 16) & 0xff)

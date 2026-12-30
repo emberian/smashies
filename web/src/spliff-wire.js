@@ -25,7 +25,7 @@ export function formatE6(value) {
   const n=unsigned(value);
   return (String(n/1000000n)+'.'+String(n%1000000n).padStart(6,'0')).replace(/\.?0+$/,'');
 }
-export const magic=concat(le(C.SPLIFF_PROOF_MAGIC_U32),[C.SPLIFF_PROOF_VERSION]);
+export const magic=concat(le(C.SPLIFF_PROOF_MAGIC_U32),[0]);
 const fields=['domain','anchor','nf0','nf1','cm0','cm1','terms'];
 const values=['amountIn','amountOut','priceE6','confE6','slot','remaining','nextSlot'];
 export function encodeStatement(s) {
@@ -77,7 +77,7 @@ export function merkleTree(leaves) {
     const siblings=[];
     for (let level=0;level<C.SPLIFF_TREE_DEPTH;level++,index>>>=2) {
       const row=layers[level];
-      for (let j=0;j<4;j++) if (j!==(index&3)) siblings.push(row[(index&~3)+j]??empty[level]);
+      for (let j=0;j<4;j++) if (j!==(index&3)) siblings.push(row[index-(index&3)+j]??empty[level]);
     }
     return siblings;
   }
@@ -175,7 +175,10 @@ export function balanced(inputs,outputs) {
   return sums.every(x=>x===0n);
 }
 
-export function checkOrder(p,obs,received,branch=0,remaining=p.locked,nextSlot=0n,asset=0) {
+export function checkOrder(p,obs,received,branch=0,remaining=p.locked,nextSlot=0n,asset=0,decA=0,decB=0) {
+  check([decA,decB].every(x=>Number.isInteger(x) && x>=0 && x<=18) && Math.abs(decA-decB)<=12,
+    'Invalid mint decimals');
+  const scaleA=10n**BigInt(Math.max(0,decB-decA)),scaleB=10n**BigInt(Math.max(0,decA-decB));
   const {priceE6:price,confE6:conf,slot}=obs;
   const index=regimeIndex(obs);
   for (const k of policyFields) unsigned(p[k]);
@@ -189,14 +192,14 @@ export function checkOrder(p,obs,received,branch=0,remaining=p.locked,nextSlot=0
   check((unhex(table)[index>>>3]>>(index&7))&1,'The selected cell blocks this fill');
   if (asset===1) {
     check(remaining===p.locked && received>=p.minOut &&
-      remaining*1000000n*(10000n-p.slipBps)<=received*price*10000n,'Reverse fill outside limits');
+      remaining*scaleB*1000000n*(10000n-p.slipBps)<=received*scaleA*price*10000n,'Reverse fill outside limits');
     return {index,sold:remaining,remaining:0n,nextSlot:0n};
   }
   const sold=p.kind===2 ? p.slice : p.locked;
   check(sold>0n && sold<=remaining && remaining<=p.locked,'Invalid amount or slice');
   check(remaining%sold===0n,'Invalid remaining amount');
   check(p.minOut>0n && unsigned(received)>=p.minOut,'Output below minimum');
-  check(p.slipBps<=10000n && sold*price*(10000n-p.slipBps)<=received*10000000000n,
+  check(p.slipBps<=10000n && sold*scaleA*price*(10000n-p.slipBps)<=received*scaleB*10000000000n,
     'Output exceeds slippage tolerance');
   return {index,sold,remaining:remaining-sold,nextSlot:remaining>sold?unsigned(slot+p.interval):0n};
 }
@@ -210,8 +213,10 @@ export function encodeWitness(w) {
     encodeTerms(w.terms),asKey(w.opening),u64(w.sold),u64(w.received),u64(w.earliest),w.context,
     ...(w.reserves??[]).map(u64),w.tail??[],covenantSuffix(w.covenants));
 }
+export const spendBytes=73+32+4+C.SPLIFF_TREE_DEPTH*128;
+export const witnessPrefixBytes=64+2*spendBytes+2*73+185+32+3*8;
 export function decodeWitness(bytes) {
-  const sizes=[2461,2493,2533,2541,2565,2573,2653,2877,2925,3037];
+  const sizes=[0,32,72,80,104,112,128,176+16,184+16,160+256,96+368,208+368].map(n=>witnessPrefixBytes+n);
   const base=sizes.includes(bytes.length)?bytes.length:bytes.length-196;
   check(bytes instanceof Uint8Array && sizes.includes(base),'Invalid witness length');
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
@@ -226,9 +231,10 @@ export function decodeWitness(bytes) {
   for (const k of policyFields) terms[k]=word();
   for (const key of ['inbox','allow','alternative']) terms[key]=hex(take(32));
   const opening=take(32),sold=word(),received=word(),earliest=word();
-  const tailSize=base===2877?256:base===2925 || base===3037?368:0;
-  const context=take(base===2653?176:base-pos-tailSize);
-  const reserves=base===2653?[word(),word()]:undefined,tail=take(tailSize);
+  const extra=base-pos,fill=extra===176+16 || extra===184+16;
+  const tailSize=extra===160+256?256:extra===96+368 || extra===208+368?368:0;
+  const context=take(fill?extra-16:extra-tailSize);
+  const reserves=fill?[word(),word()]:undefined,tail=take(tailSize);
   let covenants;
   if (base!==bytes.length) {
     check(hex(take(4))===hex(covMagic),'Invalid covenant marker');
@@ -257,7 +263,10 @@ export function checkWitness(s,w) {
   const d=sha(w.pool);
   const same=(x,y)=>check(hex(x)===hex(y),'Opening mismatch');
   const expectedCtx=[0,32,0,32,32,176,80,112,104,104,104,96,208,208,208,160][s.action];
-  check(w.context.length===expectedCtx ||
+  const external=s.action===C.ACT_FILL_ORDER && w.context.length===184;
+  const delegated=s.action===C.ACT_CANCEL_ORDER && w.context.length===112;
+  check(w.context.length===expectedCtx || external || delegated ||
+    (s.action===C.ACT_CREATE_ORDER && w.context.length===128) ||
     (s.action===C.ACT_SHIELD_WITHDRAW && w.context.length===72),'Invalid domain context');
   check((s.action===C.ACT_FILL_ORDER)===!!w.reserves,'Missing or unexpected pool opening');
   check((w.tail?.length??0)===(isPerp(s.action)?368:s.action===C.ACT_PROP_AMM?256:0),'Wrong private tail');
@@ -306,15 +315,27 @@ export function checkWitness(s,w) {
     case C.ACT_CROSS_PAIR: {
       check(primary && a<=1 && hex(w.out0.pk)===t.inbox && w.out0.asset===1-a &&
         w.out0.value===w.received && w.out1.asset===a && w.out1.value+w.sold===before);
-      const fill=checkOrder(t,s,w.received,s.branch%128,before,w.earliest,a);
+      if (external) {
+        const ctx=w.context,v=new DataView(ctx.buffer,ctx.byteOffset,ctx.length);
+        check(w.sold>0n && w.received>0n && w.right.note.salt.some(Boolean) &&
+          ctx.subarray(80,112).some(Boolean) && !ctx.subarray(178).some(Boolean) &&
+          v.getBigUint64(152,true)===w.sold && v.getBigUint64(160,true)===w.received &&
+          v.getBigUint64(168,true)===t.expiry && w.reserves.every(x=>x===0n),'Invalid external fill');
+        same(ctx.subarray(112,144),sha(lotMessage(s,w)));
+        same(ctx.subarray(144,152),utf8('SPLFDEX1'));
+      }
+      const fill=checkOrder(t,s,w.received,s.branch%128,before,w.earliest,a,w.context[176],w.context[177]);
       check(fill.sold===w.sold && (fill.remaining>0n)===(s.branch===128),'Invalid fill schedule');
-      if (s.action===C.ACT_FILL_ORDER) venueState(s,w);
+      if (s.action===C.ACT_FILL_ORDER && !external) venueState(s,w);
       if (s.action===C.ACT_CROSS_PAIR) check(a===0 ? w.sold*s.priceE6===w.received*1000000n : w.sold*1000000n===w.received*s.priceE6);
       conserve([flow(1-a,w.received)],[flow(a,w.sold)]);
       break;
     }
     case C.ACT_CANCEL_ORDER:
-      check(primary && before>0n); conserve(); break;
+      check(primary && before>0n);
+      if (delegated) check(w.out0.asset===a && hex(w.out0.pk)===t.inbox &&
+        w.out0.value===before && !w.out1.value,'Invalid delegated refund');
+      conserve(); break;
     case C.ACT_AMM_SWAP:
       check((venue.fresh || primary) && a<=1 && w.sold>0n && w.received>0n);
       if (venue.fresh) conserve([],[flow(0,w.sold),flow(1,w.received)]);

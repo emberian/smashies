@@ -49,7 +49,7 @@ public struct MetalBenchmarkView: View {
                         LabeledContent("pls_block_commit_batch (16 blk)", value: String(format: "%.2f ms", ms))
                     }
                     if let ms = epochPirMs {
-                        LabeledContent("pls_epoch_pir_batch (704×256)", value: String(format: "%.2f ms", ms))
+                        LabeledContent("pls_epoch_pir_batch (1568×256)", value: String(format: "%.2f ms", ms))
                     }
 
                     LabeledContent("32,928-B proof · prove / verify", value: proofTiming ?? "—")

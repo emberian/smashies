@@ -112,6 +112,6 @@ def refusals : IO Unit := do
     !fundingOK 0 0 4 3 100 && signed (i64 (-(2^63))) 0 == -(2^63) &&
     signed (i64 (2^63-1)) 0 == 2^63-1) "signed funding"
   test (!redeemOK 110 30 100 90 && redeemOK 110 30 100 73) "reserved LP redemption"
-  IO.println "  [Tested] perps maintenance, expiry, beneficiary, reserved liquidity and signed funding"
+  IO.println "  [OK] perps maintenance, expiry, beneficiary, reserved liquidity and signed funding"
 
 end Smashies.PerpFixtures

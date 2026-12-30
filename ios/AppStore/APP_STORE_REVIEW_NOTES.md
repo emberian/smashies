@@ -11,12 +11,12 @@ Smashies iOS falls strictly under **App Store Review Guideline 3.1.5(a)(i) (Cryp
 
 - **Local seed protection.** On a supported device the app requests an Apple Secure Enclave P-256 key with `.biometryCurrentSet`, `.privateKeyUsage` and `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`. P-256 serves only to wrap the local 32-byte post-quantum master seed. The on-chain protocol, guest, SPLF proofs, stealth delivery and PIR wire use zero elliptic curves. The enclave protects the wrapping key. The wallet handles the unsealed seed in process memory during local derivations.
 - **Simulator and test behavior.** The Simulator and the extension memory test use software P-256. `SecureEnclaveVault.makeDefault` also falls back to software if hardware key creation fails or hardware is disabled. This path provides no hardware isolation or biometric guarantee.
-- **No Exchange / No Fiat Custody / No Order Matching Service:** The app constructs local cryptographic objects (2,096-byte `DiversifiedStealth` addresses, 3,088-byte sealed `.smashdrop` deliveries, 704-byte blind `EpochPIR` Merkle queries, 96-byte `Covenant.Spec` delegations, and local perpetuals health simulations). The app does not accept deposits, operate a matching engine, custody counterparties' assets, or transmit fiat currency.
+- **No Exchange / No Fiat Custody / No Order Matching Service:** The app constructs local cryptographic objects (2,096-byte `DiversifiedStealth` addresses, 3,088-byte sealed `.smashdrop` deliveries, 1,568-byte authenticated `EpochPIR` records, 96-byte `Covenant.Spec` delegations, and local perpetuals health simulations). The app does not accept deposits, operate a matching engine, custody counterparties' assets, or transmit fiat currency.
 - **Hard Withdrawal Lock on Offline Delegations (`COV1`):** Offline agent covenants minted through `OfflineAgentMinter` and `SecureEnclaveVault.mintAgentCovenant` derive an isolated domain-separated subkey and permanently refuse bit 3 (`ACT_SHIELD_WITHDRAW = 3`). The grant omits root withdrawal authority and `AgentCovenantCarverView` displays the restriction.
 - **Reviewer Demo Flow (No External Account or Real Funds Required):**
   1. In **Vault**, tap **Create a fresh stealth address**. Share it, or paste a link into **Import or claim .smashdrop**. Claim replies in the same app or extension that generated the address. On iOS 18 or later, **Prove 32,928-B Shielded Transfer on Metal** runs a public example and shows a local unsigned packet preview. Network settings are optional. Checking a blockhash contacts the configured RPC, and sending the public proof contacts the configured relay.
   2. Open the **Agents** tab — verify that **ACT_SHIELD_WITHDRAW (Action 3)** is permanently locked off and tap **Carve Withdrawal-Disabled COV1 Grant** to inspect the `TAG_COV_SPEC` (`0x25`) and `TAG_COVENANT` (`0x24`) digests.
-  3. Open the **Perps** tab — adjust the mark-price slider to exercise local maintenance-margin math and tap **Run Blind EpochPIR + 7-Level vPIR Sync** to verify a local 256-note epoch retrieval against its pinned root.
+  3. Open the **Perps** tab — adjust the mark-price slider to exercise local maintenance-margin math and tap **Run Blind EpochPIR + 16-Level vPIR Sync** to verify a local 256-note epoch retrieval against its pinned root.
   4. Open the **Metal** tab — tap **Run On-Device Metal Benchmark** to observe local GPU compute latency and live Mach memory footprint.
 
 ---
@@ -32,7 +32,7 @@ Smashies iOS falls strictly under **App Store Review Guideline 3.1.5(a)(i) (Cryp
 ## 3. Guideline 2.5.2 — Zero `MAP_JIT` and Zero Downloaded Executable Code
 
 - **Ahead-of-Time Native Code Only:** All Swift targets (`SmashiesMetal`, `SmashiesCore`, `SmashiesUI`) compile AOT into signed ARM64 Mach-O binaries via Xcode. The app never allocates `PROT_EXEC` / `MAP_JIT` pages, embeds no JavaScript/WebAssembly JIT engines, and never downloads executable scripts or plugins at runtime.
-- **Precompiled Metal Shader Pipeline (`.metallib`):** All 7 GPU compute kernels live statically in `Sources/SmashiesMetal/Shaders/SmashiesPLS.metal` (MSL 3.0+, standard `uint64_t` integer arithmetic, zero runtime code generation).
+- **Precompiled Metal Shader Pipeline (`.metallib`):** All 8 GPU compute kernels live statically in `Sources/SmashiesMetal/Shaders/SmashiesPLS.metal` (MSL 3.0+, standard `uint64_t` integer arithmetic, zero runtime code generation).
   - `SmashiesMetalEngine.loadLibrary` first loads a precompiled signed `default.metallib` from `Bundle.module` when built inside an App Store Xcode Archive (`xcrun -sdk iphoneos metal` -> `xcrun -sdk iphoneos metallib`).
   - For Swift Package Manager CLI tests where `default.metallib` is not pre-built, it compiles the static bundled `.metal` file via Apple's system `MTLDevice.makeLibrary(source:options:)`, and falls back to bit-identical Swift CPU arithmetic whenever Metal is unavailable.
   - For App Store release archives, precompile `SmashiesPLS.metal` into `default.metallib` during the Xcode build phase so the shipped `.ipa` performs zero on-device MSL text compilation.
@@ -43,15 +43,15 @@ Smashies iOS falls strictly under **App Store Review Guideline 3.1.5(a)(i) (Cryp
 
 The project uses **48 MiB** as its extension test budget. Device memory pressure and system termination thresholds vary.
 
-`SmashiesCoreMetalTests.testExtensionJetsamFootprintUnder48MiB` exercises a software seed wrap and unseal, a URL and NDEF delivery round trip, a withdrawal-disabled grant and a 704 × 256 EpochPIR retrieval with a seven-level Merkle check. The test reads Mach `task_vm_info.phys_footprint` in bytes, without substituting resident size. The live sample runs inside the batch before releasing its buffers. On Metal it runs after the command completes and before the secret weights are erased. The final sample follows `purgeCachedBuffers()`.
+`SmashiesCoreMetalTests.testExtensionJetsamFootprintUnder48MiB` exercises a software seed wrap and unseal, a URL and NDEF delivery round trip, a withdrawal-disabled grant and a 1,568 × 256 EpochPIR retrieval with a sixteen-level Merkle check. The test reads Mach `task_vm_info.phys_footprint` in bytes, without substituting resident size. The live sample records the highest reading across 128-row batches, including the last short batch. On Metal it runs after the command completes and before the secret weights are erased. The final sample follows `purgeCachedBuffers()`.
 
 | macOS release XCTest | Before | Live buffers | Post-purge |
 |---|---:|---:|---:|
-| Isolated CPU fallback | 5,784,224 B | 8,782,592 B | 8,782,592 B |
-| Full suite, CPU fallback | 31,261,560 B | 31,310,712 B | 31,310,712 B |
-| Metal | Pending | Pending | Pending |
+| Earlier isolated CPU fallback | 5,784,224 B | 8,782,592 B | 8,782,592 B |
+| Earlier full suite, CPU fallback | 31,261,560 B | 31,310,712 B | 31,310,712 B |
+| Metal, 1,568-byte shard | 32,244,600 B | 32,998,264 B | 32,670,584 B |
 
-The release tests used the software enclave backend on macOS. The test host exposed no Metal device. CPU execution allocates no cached GPU buffers. These point samples cannot establish peak use, hardware enclave behavior or an iOS extension’s termination threshold. For a hardware measurement, run `SMASHIES_REQUIRE_METAL=1 swift test -c release --filter testExtensionJetsamFootprintUnder48MiB` on a Metal-capable Mac and record the `backend=metal` result.
+The release tests used the software enclave backend on macOS. The Metal run used an M2 Max. The earlier CPU runs used smaller records. CPU execution allocates no cached GPU buffers. These point samples cannot establish peak use, hardware enclave behavior or an iOS extension’s termination threshold. For a hardware measurement, run `SMASHIES_REQUIRE_METAL=1 swift test -c release --filter testExtensionJetsamFootprintUnder48MiB` on a Metal-capable Mac and record the `backend=metal` result.
 
 ### Extension Memory Engineering Guardrails
 - **Chunked Stealth Scanning:** Full 16,384-announcement batches occupy `50.59 MiB` and belong strictly in the foreground container app (with its own measured memory budget). Inside an iMessage Extension or App Clip, cap `scanStealthBatch` calls to `<= 1,024` announcements (`3.16 MiB`) per Metal submission.

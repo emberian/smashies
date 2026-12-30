@@ -272,7 +272,7 @@ public struct Fp3: Equatable, Sendable {
     }
 }
 
-// MARK: - 4-ary SHA-256 Shielded Note Merkle Tree (Depth 7, Capacity 16,384)
+// MARK: - 4-ary SHA-256 Shielded Note Merkle Tree (Depth 16, Capacity 4,294,967,296)
 
 public enum MerkleTree4 {
     public static func parent(_ c0: Data, _ c1: Data, _ c2: Data, _ c3: Data) -> Data {
@@ -289,11 +289,11 @@ public enum MerkleTree4 {
         return roots
     }()
 
-    /// Reconstructs the 4-ary depth-7 Merkle root from a leaf, index, and 21 sibling 32-byte digests.
-    public static func pathRoot(leaf: Data, index: Int, siblings21: [Data]) -> Data? {
+    /// Reconstructs the 4-ary depth-16 Merkle root from a leaf, index, and 48 sibling 32-byte digests.
+    public static func pathRoot(leaf: Data, index: Int, siblings: [Data]) -> Data? {
         guard leaf.count == 32,
               index >= 0 && index < SpliffConstants.treeCapacity,
-              siblings21.count == SpliffConstants.treeDepth * 3 else {
+              siblings.count == SpliffConstants.treeDepth * 3 else {
             return nil
         }
         var node = leaf
@@ -308,7 +308,7 @@ public enum MerkleTree4 {
                 if j == slot {
                     children.append(node)
                 } else {
-                    let s = siblings21[base + sibCursor]
+                    let s = siblings[base + sibCursor]
                     guard s.count == 32 else { return nil }
                     children.append(s)
                     sibCursor += 1
@@ -320,7 +320,7 @@ public enum MerkleTree4 {
         return node
     }
 
-    /// Verifies a packed 704-byte EpochPIR shard (`leaf[32] || 7 * 96-byte sibling frames`)
+    /// Verifies a packed 1568-byte EpochPIR shard (`leaf[32] || 16 * 96-byte sibling frames`)
     /// against an independently pinned L1 root. Matches `EpochPir.localCheck` in Lean.
     public static func verifyRetrievedShard(
         rawShard: Data,
@@ -338,14 +338,14 @@ public enum MerkleTree4 {
         for i in stride(from: 32, to: rawShard.count, by: 32) {
             siblings.append(rawShard.subdata(in: i..<(i + 32)))
         }
-        guard let computed = pathRoot(leaf: leaf, index: index, siblings21: siblings),
+        guard let computed = pathRoot(leaf: leaf, index: index, siblings: siblings),
               SmashiesCrypto.constantTimeEqual(computed, expectedRoot) else {
             return nil
         }
         return leaf
     }
 
-    /// Builds a full 4-ary depth-7 tree and returns `(root, packed704ByteShards)` for the leaves.
+    /// Builds a full 4-ary depth-16 tree and returns `(root, shards)` for the leaves.
     public static func buildShards(leaves: [Data]) -> (root: Data, shards: [Data]) {
         precondition(leaves.count <= SpliffConstants.treeCapacity)
         var layers: [[Data]] = [leaves]

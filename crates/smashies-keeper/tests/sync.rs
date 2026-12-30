@@ -11,7 +11,7 @@ impl Run {
 }
 
 fn check_pir(run: &Run, db: &Epoch) {
-    // Lean's 704 independent full polynomial products take longer than
+    // Lean's 1,568 independent full polynomial products take longer than
     // the entire guest test. Reuse only an identical successful invocation.
     let fingerprint = sha(&[b"pir-sync 173", &run.cli_hash(), &db.root(), db.bytes()]);
     let cache = support::root()
@@ -63,7 +63,7 @@ fn epoch() -> Epoch {
 fn epoch_authenticated_by_lean_and_browser() {
     let run = Run::new();
     let db = epoch();
-    assert_eq!(db.bytes().len(), 180224);
+    assert_eq!(db.bytes().len(), 256 * 1568);
     run.write("bundle.epoch", db.bytes());
     run.write("root", &db.root());
     check_pir(&run, &db);

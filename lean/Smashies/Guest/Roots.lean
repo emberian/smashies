@@ -6,7 +6,10 @@ open Sbpf Stm Layout AccountWalk Custody SpliffAbi SpliffPages SpliffVerifierAsm
 
 def initVault : Stm := .all [
   count 7, size 33, requireSigner 0, fresh 1 VAULT_DATA_LEN,
-  authority 2, mint 3, mint 5, check .eq (get 3 44 .b1) (get 5 44 .b1),
+  authority 2, mint 3, mint 5, check .le (get 3 44 .b1) 18, check .le (get 5 44 .b1) 18,
+  check .le (get 3 44 .b1) (get 5 44 .b1 + 12), check .le (get 5 44 .b1) (get 3 44 .b1 + 12),
+  .store .b1 (acctDataAddr 1) V_DECIMALS_A.toUInt16 (get 3 44 .b1),
+  .store .b1 (acctDataAddr 1) V_DECIMALS_B.toUInt16 (get 5 44 .b1),
   reserve 4 3 2, reserve 6 5 2, check .ne (orWords (ixPtr 1)) 0,
   put 1 0 (.lit MAGIC_VAULT_U64), copy32 (acctDataAddr 1 V_OFF_AUTHORITY) (acctKeyAddr 2),
   copy32 (acctDataAddr 1 V_OFF_PYTH_FEED) (ixPtr 1),
@@ -28,7 +31,7 @@ def validEpochRootAt (i : Nat) : Stm := .all [
   typed i EPOCH_ROOT_LEN MAGIC_EPOCH_ROOT,
   check .eq (rd (acctPtr i) World.ACCT_WRITABLE_OFF .b1) 0 ERR_WRONG_OWNER,
   bindVault i E_VAULT,
-  check .lt (get i E_EPOCH) (.bin .rsh (get 1 V_OFF_LEAF_COUNT) 16) 209]
+  check .lt (get i E_EPOCH) (.bin .rsh (get 1 V_OFF_LEAF_COUNT) 34) 209]
 
 def countOrEpoch (n : Nat) : Stm :=
   .ite (test .eq (.loadHeap .b8 H_NUM_ACCTS) (num n)) .nop
@@ -52,7 +55,7 @@ def anchor (r : Nat) : Stm :=
       check .eq (rd lastData 0) (.lit MAGIC_EPOCH_ROOT) 209,
       check .eq (rd lastAcct World.ACCT_WRITABLE_OFF .b1) 0 ERR_WRONG_OWNER,
       .memeq32 ERR_CROSS_VAULT_MISMATCH (lastData + num E_VAULT) (acctKeyAddr 1),
-      check .lt (rd lastData E_EPOCH) (.bin .rsh (get 1 V_OFF_LEAF_COUNT) 16) 209,
+      check .lt (rd lastData E_EPOCH) (.bin .rsh (get 1 V_OFF_LEAF_COUNT) 34) 209,
       .memeq32 209 (lastData + num E_ROOT) a])]
 
 def ready (act payer r scratch : Nat) : Stm := .all [
@@ -84,7 +87,8 @@ def settle (payer r scratch nf sys : Nat) : Stm := .all [burnPair r nf sys, fini
 def observation (r : Nat) : Stm := .all [
   check .eq (rd (statement r) S_PRICE) price ERR_STALE_ORACLE,
   check .eq (rd (statement r) S_CONF) confidence ERR_STALE_ORACLE,
-  check .eq (rd (statement r) S_SLOT) slot ERR_STALE_ORACLE,
+  check .le (rd (statement r) S_SLOT) slot ERR_CLOCK_WINDOW_SKEW,
+  check .le (slot - rd (statement r) S_SLOT) (num MAX_STAGING_SLOTS) ERR_CLOCK_WINDOW_SKEW,
   check .gt priceLo 0 ERR_STALE_ORACLE, check .ge priceHi price ERR_STALE_ORACLE,
   regime 13096, check .lt (tmp 13096) 256]
 
@@ -101,7 +105,7 @@ def recipientToken : Stm := .all [
   requireWritable 3, fixedKey (acctOwnerAddr 3) tokenId,
   check .eq (acctDataLen 3) (num SPL_TOKEN_DATA_LEN),
   equal (acctDataAddr 3 SPL_OFF_MINT) (acctKeyAddr 5),
-  check .eq (get 3 SPL_OFF_STATE .b1) 1, check .eq (get 3 109 .b4) 0]
+  tokenState 3]
 
 private def withdrawLeg (dst : Nat) (amount : Expr) : Stm :=
   let srcBal := get 4 SPL_OFF_AMOUNT
@@ -187,7 +191,7 @@ def shieldTransfer : Stm := .all [
   requireCountGe 7, size 1, ready ACT_SHIELD_TRANSFER 0 2 3, optionalObservation 7, context 2 [], settle 0 2 3 4 6]
 
 /-- Permissionless epoch-tree rollover (`IX_ROLLOVER_TREE = 26`).
-Seals a full `16,384`-leaf active root into immutable PDA `["smash-ep", vaultKey, le8(epochIdx)]`
+Seals a full `4,294,967,296`-leaf active root into immutable PDA `["smash-ep", vaultKey, le8(epochIdx)]`
 and resets the active Merkle frontier and ring to the canonical empty tree at `epochIdx + 1`. -/
 def rolloverTree : Stm :=
   let word := get 1 V_OFF_LEAF_COUNT
@@ -196,17 +200,17 @@ def rolloverTree : Stm :=
   .all [
     count 4, size 1, vault, requireWritable 1,
     requireSigner 0, requireWritable 0, requireWritable 2,
-    check .eq (.bin .and word 0xffff) (num SPLIFF_TREE_CAPACITY) ERR_INVALID_IX_DATA,
-    save 13224 (.bin .rsh word 16),
-    check .lt ep 0xffffffffffff ERR_FEE_OVERFLOW,
+    check .eq (.bin .and word 0x3ffffffff) (num SPLIFF_TREE_CAPACITY) ERR_INVALID_IX_DATA,
+    save 13224 (.bin .rsh word 34),
+    check .lt ep 0x3fffffff ERR_FEE_OVERFLOW,
     save 13216 (.lit (strToU64LE "smash-ep")),
     seed 0 (ptr 13216) 8, seed 1 (acctKeyAddr 1) 32, seed 2 (ptr 13224) 8, derive 2 3,
     createPda 2 3 EPOCH_ROOT_LEN,
     put 2 0 (.lit MAGIC_EPOCH_ROOT),
     copy32 (acctDataAddr 2 E_VAULT) (acctKeyAddr 1),
-    put 2 E_EPOCH (.bin .rsh word 16),
+    put 2 E_EPOCH (.bin .rsh word 34),
     copy32 (acctDataAddr 2 E_ROOT) (acctDataAddr 1 V_OFF_MERKLE_ROOT),
-    put 1 V_OFF_LEAF_COUNT (.bin .lsh (.bin .rsh word 16 + 1) 16),
+    put 1 V_OFF_LEAF_COUNT (.bin .lsh (.bin .rsh word 34 + 1) 34),
     save 13232 (num V_FRONTIER),
     .whileLoop (.all [
       .store .b8 (acctDataAddr 1 + off) 0 0,

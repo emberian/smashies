@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// EpochPIR + vPIR client/server arithmetic, 704-byte shard verification, and Tachyon gap digests
-// matching `lean/Smashies/EpochPir.lean` and `web/private-sync.js` byte-for-byte.
+// EpochPIR + vPIR client/server arithmetic, 1568-byte shard verification, and Tachyon gap digests
+// matching `lean/Smashies/Protocol/EpochPir.lean` and `web/src/private-sync.js` byte-for-byte.
 
 import CryptoKit
 import Foundation
 import SmashiesMetal
 
 public enum EpochPir {
-    public static let shardSize = SpliffConstants.epochPirShardBytes // 704 bytes
+    public static let shardSize = SpliffConstants.epochPirShardBytes // 1568 bytes
     public static let recordCount = SpliffConstants.epochPirRecordCount // 256
-    public static let epochBytes = SpliffConstants.epochPirEpochBytes // 180,224 bytes
+    public static let epochBytes = SpliffConstants.epochPirEpochBytes // 401,408 bytes
 
     public struct EncryptedMask: Sendable {
         public let a: [UInt32] // 256 canonical residues
@@ -17,9 +17,9 @@ public enum EpochPir {
     }
 
     public struct PreparedDatabase: Sendable {
-        public let dbRowsFlat: [Int32]   // 704 * 256 (bytes 0..255)
-        public let uMatrixFlat: [Int32]  // 704 * 256 (canonical < P_LS)
-        public let vMatrixFlat: [UInt32] // 704 * 256 (canonical < P_LS)
+        public let dbRowsFlat: [Int32]   // 1568 * 256 (bytes 0..255)
+        public let uMatrixFlat: [Int32]  // 1568 * 256 (canonical < P_LS)
+        public let vMatrixFlat: [UInt32] // 1568 * 256 (canonical < P_LS)
     }
 
     public struct QueryPacket: Sendable {
@@ -30,7 +30,7 @@ public enum EpochPir {
 
     public struct SyncOutcome: Sendable {
         public let leafCommitment: Data  // 32-byte authenticated leaf
-        public let shardBytes: Data      // 704-byte authenticated shard
+        public let shardBytes: Data      // 1568-byte authenticated shard
         public let usedGPU: Bool
     }
 
@@ -149,17 +149,21 @@ public enum EpochPir {
     }
 
     public static func prepareDatabase(shards: [Data], mask: EncryptedMask) -> PreparedDatabase {
+        prepareRows(shards: shards, mask: mask, rows: 0..<shardSize)
+    }
+
+    private static func prepareRows(shards: [Data], mask: EncryptedMask, rows: Range<Int>) -> PreparedDatabase {
         precondition(shards.count == recordCount)
         let aHat = PLSArithmetic.ntt(mask.a)
         let bHat = PLSArithmetic.ntt(mask.b)
 
-        var dbRowsFlat = [Int32](repeating: 0, count: shardSize * recordCount)
-        var uMatrixFlat = [Int32](repeating: 0, count: shardSize * recordCount)
-        var vMatrixFlat = [UInt32](repeating: 0, count: shardSize * recordCount)
+        var dbRowsFlat = [Int32](repeating: 0, count: rows.count * recordCount)
+        var uMatrixFlat = [Int32](repeating: 0, count: rows.count * recordCount)
+        var vMatrixFlat = [UInt32](repeating: 0, count: rows.count * recordCount)
 
         var rowU32 = [UInt32](repeating: 0, count: recordCount)
-        for j in 0..<shardSize {
-            let base = j * recordCount
+        for (row, j) in rows.enumerated() {
+            let base = row * recordCount
             for i in 0..<recordCount {
                 let byteVal = shards[i][shards[i].startIndex + j]
                 dbRowsFlat[base + i] = Int32(byteVal)
@@ -207,7 +211,7 @@ public enum EpochPir {
         return (setup, QueryPacket(rotation: k, query: query, zWeights: zWeights))
     }
 
-    /// Runs a complete blind EpochPIR retrieval + 7-level 4-ary SHA-256 vPIR Merkle check
+    /// Runs a complete blind EpochPIR retrieval + 16-level 4-ary SHA-256 vPIR Merkle check
     /// using the Metal `pls_epoch_pir_batch` kernel (or CPU fallback).
     public static func syncDatabase(
         seed: Data,
@@ -226,31 +230,28 @@ public enum EpochPir {
         }
 
         let (setup, request) = makeQuery(seed: seed, index: index)
-        let prepared = prepareDatabase(shards: shards, mask: setup)
-        let k = request.rotation, query = request.query, zWeights = request.zWeights
-
-        var vAtRot = [UInt32](repeating: 0, count: shardSize)
-        for j in 0..<shardSize {
-            vAtRot[j] = prepared.vMatrixFlat[j * recordCount + k]
-        }
-        if tamperFirstByte {
-            vAtRot[0] = PLSArithmetic.sub(vAtRot[0], PLSArithmetic.pirDelta)
-        }
-
-        let batch = try engine.epochPirBatch(
-            dbRows: prepared.dbRowsFlat,
-            uMatrix: prepared.uMatrixFlat,
-            vAtRot: vAtRot,
-            query: query,
-            zWeights: zWeights,
-            onBuffersLive: onBuffersLive
-        )
-
+        // Use one rotation for the whole record, including the last short
+        // batch. Bound the three host matrices and two Metal copies together.
+        let batchRows = 128
         var recovered = Data(count: shardSize)
-        for j in 0..<shardSize {
-            let word = batch.decodedWords[j]
-            guard word <= 255 else { return nil }
-            recovered[j] = UInt8(word)
+        var usedGPU = true
+        for start in stride(from: 0, to: shardSize, by: batchRows) {
+            let rows = start..<min(start + batchRows, shardSize)
+            let batch = try autoreleasepool {
+                let db = prepareRows(shards: shards, mask: setup, rows: rows)
+                var v = (0..<rows.count).map { db.vMatrixFlat[$0 * recordCount + request.rotation] }
+                if tamperFirstByte && start == 0 {
+                    v[0] = PLSArithmetic.sub(v[0], PLSArithmetic.pirDelta)
+                }
+                return try engine.epochPirBatch(
+                    dbRows: db.dbRowsFlat, uMatrix: db.uMatrixFlat, vAtRot: v,
+                    query: request.query, zWeights: request.zWeights, onBuffersLive: onBuffersLive)
+            }
+            usedGPU = usedGPU && batch.usedGPU
+            for (offset, word) in batch.decodedWords.enumerated() {
+                guard word <= 255 else { return nil }
+                recovered[start + offset] = UInt8(word)
+            }
         }
 
         guard let leaf = MerkleTree4.verifyRetrievedShard(
@@ -261,7 +262,7 @@ public enum EpochPir {
             return nil
         }
 
-        return SyncOutcome(leafCommitment: leaf, shardBytes: recovered, usedGPU: batch.usedGPU)
+        return SyncOutcome(leafCommitment: leaf, shardBytes: recovered, usedGPU: usedGPU)
     }
 
     // MARK: - Tachyon Non-Membership Gap Transport Digests (`TAG_TACHYON = 0x3A`)

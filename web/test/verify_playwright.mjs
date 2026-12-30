@@ -110,17 +110,17 @@ try {
   await page.locator('#backupDialog .close').click();
   await page.locator('#balances button').first().click();
   await see('splitResult','Path verified');
-  assert.equal(await page.locator('#path details').count(),7);
+  assert.equal(await page.locator('#path details').count(),16);
   await click('split');await see('spentCount','1');
   assert.notEqual(await el('anchor').textContent(),anchor);
   await tab('studio');
   await see('workerState','Lean vector matched',60000);
   console.log(await el('workerState').textContent());
   const compute=await page.evaluate(async requireGpu=>{
-    const {verifyWebGpu}=await import('./verify_webgpu.mjs');
+    const {verifyWebGpu}=await import('./test/verify_webgpu.mjs');
     return verifyWebGpu({requireGpu,sizes:[4096]});
   },process.env.SMASHIES_REQUIRE_WEBGPU==='1');
-  assert.equal(compute.limit.sha256,'5ea318a8a42ccb259b8b3a5c63129afe06ed55f63aab5f1683e4eb9c38cee1ae');
+  assert.equal(compute.limit.sha256,'f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07');
   assert.equal(compute.scans[0].count,4096);
   assert.deepEqual(compute.scans[0].verified,[0,173,4095]);
   assert.equal(compute.scans[0].gpuMs!==null,compute.gpu);

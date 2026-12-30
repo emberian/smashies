@@ -179,15 +179,41 @@ structure Asset where
 
 def Asset.idx (a : Asset) := a.second.toNat
 
+def nativeBacking (a : AccountState) : Bool :=
+  readU32LE a.data 109 == 0 ||
+    (readU32LE a.data 109 == 1 &&
+     sliceBytes a.data SPL_OFF_MINT 32 == Custody.nativeMintWords.foldl pushU64LE ByteArray.empty &&
+     (readU64LE a.data 113).toNat + (readU64LE a.data SPL_OFF_AMOUNT).toNat ≤ a.lamports.toNat)
+
+/-- Match the two unsigned guards in Custody.tokenState, including
+    the rent floor before subtracting it from the lamport balance. -/
+theorem nativeBacking_iff (a : AccountState) :
+    nativeBacking a = true ↔ readU32LE a.data 109 = 0 ∨
+      (readU32LE a.data 109 = 1 ∧
+       sliceBytes a.data SPL_OFF_MINT 32 = Custody.nativeMintWords.foldl pushU64LE ByteArray.empty ∧
+       readU64LE a.data 113 ≤ a.lamports ∧
+       readU64LE a.data SPL_OFF_AMOUNT ≤ a.lamports - readU64LE a.data 113) := by
+  have split (rent bal amount : UInt64) :
+      rent.toNat + amount.toNat ≤ bal.toNat ↔ rent ≤ bal ∧ amount ≤ bal - rent := by
+    by_cases h : rent ≤ bal
+    · rw [and_iff_right h, UInt64.le_iff_toNat_le, UInt64.toNat_sub_of_le _ _ h]
+      rw [UInt64.le_iff_toNat_le] at h
+      omega
+    · simp only [h, false_and, iff_false]
+      rw [UInt64.le_iff_toNat_le] at h
+      omega
+  simp only [nativeBacking, Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq,
+    and_assoc, split]
+
 def tokenProfile (a : AccountState) : Bool :=
   a.owner == tokenKey && a.data.size == SPL_TOKEN_DATA_LEN &&
   a.data.get! SPL_OFF_STATE == 1 && readU32LE a.data 72 == 0 &&
-  readU32LE a.data 109 == 0 && readU32LE a.data 129 == 0
+  nativeBacking a && readU32LE a.data 129 == 0
 
 theorem tokenProfile_iff (a : AccountState) :
     tokenProfile a = true ↔ a.owner = tokenKey ∧ a.data.size = SPL_TOKEN_DATA_LEN ∧
     a.data.get! SPL_OFF_STATE = 1 ∧ readU32LE a.data 72 = 0 ∧
-    readU32LE a.data 109 = 0 ∧ readU32LE a.data 129 = 0 := by
+    nativeBacking a ∧ readU32LE a.data 129 = 0 := by
   simp only [tokenProfile, Bool.and_eq_true, beq_iff_eq, and_assoc]
 
 theorem tokenProfile_rejects_non_token_owner {a : AccountState} (h : a.owner ≠ tokenKey) :
@@ -206,7 +232,7 @@ theorem tokenProfile_rejects_delegate {a : AccountState} (h : readU32LE a.data 7
     tokenProfile a = false := by
   exact Bool.eq_false_iff.mpr (fun ok => h ((tokenProfile_iff a).mp ok).2.2.2.1)
 
-theorem tokenProfile_rejects_native {a : AccountState} (h : readU32LE a.data 109 ≠ 0) :
+theorem tokenProfile_rejects_unbacked_native {a : AccountState} (h : ¬ nativeBacking a) :
     tokenProfile a = false := by
   exact Bool.eq_false_iff.mpr (fun ok => h ((tokenProfile_iff a).mp ok).2.2.2.2.1)
 

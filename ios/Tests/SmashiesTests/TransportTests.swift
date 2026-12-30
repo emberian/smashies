@@ -22,10 +22,10 @@ final class TransportTests: XCTestCase {
         XCTAssertEqual(plan.map { $0.bytes.count }.max(), 4023)
         let wire = plan.map(\.bytes).reduce(Data(), +)
         XCTAssertEqual(wire.count, 40385)
-        // SHA-256 of the concatenated web/solana-tx.js packets with the same ordered keys.
+        // SHA-256 of the concatenated web/src/solana-tx.js packets with the same ordered keys.
         XCTAssertEqual(
             Crypto.hexEncode(Crypto.sha256(wire)),
-            "b4da14b3e7b8eb622021f0b25f845571d4e7a7d19fff04c95dd5ac77ce2ce375")
+            "589cd64553662b72586f127f202b8a2abca9bb2e4aa3d6d553dbae5dd6450bca")
         for packet in plan {
             let signatures = packet.signers.map { _ in Data(repeating: 17, count: 64) }
             XCTAssertLessThanOrEqual(try packet.signed(signatures).count, 4096)
@@ -49,7 +49,7 @@ final class TransportTests: XCTestCase {
         r.sponsor = quote
         var statement = withdraw.statement
         statement.replaceSubrange(8..<40, with: Crypto.sha256(pool, quote.context))
-        let witness = withdraw.witness.prefix(2461) + quote.context
+        let witness = withdraw.witness.prefix(SpliffConstants.witnessPrefixBytes) + quote.context
         let fresh = try SmashiesProver().prove(statement: statement, witness: witness)
         let sponsored = try Builder.packetPlan(statement: statement, proof: fresh, route: r)
         let last = try XCTUnwrap(sponsored.last)
@@ -248,7 +248,7 @@ extension SolanaV1TransactionBuilder.Route {
         let pairs = Builder.Key.allCases.enumerated().map { ($1, Data(repeating: UInt8($0 + 1), count: 32)) }
         return Builder.Route(
             keys: Dictionary(uniqueKeysWithValues: pairs),
-            blockhash: Data(repeating: 60, count: 32), scratchLamports: 12_000_000_000)
+            blockhash: Data(repeating: 60, count: 32), scratchLamports: SpliffConstants.scratchRentEstimate)
     }
 
 }

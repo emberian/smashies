@@ -41,7 +41,7 @@ def prepare (dir : System.FilePath) : IO Unit := do
   let idx := field 10
   let locked := field 11
   let pool := req.extract 96 160
-  let endCtx := if act == ACT_PROP_AMM then 320 else if Perp.isAction act then 160+Perp.contextBytes act else if act == ACT_FILL_ORDER then 160+176 else req.size
+  let endCtx := if act == ACT_PROP_AMM then 320 else if Perp.isAction act then 160+Perp.contextBytes act else if act == ACT_FILL_ORDER then req.size-16 else req.size
   let ctx := req.extract 160 endCtx
   let domain := sha256 pool
   let key := sha256 (tag 0xa0 ++ pool)
@@ -65,7 +65,7 @@ def prepare (dir : System.FilePath) : IO Unit := do
     (act == ACT_PROP_AMM && branch == 0 && asset == 0)
   let right := if funding then
       Spend.mk (note 1 received (index+2)) key (index+2) (path leaves (index+2)).1
-    else if act == 7 then
+    else if act == 7 || (act == ACT_FILL_ORDER && ctx.size == externalContextBytes) then
       Spend.mk (Note.mk asset 0 pk (sha256 (tag 0xa3 ++ pool))) key 0 qs
     else dummy (idx+1)
   let right := if act == ACT_PERP_EXPIRE then
@@ -115,16 +115,46 @@ def prepare (dir : System.FilePath) : IO Unit := do
   IO.FS.writeBinFile (dir / "statement.bin") s.encode
   IO.FS.writeBinFile (dir / "witness.bin") w.encode
 
-/-- Independent native replay of all reverse rows and the affine term. -/
+/-- Reference transpose of the local affine operator. Fold committed
+    columns modulo X^256 - 1. Evaluate the virtual columns at
+    gamma^(1 + j % 128), retaining the affine coefficient separately. -/
+def foldedOperator (dag : Cone.Dag) (weights : Array Fp3) (gamma : Fp3) : ByteArray := Id.run do
+  let mut powers := #[gamma]
+  for _ in [:127] do powers := powers.push (powers.back! * gamma)
+  let mut ws := Array.replicate 256 Fp3.zero
+  let mut acc := Fp3.zero
+  for i in [:dag.size] do
+    let row := dag[i]!
+    for (j,a) in (if row.isEmpty then [(i,1)] else row) do
+      let t := weights[i]!.scaleInt a
+      if j == Cone.unitWire then acc := acc + t
+      else if j < SPLIFF_M then ws := ws.set! (j%256) (ws[j%256]! + t)
+      else acc := acc + t * powers[j%128]!
+  let mut buf := acc.encode
+  for w in ws do
+    for b in w.encode do buf := buf.push b
+  return buf
+
 def checkAdjoint (dir : System.FilePath) : IO Unit := do
   let stmt ← IO.FS.readBinFile (dir / "statement.bin")
   let p ← IO.FS.readBinFile (dir / "proof.bin")
   let some rs := checkSumcheck stmt p | throw (IO.userError "invalid sumcheck")
-  let (ws,bias) := Cone.adjoint Cone.dag (eqWeights rs)
-  let mut buf := bias.encode
-  for w in ws do
-    for b in w.encode do buf := buf.push b
+  let bytes ← IO.FS.readBinFile (dir / "matcher.bin")
+  let some dag := Cone.decodeMatcher bytes | throw (IO.userError "invalid matcher")
+  let mut fs := preAlpha stmt p
+  for i in [:15] do
+    let offset := Wire.rounds + 48*i
+    fs := roundHash fs (p.extract offset (offset+48))
+  let gamma := fpChallenge (sha256 (tag TAG_FS_LINEAR ++ fs ++ sha256 bytes))
+  let buf := foldedOperator dag (eqWeights rs) gamma
+  let actual ← IO.FS.readBinFile (dir / "operator.bin")
+  unless actual.extract 0 6168 == buf && actual.extract 7528 7552 == gamma.encode do
+    throw (IO.userError "guest operator or linear challenge mismatch")
+  for i in [:rs.size] do
+    let offset := 7168 + 24*i
+    unless actual.extract offset (offset+24) == rs[i]!.encode do
+      throw (IO.userError s!"guest round challenge mismatch at {i}")
   unless sha256 buf == (← IO.FS.readBinFile (dir / "linear.bin")) do
-    throw (IO.userError "guest adjoint disagrees with the Lean reference")
+    throw (IO.userError "guest operator disagrees with the Lean reference")
 
 end Smashies.TurnFixture

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Rank-2 DiversifiedStealth (X^256 = -1 mod P_LS) matching `lean/Smashies/DiversifiedStealth.lean`
-// and `web/private-sync.js` byte-for-byte.
+// Rank-2 DiversifiedStealth (X^256 = -1 mod P_LS) matching `lean/Smashies/Protocol/DiversifiedStealth.lean`
+// and `web/src/private-sync.js` byte-for-byte.
 
 import CryptoKit
 import Foundation

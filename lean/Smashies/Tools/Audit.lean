@@ -1,7 +1,18 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 /- Full compiled-environment audit, arithmetic, VM and planted refusal checks. -/
 import Lean
-import Smashies
+/- The adaptive model enumerates the complete cubic field in a closed
+definition. Native linking would construct that list before main. Load the
+full Smashies environment in auditEnvironmentAxioms, including both proof
+modules and all dependencies, and link just the runtime checks here. -/
+import Smashies.Tools.SpliffTests
+import Smashies.Guest.CompactScratch
+import Smashies.Guest.GuestRefinement
+import Smashies.Protocol.CancelAndUnwind
+import Smashies.Protocol.CrossVenueAndDiscovery
+import Smashies.Protocol.ExternalDexAndDecimals
+import Smashies.Spliff.ConeSemantics
+import Smashies.Spliff.PlsUnitsAndDerived
 import Smashies.Protocol.Inbox
 
 open Lean
@@ -306,6 +317,10 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.GuestRefinement.isDeadContradiction_sound
   , ``Smashies.GuestRefinement.isMutableTag_iff
   , ``Smashies.GuestRefinement.allHandlersGuarded_true
+  , ``Smashies.GuestRefinement.settlement_dispatch
+  , ``Smashies.GuestRefinement.exit_ticket_persistence
+  , ``Smashies.GuestRefinement.external_fill_snapshot_sound
+  , ``Smashies.CheckTurn.dexDeltas_posting
   , ``Smashies.GuestRefinement.guardProvesMutable_refusal_checks
   , ``Smashies.GuestRefinement.mutableTag_of_short_data
   , ``Smashies.GuestRefinement.mutableTag_of_non_program_owner
@@ -342,6 +357,96 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.ConeSemantics.sumsLoopBuild_sound
   , ``Smashies.ConeSemantics.cone_template_eq_mirror
   , ``Smashies.ConeSemantics.positive_cone_column_end_to_end_sound
+  , ``Smashies.PlsUnitsAndDerived.append_pair_syscall_cu_budget_exact
+  , ``Smashies.PlsUnitsAndDerived.external_mint_surplus_invariant_across_flow
+  , ``Smashies.PlsUnitsAndDerived.zero_rug_order_fill_guarantees
+  , ``Smashies.PlsUnitsAndDerived.d4_slot_projection_cancels_secret_exact
+  , ``Smashies.PlsUnitsAndDerived.staged_verification_scratch_and_v1_packet_plan_exact
+  , ``Smashies.PlsUnitsAndDerived.simd_accumulation_exact
+  , ``Smashies.PlsUnitsAndDerived.pls_prime_and_ord512_eq_32
+  , ``Smashies.PlsUnitsAndDerived.forward_slot
+  , ``Smashies.PlsUnitsAndDerived.no_proper_binomial_factor
+  , ``Smashies.PlsUnitsAndDerived.extGcdPoly_spec
+  , ``Smashies.PlsUnitsAndDerived.nonzero_short_poly_unit_in_all_pls_slots
+  , ``Smashies.PlsUnitsAndDerived.bounded_coefficients_unit
+  , ``Smashies.PlsUnitsAndDerived.pls_unconditional_two_transcript_opening_extraction
+  , ``Smashies.PlsUnitsAndDerived.column_counts
+  , ``Smashies.CancelAndUnwind.delegated_cancel_fixes_refund_to_maker_inbox
+  , ``Smashies.CancelAndUnwind.delegated_cancel_complete
+  , ``Smashies.CancelAndUnwind.delegated_cancel_and_fill_mutually_exclusive_on_order_status
+  , ``Smashies.CancelAndUnwind.delegated_cancel_key_domain_disjoint_from_spend_owner_and_nullifier
+  , ``Smashies.CancelAndUnwind.escape_shell_roundtrip
+  , ``Smashies.CancelAndUnwind.world_prop_escape_preserves_posting_and_writable
+  , ``Smashies.CancelAndUnwind.world_escape_protected_accounts_untouched
+  , ``Smashies.CancelAndUnwind.world_ticket_readback
+  , ``Smashies.CancelAndUnwind.world_perp_open_covered
+  , ``Smashies.CancelAndUnwind.world_public_burn_exact
+  , ``Smashies.CancelAndUnwind.world_prop_dead_manager_liveness_to_zero_reserve
+  , ``Smashies.BlindRendezvous.rendezvous_tag_binds_canonical_lot_or_located_collision
+  , ``Smashies.BlindRendezvous.modeB_matcher_zero_policy_leakage_bijection
+  , ``Smashies.BlindRendezvous.rendezvous_fifo_fair_and_no_stale_match
+  , ``Smashies.Tachyon.tachyon_four_word_state_bisimulates_pda_nullifier_set
+  , ``Smashies.Tachyon.pda_two_root_opening_iff
+  , ``Smashies.CrossVenue.fill_eight_asset_conservation
+  , ``Smashies.CrossVenue.partial_fill_preserves_escrow_owner_and_capability
+  , ``Smashies.CrossVenue.atomic_cross_venue_always_safe
+  , ``Smashies.ExternalDexAndDecimals.decimal_scale_coprime_and_exact_ratio
+  , ``Smashies.ExternalDexAndDecimals.wsol_usdc_9_6_canonical_lots_and_slippage_no_overflow
+  , ``Smashies.ExternalDexAndDecimals.frontier_history_boundary
+  , ``Smashies.ExternalDexAndDecimals.external_dex_cpi_balance_sandwich
+  , ``Smashies.ExternalDexAndDecimals.external_dex_cpi_preserves_posting_both_mints
+  , ``Smashies.ExternalDexAndDecimals.external_dex_solver_paid_only_excess
+  , ``Smashies.ExternalDexAndDecimals.external_dex_authenticated_delivery
+  , ``Smashies.ExternalDexAndDecimals.external_dex_cpi_zero_rug_and_book_backed
+  , ``Smashies.ExternalDexAndDecimals.staging_window_blocks_stale_replay_and_preserves_dca_cadence
+  , ``Smashies.ExternalDexAndDecimals.batch_net_residual_crossing_minimizes_external_dex_volume
+  , ``Smashies.ExternalDexAndDecimals.serverless_perp_no_operator_salt_needed_and_always_solvent
+  , ``Smashies.ExternalDexAndDecimals.serverless_perp_hides_direction_and_leverage
+  , ``Smashies.CompactScratch.compact_scratch_rent_strictly_below_0_30_sol
+  , ``Smashies.CompactScratch.compact_stage1_memory
+  , ``Smashies.CompactScratch.commitment_byte_budget
+  , ``Smashies.CompactScratch.compact_stage2_memory_disjoint_in_32k_heap_and_8k_work
+  , ``Smashies.CompactScratch.compactStage2_recovers_identical_T_and_D4
+  , ``Smashies.CompactScratch.compactStage2_widths
+  , ``Smashies.CompactScratch.circular_or_remap_virtual_adjoint_equiv
+  -- Resolved in the imported proof environment below, with the same authored-name check.
+  , `Smashies.SpliffCoreBridge.descriptor_well_formed
+  , `Smashies.SpliffCoreBridge.evalCone_iff_diagonal
+  , `Smashies.SpliffCoreBridge.column_ports
+  , `Smashies.SpliffCoreBridge.authenticated_digest
+  , `Smashies.SpliffCoreBridge.checked_action_of_columns
+  , `Smashies.SpliffCoreBridge.fork_opening
+  , `Smashies.SpliffCoreBridge.production_profile_bounds
+  , `Smashies.SpliffCoreBridge.strict_dimensions_example
+  , `Smashies.SpliffCoreBridge.cone_dag_lowers_to_spliff_system_relation
+  , `Smashies.SpliffCoreBridge.heavy_leaf_forces_integer_gram
+  , `Smashies.SpliffCoreBridge.smashies_adaptive_qrom_and_cascade_soundness
+  , `Smashies.SpliffCoreBridge.retry_counts_tail
+  , `Smashies.SpliffCoreBridge.accepted_shift_variance
+  , `Smashies.SpliffCoreBridge.smashies_honest_prover_completeness_and_retry_tail
+  , `Smashies.SpliffCoreBridge.schedule_public
+  , `Smashies.SpliffCoreBridge.shift_bound
+  , `Smashies.SpliffCoreBridge.smashies_hvzk_simulator_and_mlwe_hiding
+  , `Smashies.MasterSystemTheorems.split_cost_exact
+  , `Smashies.MasterSystemTheorems.market_histories
+  , `Smashies.MasterSystemTheorems.order_histories
+  , `Smashies.MasterSystemTheorems.routing_safety
+  , `Smashies.MasterSystemTheorems.settlement_of_evidence
+  , `Smashies.MasterSystemTheorems.body_turn
+  , `Smashies.MasterSystemTheorems.two_calls_with_foreign
+  , `Smashies.MasterSystemTheorems.continuous_progress
+  , `Smashies.MasterSystemTheorems.cancel_exit
+  , `Smashies.MasterSystemTheorems.clean_lease_exits
+  , `Smashies.MasterSystemTheorems.clean_vault_exit
+  , `Smashies.MasterSystemTheorems.sponsored_exit
+  , `Smashies.MasterSystemTheorems.uniform_query
+  , `Smashies.MasterSystemTheorems.matcher_privacy
+  , `Smashies.MasterSystemTheorems.paid_lease_example
+  , `Smashies.MasterSystemTheorems.foreign_example
+  , `Smashies.MasterSystemTheorems.master_theorem_I_elf_safety_and_financial_refinement
+  , `Smashies.MasterSystemTheorems.master_theorem_II_universal_progress_and_drainability
+  , `Smashies.MasterSystemTheorems.master_theorem_III_hvzk_and_public_schedule_privacy
+  , `Smashies.MasterSystemTheorems.master_theorems_nonvacuous_on_production_elf
   ]
 
 private def dependencies (info : ConstantInfo) : Array Name := Id.run do
@@ -466,6 +571,114 @@ def auditEnvironmentAxioms : IO Unit := do
   IO.println "  [OK] 0 authored theorems of the form ∀ ..., P → P"
   IO.println s!"  [OK] 0 custom axioms, 0 forbidden references, transitive axioms {checked.axioms.toArray}"
 
+/- Execute a write, a continuation and an abort on the decoded production
+image. The scratch account is funded before the first instruction. -/
+open Smashies.Layout Smashies.ProgramProofs Smashies.World in
+private def scratchLifecycle (img : LoadedElf) : IO Unit := do
+  let code ← IO.ofExcept (decodeSlots img.text)
+  let key := fun (n : UInt8) => ByteArray.mk (Array.replicate 32 n)
+  let id := key 9
+  let payer := key 1
+  let scratch := key 2
+  let system := zero32
+  let rent := (Smashies.CompactScratch.solanaRentExemptLamports Smashies.SpliffPages.scratchLen).toUInt64
+  let initial : World := fun k =>
+    if k == scratch then ⟨rent,⟨Array.replicate Smashies.SpliffPages.scratchLen 0⟩,id,false⟩
+    else if k == payer then ⟨1000000,.empty,system,false⟩
+    else ⟨1,.empty,system,true⟩
+  let env : HostEnv := { sha256 := Smashies.sha256, clockSlot := 1, clockTs := 0,
+                         findPda := fun _ _ => (zero32,0) }
+  let call := fun (w : World) (ms : List AccountMetaSpec) (ix : ByteArray) => do
+    let some (input,offs,_) := serializeAgaveInputBuffer w ms ix id
+      | throw (IO.userError "loader rejected scratch fixture")
+    let .returned rc mem left := runVm code env MAX_CU (mkEntryVm img.rodata input)
+      | throw (IO.userError "scratch fixture VM fault")
+    if rc != 0 || left == 0 then throw (IO.userError s!"scratch call {ix[0]!} rc={rc} left={left}")
+    let u : World := fun k =>
+      if k == payer then readPostAccount mem.input offs[0]! false
+      else if k == scratch then readPostAccount mem.input offs[1]! false
+      else w k
+    let keys := [payer,scratch,system]
+    for m in ms, off in offs do
+      if !m.isWritable then
+        let a := w m.pubkey
+        let b := readPostAccount mem.input off a.executable
+        unless a.lamports == b.lamports && a.owner == b.owner && a.data == b.data do
+          throw (IO.userError "scratch changed a read-only account")
+    unless Smashies.CheckTurn.writable id keys w u &&
+        [false,true].all (fun m => Smashies.CheckTurn.postingCheck id env.findPda ⟨scratch,m⟩ keys w u) &&
+        (w payer).lamports.toNat + (w scratch).lamports.toNat =
+          (u payer).lamports.toNat + (u scratch).lamports.toNat do
+      throw (IO.userError "scratch accounting check failed")
+    return (u,MAX_CU-left)
+  let write := fun (off : UInt32) (payload : ByteArray) =>
+    pushU32LE (pushU32LE ⟨#[IX_WRITE_PAGE.toUInt8,3]⟩ off) Wire.size.toUInt32 ++ payload
+  let owner : AccountMetaSpec := ⟨payer,true,true⟩
+  let metas := [owner,⟨scratch,true,true⟩,⟨system,false,false⟩]
+  let (w,c₁) ← call initial metas (write 0 (Wire.magic.extract 0 2))
+  let (u,c₂) ← call w metas (write 2 (Wire.magic.extract 2 Wire.magic.size))
+  unless (u scratch).data.extract SCRATCH_HEADER_LEN (SCRATCH_HEADER_LEN+Wire.magic.size) == Wire.magic &&
+      (readU32LE (u scratch).data 44).toNat == Wire.magic.size do
+    throw (IO.userError "scratch append cursor or payload mismatch")
+  let (f,c₃) ← call u [owner,⟨scratch,false,true⟩] ⟨#[IX_ABORT.toUInt8]⟩
+  unless (f scratch).lamports == 0 && (f scratch).data.isEmpty &&
+      (f payer).lamports == (initial payer).lamports + rent do
+    throw (IO.userError "scratch refund mismatch")
+  IO.println s!"  [OK] decoded ELF scratch writes and abort, refunded {rent} lamports, VM CU {c₁}/{c₂}/{c₃}"
+
+private def checkDescriptorBounds : IO Unit := do
+  let tpl := Cone.template
+  checkBool "DAG row and digest bounds for the core descriptor"
+    (tpl.2.size == SPLIFF_M && tpl.2.all (fun row =>
+      row.length ≤ 10 && row.all (fun t =>
+        t.1 < 2*SPLIFF_M && -128 ≤ t.2 && t.2 ≤ 127 && t.2 != 0)) &&
+      tpl.1.digest.size == 256 && tpl.1.digest.all (fun u =>
+        u < 32767 || (SPLIFF_M ≤ u && u < SPLIFF_M+32767)))
+
+/- Recover the six terminal indices from the executable message schedule.
+For a fixture with no policy commitment use the first zero padding column.
+This is a test adapter. The verifier must authenticate this layout itself. -/
+open Smashies.PublicWiringBridge in
+private def checkFixtureWiring (s : SpliffStatement) (w : Witness) : IO Unit := do
+  let tr ← IO.ofExcept (buildTrace s w)
+  let mut starts := #[]
+  let mut ends := #[]
+  let mut next := 0
+  for msg in messages s w do
+    starts := starts.push next
+    next := next + Smashies.PlsUnitsAndDerived.shaBlocks msg.size
+    ends := ends.push (msg, next-1)
+  unless next == tr.active do throw (IO.userError "SHA column count")
+  let terminal := fun (msg : ByteArray) => do
+    let some (_,i) := ends.find? (fun e => e.1 == msg)
+      | throw (IO.userError "missing terminal message")
+    return i
+  let nf := fun (sp : Spend) => nfMessage w.domain sp.sk (sp.note.cm w.domain) sp.idx (sp.note.value == 0)
+  let cm := fun (n : Note) => noteMessage w.domain n.asset n.value n.pk n.salt
+  let policy ← if s.policyCommit == zero32 then do
+    unless next < SPLIFF_K do throw (IO.userError "missing policy padding")
+    pure next
+  else terminal (frame #[tag TAG_ORDER_POL,w.opening,w.terms.encode])
+  if h : tr.active ≤ SPLIFF_K then
+    let sc : ScheduleSpec := ⟨tr.active,h,starts.contains,
+      ← terminal (frame #[w.pool,w.context]),← terminal (nf w.left),← terminal (nf w.right),
+      ← terminal (cm w.out0),← terminal (cm w.out1),policy⟩
+    let ok := fun stmt => checkPublicWiring Cone.template.1.digest stmt sc (.ofTrace tr)
+    unless ok s && !ok {s with cm0 := s.cm0.set! 0 (s.cm0[0]! ^^^ 1)} do
+      throw (IO.userError s!"public SHA wiring for action {s.action}")
+  else throw (IO.userError "active columns exceed the grid")
+
+private def checkActionLayouts : IO Unit := do
+  let examples := Smashies.SpliffTests.actions ++
+    ["perp-lp","perp-open-long","perp-close","perp-expire","prop-fill"]
+  unless examples.length == 15 do throw (IO.userError "expected one fixture for each action")
+  for name in examples, action in [1:16] do
+    let (s,w) ← IO.ofExcept (Smashies.SpliffTests.fixture name)
+    unless s.action == action && checkWitness s w do
+      throw (IO.userError s!"invalid action fixture {name}")
+    checkFixtureWiring s w
+  IO.println "  [OK] 15 action layouts and altered output commitment refusals"
+
 def main : IO UInt32 := do
   IO.println "=== Smashies Lean v4.37.1 Verification, Axiom-Hygiene & Planted-Refusal Audit ==="
   auditEnvironmentAxioms
@@ -518,6 +731,9 @@ def main : IO UInt32 := do
     | .error e => throw (IO.userError s!"parseSbpfV3Elf failed: {e}")
   checkBool "Production sBPFv3 ELF parses with entryPc == 0 and decoded instruction slots"
     (img.entryPc == 0 && (decodeSlots img.text).isOk)
+  scratchLifecycle img
+  checkDescriptorBounds
+  checkActionLayouts
   Smashies.SpliffTests.selfTest
   checkBool "Inbox ChaCha20-Poly1305 independent vector and authentication" Smashies.Inbox.checkVector
   checkBool "256-slot PIR and Vault path rejection" (Smashies.EpochPir.selfTest "7c-test-epoch".toUTF8)

@@ -190,6 +190,11 @@ impl Market {
         for _ in 0..32768 / STAGE1_ROWS {
             h.ok(crank.clone(), vec![IX_STAGE1 as u8], &[]);
         }
+        fs::write(
+            p.dir.join("matcher.bin"),
+            &h.data(self.cone)[SCRATCH_HEADER_LEN..],
+        )
+        .unwrap();
         h.first_terminal(p, None);
         h.terminal(None);
     }
@@ -291,7 +296,61 @@ fn prop_amm_and_custom_covenants() {
     let burn = h.prove(market.request(last, closed, lp, 10000));
     market.verify_custom(&mut h, &burn);
     let redeemed = h.leaves.len();
-    h.settle(&burn, &[rw(key), ro(h.feed)], &closed.hash(), &[]);
+    let digest = Sha256::digest(&burn.statement);
+    let ticket = Address::find_program_address(&[b"spl-exit", key.as_ref(), &digest], &h.program).0;
+    let post = vec![
+        sign(h.p()),
+        rw(h.v()),
+        rw(h.receipt(h.p())),
+        rw(h.page(h.p(), 3)),
+        ro(key),
+        ro(h.feed),
+        rw(ticket),
+        ro(SYSTEM),
+    ];
+    use smashies_keeper::crank::{Key, Venue};
+    let request = settlement::planned(
+        &h,
+        &burn,
+        Venue::RequestExit { market: Key(key) },
+        true,
+        &closed.hash(),
+    );
+    assert_eq!(post, request.accounts);
+    assert_eq!(request.data[0], IX_REQUEST_EXIT as u8);
+    h.ok(request.accounts, request.data, &[]);
+    let record = h.data(ticket);
+    assert_eq!(record.len(), EXIT_LEN);
+    assert_eq!(&record[..8], b"SPLFEXT1");
+    assert_eq!(&record[X_STATE..X_REQUESTER], &last.hash());
+    assert_eq!(&record[X_REQUESTER..X_ID], digest.as_slice());
+    assert_eq!(h.word(ticket, X_DEADLINE), START + EXIT_GRACE as u64);
+    let mut force = h.accounts(&burn);
+    force.extend([rw(key), ro(ticket)]);
+    let payload = [
+        &[IX_FORCE_EXIT as u8][..],
+        &closed.hash(),
+        &0u64.to_le_bytes(),
+    ]
+    .concat();
+    h.time(START + EXIT_GRACE as u64, 1_800_000_060);
+    h.reject(force.clone(), payload.clone(), &[], 117);
+    h.time(START + EXIT_GRACE as u64 + 1, 1_800_000_061);
+    let mut wrong = payload.clone();
+    wrong[1] ^= 1;
+    h.reject(force.clone(), wrong, &[], 208);
+    let exit = settlement::planned(
+        &h,
+        &burn,
+        Venue::ForceExit { market: Key(key) },
+        false,
+        &payload[1..],
+    );
+    assert_eq!(force, exit.accounts);
+    assert_eq!(payload, exit.data);
+    h.ok(exit.accounts, exit.data, &[]);
+    h.remember(&burn, h.p());
+    assert_eq!(h.data(ticket), record);
     assert_eq!(&h.data(key)[VENUE_STATE..PROP_FAIRNESS], &closed.hash());
     // A marked spend on a normally unpriced action also needs a live
     // observation. The guest cannot tell which notes have a covenant.

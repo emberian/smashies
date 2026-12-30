@@ -30,14 +30,14 @@ def rodata := emptyRoots ++ Smashies.sha256 Spliff.vkBytes ++ Smashies.sha256 co
 def vkLen := SPLIFF_NSIS * (SPLIFF_BLK_RINGS + SPLIFF_LEAF_RINGS) * 4
 def proofLen := Spliff.Wire.size
 def proofOff := SCRATCH_HEADER_LEN
-def workOff := (proofOff + proofLen + 7) / 8 * 8
+def workOff := proofOff + proofLen
 def scratchLen := workOff + WORKSPACE_LEN
 def proof (i := 1) := acctDataAddr i proofOff
 
-theorem page_bounds : scratchLen = 1638680 ∧ vkLen = 1949696 ∧
+theorem page_bounds : scratchLen = 41216 ∧ vkLen = 1949696 ∧
     scratchLen ≤ SPLIFF_MAX_ACCT_DATA_LEN ∧
     SCRATCH_HEADER_LEN + vkLen ≤ SPLIFF_MAX_ACCT_DATA_LEN ∧ proofLen ≤ SPLIFF_MAX_PROOF_BYTES ∧
-    workOff ≥ proofOff + proofLen ∧ WORKSPACE_LEN ≥ 65536 := by decide
+    workOff % 8 = 0 ∧ workOff = 33024 ∧ WORKSPACE_LEN = 8192 := by decide
 
 def pagePda (i payer : Nat) (kind : Expr) : Stm := .all [
   save 13216 (.lit (strToU64LE "spl-page")), save 13224 kind,

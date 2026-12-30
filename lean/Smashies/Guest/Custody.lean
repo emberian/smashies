@@ -117,11 +117,22 @@ def createPda (i sys len : Nat) : Stm := .all [
 def mint (i : Nat) : Stm := .all [
   fixedKey (acctOwnerAddr i) tokenId, check .eq (acctDataLen i) 82,
   check .eq (get i 45 .b1) 1, check .eq (get i 46 .b4) 0]
+/-- A native SPL balance must be backed above its stored rent reserve. -/
+def nativeMintWords : List UInt64 := [9548101793880775430,3873122370134698235,
+  6141761017446253786,72057594053697688]
+
+def tokenState (i : Nat) : Stm := .all [
+  check .eq (get i SPL_OFF_STATE .b1) 1,
+  .ite (test .eq (get i 109 .b4) 0) .nop (.all [
+    check .eq (get i 109 .b4) 1, fixedKey (acctDataAddr i SPL_OFF_MINT) nativeMintWords,
+    check .ge (acctLamports i) (get i 113) ERR_RESERVE_UNDERFLOW,
+    check .ge (acctLamports i - get i 113) (get i SPL_OFF_AMOUNT) ERR_RESERVE_UNDERFLOW])]
+
 def token (i m a : Nat) : Stm := .all [
   fixedKey (acctOwnerAddr i) tokenId, check .eq (acctDataLen i) (num SPL_TOKEN_DATA_LEN),
   equal (acctDataAddr i SPL_OFF_MINT) (acctKeyAddr m),
   equal (acctDataAddr i SPL_OFF_OWNER) (acctKeyAddr a),
-  check .eq (get i SPL_OFF_STATE .b1) 1, check .eq (get i 109 .b4) 0]
+  tokenState i]
 def reserve (i m a : Nat) : Stm := .all [
   token i m a, check .eq (get i 72 .b4) 0 ERR_WRONG_OWNER,
   check .eq (get i 129 .b4) 0 ERR_WRONG_OWNER]

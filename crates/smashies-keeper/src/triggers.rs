@@ -97,7 +97,9 @@ pub fn ready(relay: &Relay, slot: u64, price: Option<Observation>) -> bool {
     }
     price.is_some_and(|p| {
         p.slot == slot
-            && relay.slot() == slot
+            && slot
+                .checked_sub(relay.slot())
+                .is_some_and(|age| age <= MAX_STAGING_SLOTS as u64)
             && relay.price() == p.price_e6
             && relay.confidence() == p.conf_e6
     })

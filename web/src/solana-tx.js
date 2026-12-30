@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-import {concat,le,hex,check,hash,un64} from './bytes.js';
+import {concat,le,hex,check,hash,un64,sha,utf8} from './bytes.js';
 import {isPerp} from './markets.js';
 import {asKey as key,zero,decodeStatement,unsigned} from './spliff-wire.js';
 import {PROOF_BYTES,verifySpliff} from './smashies-prover.js';
@@ -76,9 +76,33 @@ export function verifyStage1(statement,route) {
 }
 export const verifyStage2=route=>tx(route,[rw(route.scratch),ro(route.vk),rw(route.receipt)],Uint8Array.of(IX_STAGE2));
 export function settlement(statement,route) {
-  const {action,asset,branch,slot,terms,priceE6}=decodeStatement(statement);
+  const {action,asset,branch,slot,terms,priceE6,domain}=decodeStatement(statement);
   const r=route;
+  let opcode=IX_SETTLE_BASE+action;
   const accounts=[rw(r.vault),rw(r.receipt)];
+  const ctx=r.orderContext;
+  if (ctx) {
+    check(ctx instanceof Uint8Array && hex(sha(key(r.program),key(r.vault),ctx))===hex(domain) &&
+      hex(ctx.subarray(0,32))===hex(key(r.order)),'Order context mismatch');
+    check((action===C.ACT_CREATE_ORDER && ctx.length===128) ||
+      (action===C.ACT_FILL_ORDER && ctx.length===184) ||
+      (action===C.ACT_CANCEL_ORDER && ctx.length===112),'Unexpected order extension');
+  }
+  if (r.exit) {
+    check(action===C.ACT_PROP_AMM && !branch && asset===C.ASSET_PROP_LP && !r.initialize &&
+      key(r.newState).some(Boolean),'Exit requires a PropVault redemption');
+    accounts.push(rw(r.scratch));
+    if (r.exit==='request') {
+      accounts.push(ro(r.venue),ro(r.feed),rw(r.ticket),system);
+      opcode=C.IX_REQUEST_EXIT;
+    } else {
+      check(r.exit==='force','Unknown exit instruction');
+      accounts.push(rw(r.nf0),rw(r.nf1),system,rw(r.venue),ro(r.ticket));
+      opcode=C.IX_FORCE_EXIT;
+    }
+    if (r.epochRoot) accounts.push(ro(r.epochRoot));
+    return tx(r,accounts,concat([opcode],r.newState,r.exit==='force'?le(unsigned(r.age),8):[]));
+  }
   if (action===C.ACT_SHIELD_DEPOSIT || action===C.ACT_SHIELD_WITHDRAW)
     accounts.push(rw(r.wallet),rw(r.reserve),ro(r.mint),ro(r.authority),ro(r.token));
   accounts.push(rw(r.scratch),rw(r.nf0),rw(r.nf1),system);
@@ -86,7 +110,25 @@ export function settlement(statement,route) {
   if (action>=C.ACT_CREATE_ORDER && action<=C.ACT_CROSS_PAIR) {
     accounts.push({...rw(r.order),signer:action===C.ACT_CREATE_ORDER});
     if (action===C.ACT_FILL_ORDER || action===C.ACT_CROSS_PAIR) accounts.push(ro(r.feed));
-    if (action===C.ACT_FILL_ORDER) {
+    if (ctx && action===C.ACT_CREATE_ORDER) {
+      for (const i of [32,64,96]) check(ctx.subarray(i,i+32).some(Boolean),'Missing refund binding');
+      payload=ctx.subarray(32);
+    } else if (ctx && action===C.ACT_CANCEL_ORDER) {
+      opcode=C.IX_DELEGATED_CANCEL;
+      payload=key(r.capability);
+      check(payload.some(Boolean) && hex(sha([C.TAG_CANCEL_PK],payload,r.order))===hex(ctx.subarray(80)),
+        'Cancellation capability mismatch');
+    } else if (ctx && action===C.ACT_FILL_ORDER) {
+      opcode=C.IX_FILL_EXTERNAL_DEX;
+      check(!r.epochRoot && r.routerData instanceof Uint8Array && r.routerData.length>0 &&
+        hex(ctx.subarray(144,152))===hex(utf8('SPLFDEX1')),'Invalid router payload');
+      const sold=ctx.subarray(152,160),received=ctx.subarray(160,168);
+      const lot=sha([C.TAG_CROSS_LOT],asset?received:sold,asset?sold:received,key(r.lotSalt));
+      check(hex(lot)===hex(ctx.subarray(112,144)),'Lot mismatch');
+      accounts.push(rw(r.sellReserve),rw(r.buyReserve),ro(r.authority),ro(r.token),
+        rw(r.sellDestination),rw(r.buyInventory),ro(ctx.subarray(80,112)));
+      payload=concat(ctx.subarray(144),r.lotSalt,r.routerData);
+    } else if (action===C.ACT_FILL_ORDER) {
       check(!r.initialize && key(r.newState).some(Boolean),'A fill requires an existing AMM and a new state');
       accounts.push(rw(r.venue));
       payload=key(r.newState);
@@ -126,7 +168,8 @@ export function settlement(statement,route) {
   // observation. The presence of the price is public in the statement.
   if (priceE6 && [C.ACT_SHIELD_TRANSFER,C.ACT_SHIELD_WITHDRAW,C.ACT_CREATE_ORDER,
     C.ACT_CANCEL_ORDER,C.ACT_AMM_SWAP,C.ACT_PARTITION_MINT].includes(action)) accounts.push(ro(r.feed));
-  return tx(route,accounts,concat([IX_SETTLE_BASE+action],payload));
+  if (r.epochRoot) accounts.push(ro(r.epochRoot));
+  return tx(route,accounts,concat([opcode],payload));
 }
 // Extract only public routing fields. The private tail never enters a packet.
 export function marketRoute(statement,ctx) {

@@ -78,7 +78,8 @@ theorem verify_requires_checks (stmt proof : ByteArray)
 /-- Both private balance changes and both state hashes are required by
     the local predicate. This does not extract a witness from a receipt. -/
 theorem fill_debit (s : SpliffStatement) (w : Witness)
-    (ok : checkWitness s w = true) (act : s.action = ACT_FILL_ORDER) :
+    (ok : checkWitness s w = true) (act : s.action = ACT_FILL_ORDER)
+    (pool : w.external = false) :
     let (x,y) := w.fillBefore
     let (a,b) := w.fillAfter s.asset
     let vault := w.pool.extract 32 64
@@ -91,7 +92,7 @@ theorem fill_debit (s : SpliffStatement) (w : Witness)
   have hp := ok.2
   simp only [Witness.predicate,act,ACT_FILL_ORDER,Bool.and_eq_true] at hp
   have hf := hp.2
-  simp only [Witness.fundedFill,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq] at hf
+  simp only [pool, Bool.false_eq_true, ite_false, Witness.fundedFill,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq] at hf
   obtain ⟨_,⟨⟨⟨⟨⟨h,hd⟩,_⟩,_⟩,hk⟩,ho⟩,hn⟩ := hf
   simp only [Witness.fillAfter] at *
   refine And.intro hk (And.intro ho (And.intro hn ?_))

@@ -13,7 +13,7 @@ fn key(i: u8) -> Key {
 fn relay(action: u8, priced: bool, matcher: bool) -> Relay {
     let mut s = [0; SPLIFF_STATEMENT_BYTES];
     let mut proof = vec![0; PROOF_LEN];
-    s[..5].copy_from_slice(b"SPLF\x02");
+    s[..5].copy_from_slice(b"SPLF\x00");
     proof[..5].copy_from_slice(&s[..5]);
     s[S_ACTION] = action;
     for (i, field) in [S_DOMAIN, S_ANCHOR, S_NF0, S_NF1, S_CM0, S_CM1]
@@ -50,6 +50,28 @@ fn route(venue: Venue, priced: bool, payload: Vec<u8>) -> Route {
         pyth: priced.then(|| key(7)),
         venue,
         payload: hex(&payload),
+    }
+}
+
+#[test]
+fn frame_and_observation_boundaries() {
+    let r = relay(5, true, false);
+    let mut s = *r.statement();
+    let mut proof = r.proof().to_vec();
+    for i in 4..8 {
+        proof[i] = 2;
+        if i == 4 {
+            s[i] = 2;
+        }
+        assert!(Relay::new(&s, proof.clone()).is_err());
+        proof[i] = 0;
+        s[4] = 0;
+    }
+    for slot in [41, 42, 62, 63] {
+        assert_eq!(
+            smashies_keeper::triggers::ready(&r, slot, Some(price(slot))),
+            (42..=62).contains(&slot)
+        );
     }
 }
 

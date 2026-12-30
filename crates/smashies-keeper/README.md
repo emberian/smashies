@@ -49,7 +49,11 @@ Omit `payload` for empty instruction tails. Otherwise supply just the bytes afte
 |---|---|---|
 | 1, 3 | `cash` with wallet, reserve, mint | 0 |
 | 2 | `transfer` | 0 |
-| 4, 6 | `order` with order | 0 |
+| 4, 6 | `order` with order | 0, or 96 on create to pin a cancellation capability digest and both refund commitments |
+| 6 | `delegated_cancel` with order | 32-byte bearer capability |
+| 5 | `external_dex` with order, reserve_sell, reserve_buy, treasury, inventory, router | 40-byte quote, 32-byte lot salt and router data |
+| 15 | `request_exit` with market | 32-byte LP burn successor |
+| 15 | `force_exit` with market | Same successor followed by the original eight-byte oracle age |
 | 5 | `fill` with order, pool | 32 |
 | 7 | `cross` with order, other_payer, other_receipt, other_scratch, other_spent (two keys), other_order | 32 |
 | 8, 9, 10, 11, 15 | `market` with market, fresh (boolean) | 32, or 48 on first mint and 88 on first PropVault liquidity |
@@ -57,11 +61,15 @@ Omit `payload` for empty instruction tails. Otherwise supply just the bytes afte
 
 Include `pyth` for 5, 7, 10–15 and priced 2, 3, 4, 6, 8, 9. A cross needs the other party's independently prepared receipt and signature. A custom PropVault start adds the read-only registered vault before the optional System Program. Its policy, registry and sealed matcher digests must agree. Use a free kind-2 uploader PDA to install the matcher. The planner checks row boundaries against the guest, prefunds rent, continues contiguous writes and resumes 512-row validation from the page hash field.
 
-Offline planning assumes fresh scratch and ready shared pages. Pass rent for 1,638,680 bytes in lamports. `packets[].unsigned` is base64 SIMD-0296 v1 with zero signature slots and a 4,096-byte signed limit. Zero-blockhash templates require a new blockhash before signing. Supply `--hashes FILE` after rent for one base58 recent blockhash per line in transaction order. Duplicate messages are rejected in this mode.
+Offline planning assumes fresh scratch and ready shared pages. Pass rent for 41,216 bytes in lamports. `packets[].unsigned` is base64 SIMD-0296 v1 with zero signature slots and a 4,096-byte signed limit. Zero-blockhash templates require a new blockhash before signing. Supply `--hashes FILE` after rent for one base58 recent blockhash per line in transaction order. Duplicate messages are rejected in this mode.
 
 RPC mode uses curl for read-only JSON-RPC at confirmed commitment. Choose a trusted endpoint. Only `next` carries a recent blockhash. Verify its expiry, sign externally, confirm and replan after each submission. Repeated continuations need distinct recent blockhashes. No network signing, system deployment or cluster feature activation is assumed.
 
-`resume_crank` reads chain progress after every confirmed step. A transport can instead emit the remaining plan and return immediately. Stop on a disagreement in prefix, owner, hash, status or cursor. Resolve uncertain submissions before retrying. Stage proofs in advance for exact-slot routes. The last priced step checks live Clock and Pyth again. There is no guarantee of inclusion in the required slot.
+`resume_crank` reads chain progress after every confirmed step. A transport can instead emit the remaining plan and return immediately. Stop on a disagreement in prefix, owner, hash, status or cursor. Resolve uncertain submissions before retrying. A priced settlement checks Clock and Pyth again. The statement slot may be up to 20 slots old. The exact price and confidence must still match and the oracle publication must be at most 30 seconds old.
+
+For a single external order the quote starts with `SPLFDEX1`, then sold, received and expiry as little-endian u64 words, followed by A and B decimals and six zeros. The router sees four accounts in order. They are the read-only sell treasury, writable buy inventory, writable buy reserve and classic Token program. The router supplies its own authority. Both reserve changes must match exactly. The separate batch planner describes a research interface.
+
+For a delayed PropVault burn use `request_exit` with the original oracle and a verified LP receipt. Preserve the receipt, scratch and successor. After the deadline use `force_exit` with the same proof, omit `pyth` and append the original age. The clock must be strictly past the 150-slot deadline. The snapshot and anchor must still be valid. This route does not recover private state openings.
 
 Settlement refunds scratch and receipt automatically. `Spent` means both records exist and temporary accounts are gone. Check actual outputs to distinguish competing spends. For abandoned initialized pages the explicit abort plan refunds the uploader and includes the linked receipt when present. It cannot close an empty System-created allocation before its first proof write.
 
@@ -90,9 +98,9 @@ Files are binary. Use exactly 256 concatenated 32-byte commitments and any numbe
 | Request | Result |
 |---|---|
 | GET `/health` | JSON availability |
-| GET `/epoch/7` | 180,224 bytes, 256 records of 704 bytes each |
+| GET `/epoch/7` | 401,408 bytes, 256 records of 1,568 bytes each |
 | POST `/pir-query` | Binary masked response described below |
 | GET `/tachyon-gap/<nf_hex>` | JSON root, depth, index, 33-byte little-endian lo and hi, bottom-up sibling hashes. HTTP 409 for a spent key. This direct lookup reveals the key. |
 | POST `/relay` | Strict public relay JSON. HTTP 202 after idempotent local publication under its content digest. No signing or execution. |
 
-POST requests require Content-Length. The local PIR transport uses little-endian u64 epoch ID, one rotation byte, then setup polynomials a and b and the masked query. Each polynomial is 256 canonical little-endian u32 residues. Each of 704 responses has the full polynomial u = row × a and one u32 value = row · query − (row × b)[rotation] modulo P_LS. Use fresh client randomness and never reuse a rotation under the same setup. Keep the index, secret and mask client-side. Authenticate the recovered record with `verify_shard`. The direct epoch endpoint serves the identical packed bytes used by Lean and the browser.
+POST requests require Content-Length. The local PIR transport uses little-endian u64 epoch ID, one rotation byte, then setup polynomials a and b and the masked query. Each polynomial is 256 canonical little-endian u32 residues. Each of 1,568 responses has the full polynomial u = row × a and one u32 value = row · query − (row × b)[rotation] modulo P_LS. Use fresh client randomness and never reuse a rotation under the same setup. Keep the index, secret and mask client-side. Authenticate the recovered record with `verify_shard`. The direct epoch endpoint serves the identical packed bytes used by Lean and the browser.

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Full SPLF (288-byte statement, 32,928-byte proof) verifier + Metal-accelerated blockCommit
-// matching `lean/Smashies/SpliffOpening.lean` and `web/smashies-prover.js` byte-for-byte.
+// matching `lean/Smashies/Spliff/SpliffOpening.lean` and `web/src/smashies-prover.js` byte-for-byte.
 
 import CryptoKit
 import Foundation
@@ -58,7 +58,7 @@ public struct SpliffStatement: Sendable, Equatable {
         guard bytes.count == SpliffConstants.statementBytes else {
             throw SpliffVerifyError.invalidStatementLength
         }
-        for i in 0..<5 {
+        for i in SpliffConstants.proofMagic.indices {
             guard bytes[bytes.startIndex + i] == SpliffConstants.proofMagic[i] else {
                 throw SpliffVerifyError.invalidStatementMagic
             }
@@ -281,7 +281,7 @@ public enum SpliffVerifier {
         guard proof.count == SpliffConstants.wireSize else {
             throw SpliffVerifyError.invalidProofLength
         }
-        for i in 0..<5 {
+        for i in SpliffConstants.proofMagic.indices {
             guard proof[proof.startIndex + i] == SpliffConstants.proofMagic[i] else {
                 throw SpliffVerifyError.invalidProofMagic
             }

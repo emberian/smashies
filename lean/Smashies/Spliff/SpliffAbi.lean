@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 import PositiveConeGram.Reduction
 
-/-! SPLIFF v2. These arithmetic checks do not establish a composed security
+/-! SPLIFF. These arithmetic checks do not establish a composed security
 bound. In particular the pinned strict 128-bit Gram predicate is stronger
 than the per-query guarantee for this 14-column fold. -/
 
@@ -23,13 +23,13 @@ def P61 : Nat := 2305843009213693951
 def FP3_NONRESIDUE : Nat := 5
 
 /-- Circuit & Stage-1 Positive-Cone dimensions. -/
-def SPLIFF_K : Nat := 64
+def SPLIFF_K : Nat := 128
 def SPLIFF_M : Nat := 32768
 def SPLIFF_SHA_ROWS : Nat := 27648
 def SPLIFF_ARITH_ROWS : Nat := 5120
 def SPLIFF_TAU : Nat := 14
 def SPLIFF_ALPHA_MAX : Nat := 127
-def SPLIFF_Z_MAX : Nat := SPLIFF_K * SPLIFF_ALPHA_MAX -- 8,128
+def SPLIFF_Z_MAX : Nat := SPLIFF_K * SPLIFF_ALPHA_MAX -- 16,256
 def SPLIFF_BIN1_ROWS : Nat := 256
 def SPLIFF_MAX_CONE_L1 : Nat := 14
 
@@ -59,8 +59,8 @@ def SPLIFF_RESP_L2_SQ_MAX : Nat := (SPLIFF_CDT_VAR * SPLIFF_LEAF_SCALARS * 135) 
 
 /-- 4-ary `SHA-256` Shielded Note Tree & Rolling Anchor Ring. -/
 def SPLIFF_TREE_ARITY : Nat := 4
-def SPLIFF_TREE_DEPTH : Nat := 7
-def SPLIFF_TREE_CAPACITY : Nat := SPLIFF_TREE_ARITY ^ SPLIFF_TREE_DEPTH -- 16,384
+def SPLIFF_TREE_DEPTH : Nat := 16
+def SPLIFF_TREE_CAPACITY : Nat := SPLIFF_TREE_ARITY ^ SPLIFF_TREE_DEPTH -- 4,294,967,296
 def SPLIFF_ROOT_HISTORY : Nat := 64
 
 /-- Shielded asset codes inside `cm = SHA256(0x20 || D || asset_u8 || value_u64 || owner_pk || salt)`. -/
@@ -100,6 +100,7 @@ def TAG_FS_U2       : UInt8 := 0x42
 def TAG_FS_ALPHA    : UInt8 := 0x43
 def TAG_FS_SUMCHECK : UInt8 := 0x44
 def TAG_FS_CASCADE  : UInt8 := 0x45
+def TAG_FS_LINEAR   : UInt8 := 0x47
 def TAG_FS_GAUSS    : UInt8 := 0x46
 
 /-- Action kinds bound into `SpliffStatement` (preventing prover-chosen relation switching). -/
@@ -126,11 +127,10 @@ def PERP_MAX_FUND_STEP : Nat := 100
 /-- Solana `sBPFv3` loader & proof-staging account limits (`<= 2 MiB` mapped accounts, `< 96 KiB` proof). -/
 def SPLIFF_MAX_ACCT_DATA_LEN : Nat := 2097152
 def SPLIFF_PROOF_MAGIC_U32   : UInt32 := 0x464c5053 -- "SPLF" LE
-def SPLIFF_PROOF_VERSION     : UInt8 := 2
 def SPLIFF_MAX_PROOF_BYTES   : Nat := 65536
 def SPLIFF_STATEMENT_BYTES   : Nat := 288
 
-/-- Canonical `GramParams` instance for Smashies' 1-block `(M = 32,768, K = 64)` Stage-1 check. -/
+/-- Canonical `GramParams` instance for Smashies' 1-block `(M = 32,768, K = 128)` Stage-1 check. -/
 def smashiesGramParams : GramParams :=
   { profileB4_strict_M20_K64 with
     q := P_LS
@@ -155,11 +155,11 @@ theorem ls_parameters :
     (P_LS - 1)/2 ≤ (15^8 - 1)/2 ∧ SPLIFF_SLOT_COUNT*SPLIFF_SLOT_DEG = SPLIFF_RING_DEG ∧
     SPLIFF_NSIS = 1792 ∧ SPLIFF_LEAF_COLS = 1 ∧ SPLIFF_CHAL_WEIGHT = 23 := by decide
 
-/-- The 14-fold error exponent is strictly between 105.87 and 105.88.
+/-- The 14-fold error exponent is strictly between 104.89 and 104.90.
     Clearing denominators avoids rounding the upper endpoint down. -/
 theorem fold_interval :
     let e := romPerQueryGramError SPLIFF_K (2*SPLIFF_ALPHA_MAX+1) SPLIFF_TAU
-    e.num^100 * (1 <<< 10587) < e.den^100 ∧ e.den^100 < e.num^100 * (1 <<< 10588) := by decide
+    e.num^100 * (1 <<< 10489) < e.den^100 ∧ e.den^100 < e.num^100 * (1 <<< 10490) := by decide
 
 /-- Arithmetic only, conditional on the supplied block size and rate.
     No hardness hypothesis or attack cost follows from this scaling. -/
@@ -169,7 +169,7 @@ theorem post_forking_accounting :
 
 set_option maxRecDepth 8192 in
 theorem fold_error :
-    romPerQueryGramError SPLIFF_K (2*SPLIFF_ALPHA_MAX+1) SPLIFF_TAU < Frac.twoNeg 105 ∧
+    romPerQueryGramError SPLIFF_K (2*SPLIFF_ALPHA_MAX+1) SPLIFF_TAU < Frac.twoNeg 104 ∧
     ¬ CertifiedStrictProfile smashiesGramParams := by decide
 
 private def falling (n : Nat) : Nat → Nat
@@ -191,7 +191,7 @@ theorem spliff_abi_arithmetic_sound :
     3 * (2 ^ 64 - 1) < 2 ^ 66 ∧
     (2 ^ 64 - 1) ^ 2 < 2 ^ 128 ∧
     2 * SPLIFF_RESP_LINF_MAX < P_LS ∧
-    531 + SPLIFF_TREE_DEPTH * (85 + 129 / 2) < 2500 := by
+    531 + SPLIFF_TREE_DEPTH * (85 + 129 / 2) < 3500 := by
   decide
 
 end Smashies.SpliffAbi

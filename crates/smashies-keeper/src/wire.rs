@@ -63,7 +63,7 @@ impl Relay {
         )?;
         require(
             bytes::<4>(s, 0) == SPLIFF_PROOF_MAGIC_U32.to_le_bytes()
-                && s[4] == SPLIFF_PROOF_VERSION
+                && s[4] == 0
                 && s[..5] == proof[..5]
                 && proof[5..8] == [0; 3],
             "expected SPLF frame",

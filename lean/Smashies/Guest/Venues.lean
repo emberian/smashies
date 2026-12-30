@@ -64,4 +64,48 @@ def propTransition : Stm :=
     context 2 [(acctKeyAddr 7,32),(old,32),(ixPtr 1,32),(acctDataAddr 7 PROP_FAIRNESS,56),(ptr 1104,8)],
     copy32 old (ixPtr 1), settle 0 2 3 4 6]
 
+/-- Check an LP redemption against the exact venue snapshot. Posting
+    authenticates the price and age once. The ticket binds that statement
+    and cannot authorize a different state, owner, amount or successor. -/
+private def exitSnapshot (venue : Nat) : Stm :=
+  let s := statement 2
+  .all [ready ACT_PROP_AMM 0 2 3, typed venue PROP_LEN MAGIC_PROP, bindVault venue,
+    equal (acctDataAddr 1 V_PROP) (acctKeyAddr venue),
+    check .eq (rd s S_BRANCH .b1) 0, check .eq (rd s S_ASSET .b1) (num ASSET_PROP_LP),
+    equal (s+num S_POLICY) (acctDataAddr venue PROP_CONE) 203,
+    check .ne (orWords (acctDataAddr venue VENUE_STATE)) 0, clock]
+
+/-- The ticket is append-only. Neither the LP nor a relayer can lock
+    another LP's assets. A normal burn remains possible during grace. -/
+def requestExit : Stm := .all [
+  requireCountGe 8, size 33, exitSnapshot 4, countOrEpoch 8,
+  oracle 5, observation 2, save 1104 (now-published),
+  check .ne (orWords (ixPtr 1)) 0, SpliffVerifierAsm.distinctHash (acctDataAddr 4 VENUE_STATE) (ixPtr 1) 208,
+  context 2 [(acctKeyAddr 4,32),(acctDataAddr 4 VENUE_STATE,32),(ixPtr 1,32),
+    (acctDataAddr 4 PROP_FAIRNESS,56),(ptr 1104,8)],
+  check .gt (slot+num EXIT_GRACE) slot ERR_FEE_OVERFLOW,
+  save 13216 (.lit (strToU64LE "spl-exit")),
+  seed 0 (ptr 13216) 8, seed 1 (acctKeyAddr 4) 32, seed 2 (acctDataAddr 2 RC_DIGEST) 32,
+  derive 6 3, createPda 6 7 EXIT_LEN,
+  put 6 0 (.lit MAGIC_EXIT), copy32 (acctDataAddr 6 X_VAULT) (acctKeyAddr 1),
+  copy32 (acctDataAddr 6 X_VENUE) (acctKeyAddr 4),
+  copy32 (acctDataAddr 6 X_STATE) (acctDataAddr 4 VENUE_STATE),
+  copy32 (acctDataAddr 6 X_REQUESTER) (acctDataAddr 2 RC_DIGEST),
+  put 6 X_ID (get 1 V_OFF_LEAF_COUNT), put 6 X_REQUESTED slot, put 6 X_DEADLINE (slot+num EXIT_GRACE)]
+
+/-- Permissionless settlement of a ticketed proof after the keeper grace
+    period. No new quote or keeper signature is needed. The note must
+    still be unspent and the registered state must equal the snapshot. -/
+def forceExit : Stm := .all [
+  requireCountGe 9, size 41, exitSnapshot 7, countOrEpoch 9, requireWritable 7,
+  typed 8 EXIT_LEN MAGIC_EXIT, bindVault 8 X_VAULT,
+  check .eq (rd (acctPtr 8) World.ACCT_WRITABLE_OFF .b1) 0 ERR_WRONG_OWNER,
+  equal (acctDataAddr 8 X_VENUE) (acctKeyAddr 7),
+  equal (acctDataAddr 8 X_STATE) (acctDataAddr 7 VENUE_STATE) 208,
+  equal (acctDataAddr 8 X_REQUESTER) (acctDataAddr 2 RC_DIGEST) 208,
+  check .gt slot (get 8 X_DEADLINE) ERR_CLOCK_WINDOW_SKEW,
+  context 2 [(acctKeyAddr 7,32),(acctDataAddr 7 VENUE_STATE,32),(ixPtr 1,32),
+    (acctDataAddr 7 PROP_FAIRNESS,56),(ixPtr 33,8)],
+  copy32 (acctDataAddr 7 VENUE_STATE) (ixPtr 1), settle 0 2 3 4 6]
+
 end Smashies.Venues

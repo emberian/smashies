@@ -3,7 +3,7 @@ import {compareElf,programData,snapshot,packetPlan} from '../src/solana-tx.js';
 import {check,unhex,b64,hex,random} from '../src/bytes.js';
 import {decimalE6,formatE6,unsigned,regimeIndex,packTable,ownerPk,encodeDelegate,zero} from '../src/spliff-wire.js';
 import * as D from './devnet-wallet.js';
-import {UPLOAD_CHUNK,SCRATCH_LEN} from '../src/constants.js';
+import {UPLOAD_CHUNK,SCRATCH_LEN,SPLIFF_TREE_DEPTH,SPLIFF_TREE_CAPACITY} from '../src/constants.js';
 import {proofRelay} from '../src/smashies-prover.js';
 import {initWebGpu,webGpuStatus,onWebGpuChange,gpuEpochPirQuery} from '../src/webgpu.js';
 import {benchmarkStealth,syncEpoch} from '../src/private-sync.js';
@@ -179,7 +179,7 @@ function inspect(n) {
   text('noteTitle','Leaf '+n.index+' · '+formatE6(n.value)+' '+V.assets[n.asset]);
   $('noteInfo').replaceChildren('Commitment ',node('code',n.cm),node('br'),'Nullifier ',node('code',n.nf));
   $('path').replaceChildren();
-  for (let i=0;i<7;i++) {
+  for (let i=0;i<SPLIFF_TREE_DEPTH;i++) {
     const line=node('details');
     line.append(node('summary','Level '+(i+1)+' · 3 siblings'),node('code',siblings.slice(i*3,i*3+3).map(hex).join(' ')));
     $('path').append(line);
@@ -193,7 +193,7 @@ function wallet() {
   text('total',hidden?'••••••':formatE6(V.balance(vault,0))+' A');
   text('count',available.length);
   text('anchor',hidden?'••••••':vault.roots.at(-1));
-  text('leafCount',vault.notes.length.toLocaleString('en-US')+' / 16,384');
+  text('leafCount',vault.notes.length.toLocaleString('en-US')+' / '+SPLIFF_TREE_CAPACITY.toLocaleString('en-US'));
   text('spentCount',vault.spent.length);
   $('hide').setAttribute('aria-label',hidden?'Show balances':'Hide balances');
   $('balances').replaceChildren();
@@ -341,7 +341,7 @@ bind('packets',()=>{
     venue:last.venue,newState:last.newState};
   for (const k of ['payer','blockhash','scratch','receipt','cone','vk','nf0','nf1','feed']) route[k]=random(32);
   // Sample rent only. This offline preview never requests a bank quote.
-  const scratchLamports='12000000000';
+  const scratchLamports=String(D.solanaRentExemptLamports(SCRATCH_LEN));
   const plan=packetPlan(last.statement,last.proof,{...route,scratchLamports});
   const file={unsigned:true,simulation:true,scratchLamports,order:last.order,escrow:last.escrow,
     routing:Object.fromEntries(Object.entries(route).map(([k,v])=>[k,hex(v)]))};
@@ -442,7 +442,7 @@ bind('makeDrop',async()=>{
 
 const sol=n=>(String(n/1000000000n)+'.'+String(n%1000000000n).padStart(9,'0')).replace(/\.?0+$/,'')+' SOL';
 const budget=(bytes,digits)=>(Number(D.solanaRentExemptLamports(bytes))/1e9).toFixed(digits)+' SOL';
-text('rentComparison',budget(D.COMPACT_SCRATCH_LEN,4)+' compact design · '+budget(SCRATCH_LEN,2)+' current layout');
+text('rentComparison',budget(SCRATCH_LEN,4)+' · '+SCRATCH_LEN.toLocaleString('en-US')+' bytes');
 let connected,recovery,busy=false;
 const controls=['submitWallet','submitKeeper','sponsorDrop','directDrop','abortWallet'];
 for (const name of D.injectedWallets().keys()) $('walletChoice').add(new Option(name,name));

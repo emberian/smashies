@@ -5,15 +5,14 @@ import Smashies.Spliff.SpliffCone
 import Smashies.System.ProgramProofs
 
 /-!
-Compact scratch design. The byte budgets below describe a proposed allocator.
-The equality results concern the reverse pass and expansion schedule, without
-changing the account size checked by the current guest.
+Compact guest allocation. The equality results isolate the expansion
+schedule and a separate, conditional sparse reverse pass.
 -/
 namespace Smashies.CompactScratch
 open Spliff SpliffAbi
 
-def COMPACT_WORKSPACE_LEN := 8192
-def COMPACT_SCRATCH_LEN := SpliffPages.workOff + COMPACT_WORKSPACE_LEN
+def COMPACT_WORKSPACE_LEN := Layout.WORKSPACE_LEN
+def COMPACT_SCRATCH_LEN := SpliffPages.scratchLen
 def solanaRentExemptLamports (bytes : Nat) := (bytes + 128) * (2 * 3480)
 
 theorem compact_scratch_rent_strictly_below_0_30_sol :
@@ -21,11 +20,11 @@ theorem compact_scratch_rent_strictly_below_0_30_sol :
     SpliffPages.proofLen = 32928 ∧ COMPACT_SCRATCH_LEN = 41216 ∧
     solanaRentExemptLamports COMPACT_SCRATCH_LEN = 287754240 ∧
     solanaRentExemptLamports COMPACT_SCRATCH_LEN < 300000000 ∧
-    solanaRentExemptLamports SpliffPages.scratchLen = 11406103680 ∧
+    solanaRentExemptLamports 1638680 = 11406103680 ∧
     39 * solanaRentExemptLamports COMPACT_SCRATCH_LEN <
-      solanaRentExemptLamports SpliffPages.scratchLen ∧
+      solanaRentExemptLamports 1638680 ∧
     396 * solanaRentExemptLamports COMPACT_SCRATCH_LEN <
-      10 * solanaRentExemptLamports SpliffPages.scratchLen := by decide
+      10 * solanaRentExemptLamports 1638680 := by decide
 
 /-- For half-open regions in one address space, compare *each* end with
 every subsequent base. Heap and account offsets have separate origins. -/
@@ -38,12 +37,34 @@ def windowBytes := 2 * SPLIFF_RING_DEG * 4
 def recoveredBytes := SPLIFF_NSIS * 4
 def rsBytes := 15 * 24
 
+theorem compact_stage1_memory :
+    LayoutFits COMPACT_WORKSPACE_LEN [(0,257*24),(7168,rsBytes),(7528,24)] ∧
+    LayoutFits Sbpf.HEAP_SIZE [(0,2048),(2048,(64+64+8)*24),(8208,64),
+      (9216,128*24),(12288,16*8),(13312,128*48)] ∧
+    13312 + 2 * SPLIFF_NSIS * 4 = 27648 := by
+  simp [LayoutFits, COMPACT_WORKSPACE_LEN, Layout.WORKSPACE_LEN, rsBytes, Sbpf.HEAP_SIZE,
+    SPLIFF_NSIS, SPLIFF_KAPPA, SPLIFF_RING_DEG]
+
+/-- Root input lengths include all scheduled padding. Only the last
+    commitment in each reduction has to fit a single data block. -/
+theorem commitment_byte_budget :
+    let capacity := SPLIFF_BLK_DATA_RINGS * SPLIFF_RING_DEG
+    let layer := fun n => ((n+capacity-1)/capacity) * SPLIFF_NSIS * SPLIFF_PB_DIGITS
+    let a := layer ((SPLIFF_K*SPLIFF_M+2)/3)
+    let b := layer a
+    let c := layer b
+    let metadata := 5*SPLIFF_K*(SPLIFF_K+1)/2 + SPLIFF_K*(3*SPLIFF_BIN1_ROWS+48)
+    SPLIFF_Z_MAX = 16256 ∧ SPLIFF_K*SPLIFF_TAU = 1792 ∧
+    a = 315392 ∧ b = 71680 ∧ capacity < b ∧ c + 32*48 = 30208 ∧ c + 32*48 ≤ capacity ∧
+    metadata = 145728 ∧ layer metadata = 43008 ∧ layer metadata ≤ capacity ∧
+    Wire.rootBytes = 6944 ∧ Wire.size = 32928 := by decide
+
 theorem compact_stage2_memory_disjoint_in_32k_heap_and_8k_work :
     LayoutFits 32768 [(0,12416), (13312,nttBytes), (30720,windowBytes)] ∧
     LayoutFits COMPACT_WORKSPACE_LEN [(0,recoveredBytes), (7168,rsBytes), (7528,160)] ∧
     13312 + nttBytes = 30720 ∧ 30720 + windowBytes = 32768 ∧
     recoveredBytes = 7168 ∧ 7168 + rsBytes = 7528 ∧ 7528 + 160 = 7688 := by
-  simp [LayoutFits, nttBytes, windowBytes, recoveredBytes, rsBytes, COMPACT_WORKSPACE_LEN,
+  simp [LayoutFits, nttBytes, windowBytes, recoveredBytes, rsBytes, COMPACT_WORKSPACE_LEN, Layout.WORKSPACE_LEN,
     SPLIFF_LEAF_RINGS, SPLIFF_RING_DEG, SPLIFF_NSIS, SPLIFF_KAPPA]
 
 /-! Stage 2. Index the convolution exactly as expandFn and macFn do.

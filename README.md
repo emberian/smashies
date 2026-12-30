@@ -2,9 +2,9 @@
 
 Smashies is a Solana research project for shielded cash, private orders and trading venues. A wallet keeps the openings to its notes. An order, called a **MiniSmashie**, commits a bounded spend and its destination. A keeper can submit a qualifying fill without receiving the maker’s wallet signing key.
 
-[Wallet guide](docs/guide/README.md) · [Markets and private sync](docs/guide/MARKETS_AND_PRIVATE_SYNC.md) · [Keeper and venue manual](docs/guide/KEEPER_AND_VENUES.md) · [Wire format](docs/guide/WIRE_SPEC.md) · [Proof ledger](docs/guide/AUDIT_AND_PROOFS.md) · [Architecture](ARCHITECTURE.md) · [Paper](docs/paper/smashies.pdf) · [LaTeX](docs/paper/smashies.tex)
+[Wallet guide](docs/guide/README.md) · [Markets and private sync](docs/guide/MARKETS_AND_PRIVATE_SYNC.md) · [Keeper and venue manual](docs/guide/KEEPER_AND_VENUES.md) · [Wire format](docs/guide/WIRE_SPEC.md) · [Proof ledger](docs/guide/AUDIT_AND_PROOFS.md) · [Architecture](ARCHITECTURE.md) · [Paper (LaTeX)](docs/paper/smashies.tex)
 
-**Use test assets only.** The protocol below describes the intended settlement contract. The complete link from a private witness to an accepted on-chain transaction remains **[Open]**. In particular, a well-formed proof and a valid terminal opening alone cannot authorize a spend. Action 5 now updates a funded AMM commitment. The public checker still cannot establish every private reserve calculation. End-to-end zero knowledge, the `common128` security target and refinement of the deployed machine remain unestablished.
+**Use test assets only.** The protocol below describes the intended settlement contract. The complete link from a private witness to an accepted on-chain transaction remains **[Open]**. In particular, a well-formed proof and a valid terminal opening alone cannot authorize a spend. Action 5 can update a funded AMM commitment or settle against measured external reserve changes. The public checker still cannot establish every private reserve calculation. End-to-end zero knowledge, the `common128` security target and refinement of the deployed machine remain unestablished.
 
 ## What a valid action requires
 
@@ -18,15 +18,19 @@ Smashies is a Solana research project for shielded cash, private orders and trad
 
 The [browser laboratory](web/README.md) supports eight asset codes and 15 actions. Try a cross-margin lease, split a trade against a cumulative quote, pin a matcher or authorize a test transfer with a secret covenant. Stealth delivery, EpochPIR and sorted-gap retrieval are local experiments. Settlement still uses spent PDAs.
 
-Only commitments `cm` enter the note tree. Seven levels of four-way SHA-256 nodes hold 16,384 notes per tree. A rolling window retains 64 roots. Permanent spent-address records keyed by `nf` prevent reuse even after a root ages out. The pair-append cost model gives 1,574 CU using seven `sol_sha256` calls, below 2,500 CU **[Derived]**. The model covers the append alone.
+Only commitments `cm` enter the note tree. Sixteen levels of four-way SHA-256 nodes hold 4,294,967,296 notes per tree. A 30-bit epoch counter gives 2⁶² positions over the vault lifetime, about 4.61 × 10¹⁸ including dummies. A rolling window retains 64 roots. Permanent spent-address records keyed by `nf` prevent reuse even after a root ages out. The pair-append cost model gives 2,915 CU using sixteen `sol_sha256` calls, below 3,500 CU **[Derived]**. The model covers the append alone.
 
 The order design compares full 64-bit Pyth prices in millionths against `lo_e6` and `hi_e6`, checks confidence and slippage, and combines those tests with a 16 × 16 `SecretLut2D` regime. Zero-Rug means the successful transition must respect the committed spend and payee. Execution, inclusion, secrecy from a delegated prover and recovery of lost openings are separate concerns.
 
 ## ZK-SPLIFF
 
-Short-Integer Positive-Cone Lattice Folding uses the [PositiveConeGram](https://github.com/emberian/spliff.git) Lean dependency. [Smashies.SpliffAbi](lean/Smashies/SpliffAbi.lean) fixes 64 columns of 32,768 bits each. The producer commits to the witness and mask bank before the Bin1 projection. It folds 64 columns to 14 and runs 15 masked quadratic rounds over `Fp3` above `2^61 − 1`. The rank-seven terminal commitment uses eight degree-32 slots over `P_LS = 2^31 − 399`. One weight-23 challenge binds a 4,096-coordinate opening.
+Short-Integer Positive-Cone Lattice Folding uses the [PositiveConeGram](https://github.com/emberian/spliff.git) Lean dependency. [Smashies.Spliff.SpliffAbi](lean/Smashies/Spliff/SpliffAbi.lean) fixes 128 columns of 32,768 bits each. The producer commits to the witness and mask bank before the Bin1 projection. It folds 128 columns to 14 and runs 15 masked quadratic rounds over `Fp3` above `2^61 − 1`. The rank-seven terminal commitment uses eight degree-32 slots over `P_LS = 2^31 − 399`. One weight-23 challenge binds a 4,096-coordinate opening.
 
-The [SPLF proof](docs/guide/WIRE_SPEC.md#proof-frame) is 32,928 bytes. The [browser](web/README.md) builds 25 unsigned Solana v1 templates for a funded Limit fill. They cover one full scratch allocation, nine proof uploads, sealing, both verification stages and settlement. Reusable parameter pages are separate. The proof format and transaction version are independent. The [measurement ledger](docs/guide/AUDIT_AND_PROOFS.md#guest-measurements) lists signed transaction sizes and compute units by stage.
+The [SPLF proof](docs/guide/WIRE_SPEC.md#proof-frame) is 32,928 bytes (32.16 KiB), unchanged by the wider trace. Both the proof and the 288-byte statement start with `SPLF\x00`. Matrices derive from `Smashies/SPLIFF/`. The [browser](web/README.md) builds 25 unsigned Solana v1 templates for a funded Limit fill. They cover one refundable 41,216-byte scratch allocation (0.2878 SOL at the model rate), nine proof uploads, sealing, both verification stages and settlement. Reusable parameter pages are separate. The proof format and transaction version are independent. The [measurement ledger](docs/guide/AUDIT_AND_PROOFS.md#guest-measurements) lists signed transaction sizes and compute units by stage.
+
+The [positive-cone theorem](lean/Smashies/Spliff/ConeSemantics.lean) covers all 32,768 rows, including 27,648 rows of SHA-256 compression. The [library bridge](lean/Smashies/Spliff/SpliffCoreBridge.lean) uses SpliffCore at `f8e349c`. The [three master theorems](lean/Smashies/System/MasterSystemTheorems.lean) cover checked histories, progress and modeled privacy under the [listed premises](docs/guide/AUDIT_AND_PROOFS.md#three-master-system-theorems).
+
+[Settlement options](docs/guide/WIRE_SPEC.md#optional-order-and-exit-instructions) include an external router CPI with reserve checks, refund-locked delegated cancellation and a PropVault redemption ticket with a 150-slot grace period. Vaults record both mint decimals, including wSOL 9 and USDC 6. Priced settlement allows up to 20 slots of staging while the live price and confidence still match.
 
 ## Running a keeper
 
@@ -49,9 +53,12 @@ shasum -a 256 target/deploy/smashies.so
 cargo test --locked -p smashies-keeper
 cargo test --locked --release -p smashies-tests -- --nocapture
 SMASHIES_JS_PROVER=1 cargo test --locked --release -p smashies-tests -- --nocapture
-node --test web/verify_node.mjs
-node web/verify_fallback.mjs
-node web/verify_playwright.mjs
+node --test web/test/verify_node.mjs
+node web/test/verify_fallback.mjs
+node web/test/verify_webgpu.mjs
+node web/test/verify_playwright.mjs
+# On macOS
+(cd ios && swift test -c release)
 ```
 
 Try the [CLI rehearsal](docs/guide/KEEPER_AND_VENUES.md#local-cli-rehearsal), inspect the [static browser](web/README.md) or [compare ELF bytes](docs/guide/WIRE_SPEC.md#reproduce-and-compare). No Mainnet deployment is asserted. Rebuild the paper by running `pdflatex -halt-on-error smashies.tex` twice from `docs/paper/`.

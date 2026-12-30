@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {createPool,prepare,proveSpliff,verifySpliff,verifyRelay} from './smashies-prover.js';
-import {TEST_STATEMENT,TEST_WITNESS,TEST_SEED,TEST_DIGEST,SPLIFF_PROOF_VERSION,WIRE_SIZE} from './constants.js';
+import {TEST_STATEMENT,TEST_WITNESS,TEST_SEED,TEST_DIGEST,WIRE_SIZE} from './constants.js';
 import {un64,sha,hex} from './bytes.js';
 
 let pool;
@@ -10,10 +10,10 @@ async function initialize() {
   const start=performance.now();
   prepare();
   const cores=globalThis.navigator?.hardwareConcurrency??1;
-  const lanes=Math.min(8,cores-1);
+  const workers=Math.min(8,cores-1);
   if (typeof Worker==='function' && cores>=4) {
     try {
-      pool=createPool(lanes);
+      pool=createPool(workers);
       await pool.ready;
     } catch {
       pool?.close();
@@ -26,7 +26,7 @@ async function initialize() {
   const proof=await prove(statement,un64(TEST_WITNESS),un64(TEST_SEED));
   if (proof.length!==WIRE_SIZE || !verifySpliff(statement,proof) || hex(sha(proof))!==hex(un64(TEST_DIGEST)))
     throw new Error('SPLF startup check failed');
-  self.postMessage({ready:true,version:SPLIFF_PROOF_VERSION,lanes:pool?lanes:1,setupMs:performance.now()-start});
+  self.postMessage({ready:true,workers:pool?workers:1,setupMs:performance.now()-start});
   return true;
 }
 const ready=initialize().catch(()=>{

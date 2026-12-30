@@ -32,7 +32,7 @@ public struct TransferProofPanel: View {
             keys[.program] = input.witness.subdata(in: 0..<32)
             keys[.vault] = input.witness.subdata(in: 32..<64)
             let route = Builder.Route(
-                keys: keys, blockhash: SmashiesCrypto.zero32, scratchLamports: 12_000_000_000)
+                keys: keys, blockhash: SmashiesCrypto.zero32, scratchLamports: SpliffConstants.scratchRentEstimate)
             let packets = try Builder.packetPlan(statement: tx.statement, proof: tx.proof, route: route)
             let quote = try PaymasterQuote(
                 recipient: SmashiesCrypto.sha256(Data("recipient".utf8)),

@@ -203,7 +203,6 @@ fn stage(s: &mut Snapshot, id: u8, asset: u8, lots: u64) -> Result<Relay> {
     put(o, O_ESCROW, [id + 1; 32]);
     let mut st = vec![0; SPLIFF_STATEMENT_BYTES];
     put(&mut st, 0, SPLIFF_PROOF_MAGIC_U32.to_le_bytes());
-    st[4] = SPLIFF_PROOF_VERSION;
     st[S_ACTION] = 5;
     st[S_ASSET] = asset;
     put(

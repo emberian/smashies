@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import {modulus,binary} from './turbo-module.js';
 import {un64} from '../src/bytes.js';
-import {P_LS,SPLIFF_RING_DEG,SPLIFF_SLOT_DEG} from '../src/constants.js';
+import {P_LS,SPLIFF_K,SPLIFF_Z_MAX,SPLIFF_RING_DEG,SPLIFF_SLOT_DEG} from '../src/constants.js';
 
 // One private memory per worker. Engines without SIMD use the JS paths.
 // Calls are synchronous and return copies, never views of scratch memory.
 let kernel;
 try {
-  if (modulus===P_LS && SPLIFF_RING_DEG===256 && SPLIFF_SLOT_DEG===32 &&
+  if (modulus===P_LS && SPLIFF_K%32===0 && SPLIFF_K<=128 && SPLIFF_Z_MAX<=25312 && SPLIFF_RING_DEG===256 && SPLIFF_SLOT_DEG===32 &&
       new Uint8Array(new Uint32Array([1]).buffer)[0]===1)
     kernel=new WebAssembly.Instance(new WebAssembly.Module(un64(binary))).exports;
 } catch { /* SIMD or dynamic Wasm disabled */ }

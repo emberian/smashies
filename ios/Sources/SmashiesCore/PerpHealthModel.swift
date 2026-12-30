@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Private Perpetuals Health Model (matching `lean/Smashies/Perps.lean` & `web/markets.js`)
+// Private Perpetuals Health Model (matching `lean/Smashies/Protocol/Perps.lean` & `web/src/markets.js`)
 // and Blind EpochPIR Live Activity state model for iOS Dynamic Island / Lock Screen widgets.
 //
 // All intermediate notional, PnL, and funding products execute in exact widening 192-bit

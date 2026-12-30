@@ -943,7 +943,7 @@ theorem full_drain_terminates_at_zero_liability (s : ForestVault) (inv : ForestI
 
 def lastPairIndex := SPLIFF_TREE_CAPACITY - 2
 
-def beforeLastPair : ForestVault :=
+noncomputable def beforeLastPair : ForestVault :=
   ⟨zero32,0,Array.replicate lastPairIndex zero32,[],[],[],0,0⟩
 
 theorem before_last_pair_valid : ForestInv beforeLastPair := by
@@ -955,7 +955,7 @@ theorem before_last_pair_valid : ForestInv beforeLastPair := by
   simp only [beforeLastPair,Array.getElem_replicate]
   rfl
 
-def fixedBeforeLastPair : FixedTreeVault := ⟨beforeLastPair,rfl,before_last_pair_valid⟩
+noncomputable def fixedBeforeLastPair : FixedTreeVault := ⟨beforeLastPair,rfl,before_last_pair_valid⟩
 
 theorem fixed_tree_latest_anchor (s : FixedTreeVault) (n : LiveNoteRecord)
     (mem : n ∈ s.liveNotes) :
@@ -986,15 +986,15 @@ theorem history_retains_other_slots (t : FuncTree SPLIFF_TREE_DEPTH) (ring : Roo
 theorem rollover_boundary_withdrawal :
     ∃ (n : LiveNoteRecord) (s : FixedTreeVault) (t : ForestVault),
       FixedTreeVaultSys.step () fixedBeforeLastPair (.deposit n) none s ∧
-      n.idx = 16382 ∧ n.epoch = 0 ∧ n ∈ s.liveNotes ∧
-      s.leafCount = 16384 ∧ Terminal FixedTreeVaultSys s ∧
+      n.idx = 4294967294 ∧ n.epoch = 0 ∧ n ∈ s.liveNotes ∧
+      s.leafCount = 4294967296 ∧ Terminal FixedTreeVaultSys s ∧
       ForestVaultSys.step () s.toForestVault .rolloverEpoch none (rolloverEpoch s.toForestVault) ∧
       (rolloverEpoch s.toForestVault).curEpoch = 1 ∧
       (rolloverEpoch s.toForestVault).archivedEpochRoots[0]? = some s.activeRoot ∧
       ForestVaultSys.step () (rolloverEpoch s.toForestVault) (.withdraw n)
         (some (ASSET_MINT_A,1)) t ∧
       ForestInv t ∧ t.activeLeafCount = 2 ∧ t.liveNotes = [] := by
-  have count : beforeLastPair.activeLeafCount = 16382 := Array.size_replicate
+  have count : beforeLastPair.activeLeafCount = 4294967294 := Array.size_replicate
   have room : Room beforeLastPair := by unfold Room; rw [count]; decide
   obtain ⟨n,u,step,notes,one,mint,epoch,idx⟩ :=
     deposit_progress beforeLastPair before_last_pair_valid room
@@ -1026,7 +1026,7 @@ theorem after_history_wrap :
     let old : RootRing := fun _ => tag 9
     let updated := writeRoot old 130 (tag 10)
     updated ⟨1,by decide⟩ = tag 10 ∧ updated ⟨0,by decide⟩ = tag 9 ∧
-    (historyHead 128).val = 0 ∧ lastPairIndex = 16382 := by decide
+    (historyHead 128).val = 0 ∧ lastPairIndex = 4294967294 := by decide
 
 theorem accounting_mint_b_exit :
     let n : LiveNoteRecord := ⟨0,2,tag 7,⟨ASSET_MINT_B,5,zero32,zero32⟩⟩

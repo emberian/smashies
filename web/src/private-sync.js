@@ -146,7 +146,7 @@ export function rotatedHints(row,secret) {
 }
 const delta=Math.floor(P/256),radius=Math.floor(delta/2);
 export function verifyShard(record,index,root) {
-  if (!(record instanceof Uint8Array) || record.length!==32*(1+3*SPLIFF_TREE_DEPTH)) return null;
+  if (!(record instanceof Uint8Array) || record.length!==recordBytes) return null;
   const path=[];
   for (let i=32;i<record.length;i+=32) path.push(record.subarray(i,i+32));
   const shard=record.slice(0,32);

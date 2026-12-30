@@ -67,6 +67,7 @@ def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("TAG_FS_ALPHA", TAG_FS_ALPHA.toNat),
   ("TAG_FS_SUMCHECK", TAG_FS_SUMCHECK.toNat),
   ("TAG_FS_CASCADE", TAG_FS_CASCADE.toNat),
+  ("TAG_FS_LINEAR", TAG_FS_LINEAR.toNat),
   ("TAG_FS_GAUSS", TAG_FS_GAUSS.toNat),
   ("ACT_SHIELD_DEPOSIT", ACT_SHIELD_DEPOSIT),
   ("ACT_SHIELD_TRANSFER", ACT_SHIELD_TRANSFER),
@@ -80,7 +81,6 @@ def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("ACT_PARTITION_REDEEM", ACT_PARTITION_REDEEM),
   ("SPLIFF_MAX_ACCT_DATA_LEN", SPLIFF_MAX_ACCT_DATA_LEN),
   ("SPLIFF_PROOF_MAGIC_U32", SPLIFF_PROOF_MAGIC_U32.toNat),
-  ("SPLIFF_PROOF_VERSION", SPLIFF_PROOF_VERSION.toNat),
   ("SPLIFF_MAX_PROOF_BYTES", SPLIFF_MAX_PROOF_BYTES),
   ("SPLIFF_STATEMENT_BYTES", SPLIFF_STATEMENT_BYTES),
 
@@ -101,10 +101,29 @@ def parameters : List (String × Nat) := Smashies.DreggLease.parameters ++ [
   ("IX_STAGE2", IX_STAGE2),
   ("IX_SETTLE_BASE", IX_SETTLE_BASE),
   ("IX_ROLLOVER_TREE", IX_ROLLOVER_TREE),
+  ("IX_FILL_EXTERNAL_DEX", IX_FILL_EXTERNAL_DEX),
+  ("IX_DELEGATED_CANCEL", IX_DELEGATED_CANCEL),
+  ("IX_REQUEST_EXIT", IX_REQUEST_EXIT),
+  ("IX_FORCE_EXIT", IX_FORCE_EXIT),
+  ("O_CANCEL_AUTH", O_CANCEL_AUTH),
+  ("O_REFUND0", O_REFUND0),
+  ("O_REFUND1", O_REFUND1),
+  ("EXIT_LEN", EXIT_LEN),
+  ("X_VAULT", X_VAULT),
+  ("X_VENUE", X_VENUE),
+  ("X_STATE", X_STATE),
+  ("X_REQUESTER", X_REQUESTER),
+  ("X_ID", X_ID),
+  ("X_REQUESTED", X_REQUESTED),
+  ("X_DEADLINE", X_DEADLINE),
+  ("EXIT_GRACE", EXIT_GRACE),
   ("E_VAULT", E_VAULT),
   ("E_EPOCH", E_EPOCH),
   ("E_ROOT", E_ROOT),
   ("EPOCH_ROOT_LEN", EPOCH_ROOT_LEN),
+  ("MAX_STAGING_SLOTS", MAX_STAGING_SLOTS),
+  ("V_DECIMALS_A", V_DECIMALS_A),
+  ("V_DECIMALS_B", V_DECIMALS_B),
   ("V_OFF_MERKLE_ROOT", V_OFF_MERKLE_ROOT),
   ("V_OFF_LEAF_COUNT", V_OFF_LEAF_COUNT),
   ("V_PROP", V_PROP),
@@ -193,7 +212,7 @@ end Smashies.WebParams
 
 def main : IO Unit := do
   IO.println "// SPDX-License-Identifier: AGPL-3.0-only"
-  IO.println "// Generated from Smashies/WebParams.lean. Do not edit."
+  IO.println "// Generated from Smashies/Tools/WebParams.lean. Do not edit."
   IO.println s!"export const P61 = {P61}n;"
   for (key, value) in Smashies.WebParams.parameters do
     IO.println s!"export const {key} = {value};"
@@ -202,6 +221,7 @@ def main : IO Unit := do
   IO.println s!"export const MAGIC_LEASE = {MAGIC_LEASE}n;"
   IO.println s!"export const MAGIC_KEEPER_NODE = {MAGIC_KEEPER_NODE}n;"
   IO.println s!"export const MAGIC_DREGG_LEASE = {MAGIC_DREGG_LEASE}n;"
+  IO.println s!"export const MAGIC_EXIT = {MAGIC_EXIT}n;"
   IO.println s!"export const MAGIC_EPOCH_ROOT = {MAGIC_EPOCH_ROOT}n;"
   IO.println s!"export const DREGG_MINT = Object.freeze({Smashies.DreggLease.dreggMint.data.toList});"
   IO.println s!"export const PYTH_DISC = {PYTH_DISCRIMINATOR}n;"

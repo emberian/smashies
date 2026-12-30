@@ -30,7 +30,7 @@ public struct SmashdropMessageCardView: View {
                 Label(payload.displayTitle, systemImage: iconName)
                     .font(.subheadline.weight(.semibold))
                 Spacer()
-                Text(".smashdrop v1")
+                Text(".smashdrop")
                     .font(.caption2.monospaced())
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
@@ -187,6 +187,8 @@ public struct ShieldedVaultView: View {
         NavigationStack {
             List {
                 Section("Shielded transfer") {
+                    Text("Depth 16 (4.29B notes)")
+                    Text("0.288 SOL refundable scratch").foregroundStyle(.secondary)
                     if #available(iOS 18, macOS 15, *) {
                         TransferProofPanel(engine: engine, relay: relay)
                     } else {

@@ -48,21 +48,24 @@ API(matrix) void matrix(const word *key,const word *rhs,word *out,
 }
 
 // Each bit masks two vectors of eight signed weights. The last two
-// weights are padding. Accumulators are bounded by 64 * 127.
-API(fold14) void fold14(const word *lo,const word *hi,const int8_t *weights,
+// weights are padding. Accumulators are bounded by 128 * 127.
+API(fold14) void fold14(const word *words,const int8_t *weights,
                         int16_t *out,unsigned scheduled) {
-  v128_t a[64],b[64];
+  v128_t a[128],b[128];
   for (unsigned j=0;j<scheduled;j++,weights+=14) {
     a[j]=wasm_i16x8_load8x8(weights);
     b[j]=wasm_i16x8_load8x8(weights+8);
   }
   for (unsigned i=0;i<32768;i++,out+=14) {
     v128_t x=wasm_i16x8_splat(0), y=x;
-    wide bits=lo[i]|((wide)hi[i]<<32);
-    for (unsigned j=0;j<scheduled;j++,bits>>=1) {
-      v128_t mask=wasm_i16x8_splat(-(int)(bits&1));
-      x=wasm_i16x8_add(x,wasm_v128_and(mask,a[j]));
-      y=wasm_i16x8_add(y,wasm_v128_and(mask,b[j]));
+    for (unsigned start=0;start<scheduled;start+=32) {
+      word bits=words[(start/32)*32768+i];
+      unsigned end=start+32<scheduled ? start+32 : scheduled;
+      for (unsigned j=start;j<end;j++,bits>>=1) {
+        v128_t mask=wasm_i16x8_splat(-(int)(bits&1));
+        x=wasm_i16x8_add(x,wasm_v128_and(mask,a[j]));
+        y=wasm_i16x8_add(y,wasm_v128_and(mask,b[j]));
+      }
     }
     wasm_v128_store(out,x);
     wasm_v128_store(out+8,y);
@@ -84,34 +87,34 @@ API(project) void project(const word *columns,const word *matrix,int32_t *out,
 
 // Four independent SHA-256(seed32 || counterLE32) blocks per pass.
 // IV and round constants come from bytes.js.
-typedef word lanes __attribute__((vector_size(16)));
+typedef word words4 __attribute__((vector_size(16)));
 #define ROT(x,n) (((x)>>(n))|((x)<<(32-(n))))
 API(counters) void counters(const word *seed,const word *iv,const word *rounds,
                             word start,word count,word *out) {
-  lanes w[64],initial[8];
+  words4 w[64],initial[8];
   for (unsigned i=0;i<8;i++) {
-    initial[i]=(lanes)wasm_i32x4_splat(iv[i]);
-    w[i]=(lanes)wasm_i32x4_splat(__builtin_bswap32(seed[i]));
+    initial[i]=(words4)wasm_i32x4_splat(iv[i]);
+    w[i]=(words4)wasm_i32x4_splat(__builtin_bswap32(seed[i]));
   }
-  w[9]=(lanes)wasm_i32x4_splat(0x80000000);
-  for (unsigned i=10;i<15;i++) w[i]=(lanes){0};
-  w[15]=(lanes)wasm_i32x4_splat(288);
+  w[9]=(words4)wasm_i32x4_splat(0x80000000);
+  for (unsigned i=10;i<15;i++) w[i]=(words4){0};
+  w[15]=(words4)wasm_i32x4_splat(288);
   for (word k=0;k<count;k+=4,start+=4,out+=32) {
     for (word i=0;i<4;i++) w[8][i]=__builtin_bswap32(start+i);
     for (word i=16;i<64;i++) {
-      lanes a=w[i-15],b=w[i-2];
+      words4 a=w[i-15],b=w[i-2];
       w[i]=w[i-16]+(ROT(a,7)^ROT(a,18)^(a>>3))+w[i-7]+(ROT(b,17)^ROT(b,19)^(b>>10));
     }
-    lanes a=initial[0],b=initial[1],c=initial[2],d=initial[3],
+    words4 a=initial[0],b=initial[1],c=initial[2],d=initial[3],
           e=initial[4],f=initial[5],g=initial[6],h=initial[7];
     for (word i=0;i<64;i++) {
-      lanes t=h+(ROT(e,6)^ROT(e,11)^ROT(e,25))+((e&f)^(~e&g))+rounds[i]+w[i];
-      lanes v=(ROT(a,2)^ROT(a,13)^ROT(a,22))+((a&b)^(a&c)^(b&c));
+      words4 t=h+(ROT(e,6)^ROT(e,11)^ROT(e,25))+((e&f)^(~e&g))+rounds[i]+w[i];
+      words4 v=(ROT(a,2)^ROT(a,13)^ROT(a,22))+((a&b)^(a&c)^(b&c));
       h=g;g=f;f=e;e=d+t;d=c;c=b;b=a;a=t+v;
     }
-    lanes result[8]={a,b,c,d,e,f,g,h};
+    words4 result[8]={a,b,c,d,e,f,g,h};
     for (word i=0;i<8;i++) {
-      lanes x=initial[i]+result[i];
+      words4 x=initial[i]+result[i];
       for (word j=0;j<4;j++) out[j*8+i]=__builtin_bswap32(x[j]);
     }
   }
@@ -149,7 +152,7 @@ API(transform) void transform(const int32_t *in,word *rhs,const word *twist,
 }
 
 // Dot tiles for the first five sumcheck variables. Each dot has
-// 1024 terms bounded by 14,451,711^2, well inside signed int64.
+// 1024 terms bounded by 28,903,295^2, well inside signed int64.
 API(tiles) void tiles(const int32_t *x,const int32_t *y,int64_t *out) {
   for (unsigned i=0;i<1024;i++) out[i]=0;
   for (unsigned k=0;k<32768;k+=32)
@@ -158,7 +161,7 @@ API(tiles) void tiles(const int32_t *x,const int32_t *y,int64_t *out) {
 }
 
 // Each Fp3 basis coordinate is split at bit 31. Even the larger
-// partial sum has magnitude <= 32 * 14451711 * (2^31-1) < 2^60.
+// partial sum has magnitude <= 32 * 28903295 * (2^31-1) < 2^61.
 API(collapse) void collapse(const int32_t *xs,const wide *basis,wide *out) {
   const wide p=(1ULL<<61)-1;
   for (unsigned i=0;i<32768;i+=32) for (unsigned j=0;j<3;j++) {
@@ -174,11 +177,11 @@ API(collapse) void collapse(const int32_t *xs,const wide *basis,wide *out) {
   }
 }
 
-API(stripes) int stripes(const int16_t *z,int8_t *out) {
+API(stripes) int stripes(const int16_t *z,int8_t *out,unsigned bound) {
   unsigned bad=0;
   for (unsigned i=0;i<32768;i++) for (unsigned k=0;k<14;k++) {
     int x=*z++;
-    bad|=(unsigned)(x+8128)>16256;
+    bad|=(unsigned)(x+(int)bound)>2*bound;
     // Add the balanced-digit offset 7*(1+15+225+3375).
     unsigned v=(unsigned)(x+25312);
     for (unsigned j=0;j<4;j++,v/=15) out[4*(k*32768+i)+j]=(int)(v%15)-7;

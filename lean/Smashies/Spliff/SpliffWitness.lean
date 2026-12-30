@@ -6,7 +6,7 @@ import Smashies.Protocol.PerpWire
 namespace Smashies.Spliff
 open SpliffAbi
 
-def header := le SPLIFF_PROOF_MAGIC_U32.toNat 4 ++ tag SPLIFF_PROOF_VERSION
+def header := le SPLIFF_PROOF_MAGIC_U32.toNat 4 ++ tag 0
 
 structure SpliffStatement where
   action : Nat
@@ -99,9 +99,10 @@ def Terms.permits (t : Terms) (branch price conf slot : Nat) : Bool :=
     Policy.oco branch (choice t.lower t.upper t.allow)
       (t.kind == 1 && choice t.altLower t.altUpper t.alternative)
 
-def Terms.eligible (t : Terms) (branch price conf slot earliest remaining sold received : Nat) : Bool :=
+def Terms.eligible (t : Terms) (branch price conf slot earliest remaining sold received : Nat)
+    (scaleA := 1) (scaleB := 1) : Bool :=
   t.permits (branch%128) price conf slot && earliest ≤ slot && received ≥ t.minOut &&
-  Policy.slippage price sold received t.slipBps && remaining ≤ t.locked &&
+  Policy.slippage price (sold*scaleA) (received*scaleB) t.slipBps && remaining ≤ t.locked &&
   (if t.kind == 2 then
     sold == t.slice && remaining % sold == 0 && sold ≤ remaining &&
     (if sold < remaining then branch == 128 && slot+t.interval < 2^64 else branch == 0)
@@ -206,6 +207,25 @@ def Witness.fundedFill (w : Witness) (asset : Nat) : Bool :=
        a < 2^64 && b < 2^64 && x*y ≤ a*b &&
        w.context.extract 112 144 == sha256 (stateMessage vault x y) &&
        w.context.extract 144 176 == sha256 (stateMessage vault a b))
+
+/-- External fills bind the router, lot, raw amounts, expiry and vault
+    decimals. They have a distinct domain length from a pool fill. -/
+def externalContextBytes := 80 + 32 + 32 + 40
+def Witness.external (w : Witness) := w.context.size == externalContextBytes
+def Witness.decimal (w : Witness) (i : Nat) :=
+  if w.external then getLE w.context (176+i) 1 else 0
+def Witness.scaleA (w : Witness) := 10 ^ (w.decimal 1 - w.decimal 0)
+def Witness.scaleB (w : Witness) := 10 ^ (w.decimal 0 - w.decimal 1)
+
+def Witness.externalFill (w : Witness) (asset : Nat) : Bool :=
+  let a := w.decimal 0
+  let b := w.decimal 1
+  w.sold > 0 && w.received > 0 && w.right.note.salt != zero32 &&
+    w.context.extract 80 112 != zero32 && w.context.extract 112 144 == sha256 (w.lot asset) &&
+    w.context.extract 144 152 == "SPLFDEX1".toUTF8 && getLE w.context 152 8 == w.sold &&
+    getLE w.context 160 8 == w.received && getLE w.context 168 8 == w.terms.expiry &&
+    a ≤ 18 && b ≤ 18 && a ≤ b+12 && b ≤ a+12 &&
+    getLE w.context 178 6 == 0 && w.reserves == le 0 16
 
 def Witness.orderState (w : Witness) : Bool :=
   let t := w.terms
@@ -314,18 +334,20 @@ def Witness.predicate (w : Witness) (s : SpliffStatement) : Bool :=
   let fill := primary && escrow && order && a ≤ 1 && w.out0.pk == t.inbox &&
     w.out0.asset == 1-a && w.out0.value == w.received && w.out1.asset == a &&
     w.out1.value + w.sold == before &&
-    (if a == 0 then t.eligible s.branch s.priceE6 s.confE6 s.slot w.earliest before w.sold w.received
+    (if a == 0 then t.eligible s.branch s.priceE6 s.confE6 s.slot w.earliest before w.sold w.received w.scaleA w.scaleB
      else t.permits (s.branch%128) s.priceE6 s.confE6 s.slot && w.earliest ≤ s.slot &&
        w.received ≥ t.minOut && w.sold == before && before == t.locked && s.branch ≤ 1 &&
-       w.sold*1000000*(10000-t.slipBps) ≤ w.received*s.priceE6*10000) &&
+       w.sold*w.scaleB*1000000*(10000-t.slipBps) ≤ w.received*w.scaleA*s.priceE6*10000) &&
     conserved [flow (1-a) w.received] [flow a w.sold]
   match s.action with
   | 1 => a ≤ 1 && inputs.all (·.value == 0) && conserved [flow a s.amountIn] []
   | 2 => inputs.any (·.value > 0) && conserved [] []
   | 3 => a ≤ 1 && conserved [] [flow a s.amountOut]
   | 4 => order && w.out1.asset == a && w.out1.value == t.locked && conserved [] []
-  | 5 => fill && w.fundedFill a
-  | 6 => order && escrow && primary && before > 0 && conserved [] []
+  | 5 => fill && (if w.external then w.externalFill a else w.fundedFill a)
+  | 6 => order && escrow && primary && before > 0 &&
+      (w.context.size == 80 || (w.out0.pk == t.inbox && w.out0.asset == a &&
+       w.out0.value == before && w.out1.value == 0)) && conserved [] []
   | 7 => fill && w.context.extract 80 112 == sha256 (w.lot a) && (if a == 0 then w.sold*s.priceE6 == w.received*1000000
                   else w.sold*1000000 == w.received*s.priceE6)
   | 8 => w.venue s && a ≤ 1 && w.sold > 0 && w.received > 0 &&
@@ -345,11 +367,12 @@ def Witness.predicate (w : Witness) (s : SpliffStatement) : Bool :=
 
 def contextLength (action : Nat) (actual : Nat := 0) : Nat :=
   match action with
-  | 1 | 4 => 32
+  | 1 => 32
+  | 4 => if actual == 128 then 128 else 32
   | 3 => if actual == 72 then 72 else 32
   | 2 => 0
-  | 5 => 176
-  | 6 => 80
+  | 5 => if actual == externalContextBytes then externalContextBytes else 176
+  | 6 => if actual == 112 then 112 else 80
   | 7 => 112
   | 11 | 12 | 13 | 14 => Perp.contextBytes action
   | 15 => 160
@@ -369,11 +392,18 @@ def checkWitness (s : SpliffStatement) (w : Witness) : Bool :=
   w.out0.valid && w.out1.valid && w.left.nf d == s.nf0 && w.right.nf d == s.nf1 &&
   w.out0.cm d == s.cm0 && w.out1.cm d == s.cm1 && w.predicate s
 
+def noteBytes := 1 + 8 + 2*32
+def spendBytes := noteBytes + 32 + 4 + SPLIFF_TREE_DEPTH*128
+def termsBytes := 1 + 11*8 + 3*32
+def witnessPrefixBytes := 64 + 2*spendBytes + 2*noteBytes + termsBytes + 32 + 3*8
+def covenantBytes := 4 + 2*96
+def witnessSizes := [0,32,72,80,104,112,128,176+16,externalContextBytes+16,160+256,464,576].map (witnessPrefixBytes + ·)
+
 /-- Canonical private file. Hash paths are level-major, four children per level. -/
 def Witness.encode (w : Witness) : ByteArray :=
   let note := fun n : Note => frame #[tag n.asset.toUInt8,le n.value 8,n.pk,n.salt]
   let spend := fun s : Spend => Id.run do
-    let mut path := ByteArray.emptyWithCapacity 896
+    let mut path := ByteArray.emptyWithCapacity (SPLIFF_TREE_DEPTH*128)
     for q in s.path do
       for child in [q.a,q.b,q.c,q.d] do
         for b in child do path := path.push b
@@ -387,20 +417,23 @@ def Witness.encode (w : Witness) : ByteArray :=
 def Witness.decode (b : ByteArray) : Option Witness := do
   -- Disjoint sets of base and extended lengths. Never look inside a
   -- legacy witness for a marker that could be part of a private opening.
-  let sizes := [2461,2493,2533,2541,2565,2573,2653,2877,2925,3037]
-  let base := if sizes.contains b.size then b.size else b.size-196
+  let sizes := witnessSizes
+  let base := if sizes.contains b.size then b.size else b.size-covenantBytes
   guard (sizes.contains base)
-  let perp := base == 2925 || base == 3037
+  let suffix := base - witnessPrefixBytes
+  let perp := suffix == 464 || suffix == 576
   let h := fun i => b.extract i (i+32)
   let u := fun i => getLE b i 8
   let note := fun i => Note.mk b[i]!.toNat (u (i+1)) (h (i+9)) (h (i+41))
-  let spend := fun i => Spend.mk (note i) (h (i+73)) (getLE b (i+105) 4)
-    ((List.range 7).map fun l => let a := i+109+128*l; ⟨h a,h (a+32),h (a+64),h (a+96)⟩)
-  let k := 2220
+  let spend := fun i => Spend.mk (note i) (h (i+noteBytes)) (getLE b (i+noteBytes+32) 4)
+    ((List.range SPLIFF_TREE_DEPTH).map fun l => let a := i+noteBytes+32+4+128*l; ⟨h a,h (a+32),h (a+64),h (a+96)⟩)
+  let outputs := 64 + 2*spendBytes
+  let k := outputs + 2*noteBytes
+  let opening := k + termsBytes
   let t : Terms := ⟨b[k]!.toNat,u (k+1),u (k+9),u (k+17),u (k+25),u (k+33),u (k+41),
     u (k+49),u (k+57),u (k+65),u (k+73),u (k+81),h (k+89),h (k+121),h (k+153)⟩
-  let endCtx := if base == 2653 then 2637 else if perp then base - Perp.tailBytes
-    else if base == 2877 then base - 256 else base
+  let endCtx := if suffix == 176+16 || suffix == externalContextBytes+16 then base - 16 else if perp then base - Perp.tailBytes
+    else if suffix == 160+256 then base - 256 else base
   let record := fun j => if b.extract j (j+96) == le 0 96 then none else
     some (Covenant.Spec.mk (u j) (u (j+8)) (u (j+16)) (getLE b (j+24) 4) (getLE b (j+28) 4)
       (h (j+32)) (h (j+64)))
@@ -410,7 +443,7 @@ def Witness.decode (b : ByteArray) : Option Witness := do
     let r := record (base+100)
     guard (l.isSome || r.isSome)
     pure (l,r)
-  return ⟨b.extract 0 64,b.extract 2461 endCtx,spend 64,spend 1069,note 2074,note 2147,t,
-    h 2405,u 2437,u 2445,u 2453,b.extract endCtx base,pair⟩
+  return ⟨b.extract 0 64,b.extract witnessPrefixBytes endCtx,spend 64,spend (64+spendBytes),
+    note outputs,note (outputs+noteBytes),t,h opening,u (opening+32),u (opening+40),u (opening+48),b.extract endCtx base,pair⟩
 
 end Smashies.Spliff

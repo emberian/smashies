@@ -135,9 +135,9 @@ theorem withdrawal_context_width (s : SpliffStatement) (w : Witness)
     exact .inl width
 
 theorem witness_wire_sizes_disjoint :
-    let sizes := [2461, 2493, 2533, 2541, 2565, 2573, 2653, 2877, 2925, 3037]
-    let extended := sizes.map (· + 196)
-    2461 + 72 = 2533 ∧ 2533 + 196 = 2729 ∧
+    let sizes := witnessSizes
+    let extended := sizes.map (· + covenantBytes)
+    witnessPrefixBytes + 72 = 4837 ∧ 4837 + covenantBytes = 5033 ∧
     (sizes ++ extended).Nodup := by decide
 
 /-! ## Exact SPL accounting -/
@@ -175,7 +175,7 @@ theorem paymaster_u64_split_exact
 
 def Initialized (W : World) (k : Pubkey) : Prop :=
   (W k).owner = tokenKey ∧ (W k).data.size = SPL_TOKEN_DATA_LEN ∧
-  (W k).data.get! SPL_OFF_STATE = 1 ∧ readU32LE (W k).data 109 = 0
+  (W k).data.get! SPL_OFF_STATE = 1 ∧ nativeBacking (W k)
 
 /-- Measurements at a single TransferChecked boundary. Only the two
 writable accounts in that CPI can change their token words. -/

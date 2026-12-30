@@ -23,17 +23,17 @@ def pushDigits (a : Array Int) (x : Int) (n : Nat) : Array Int := Id.run do
 def pushFp (a : Array Int) (x : Fp3) :=
   pushDigits (pushDigits (pushDigits a x.a 16) x.b 16) x.c 16
 
-private def commitLayer (data : Array Int) (seed : ByteArray) (used := data.size) : Array Int := Id.run do
+def commitLayer (data : Array Int) (seed : ByteArray) (used := data.size) : Array Int := Id.run do
   let mut out := #[]
   for i in [:(data.size+63999)/64000] do
     let u := blockCommit (data.extract (64000*i) (64000*i+64000)) (putLE seed i 4) (min 64000 (used-64000*i))
     for x in u do out := pushDigits out (centered x) 8
   return out
 
-/-- Eleven 64k-scalar chunks, then three intermediate nodes, then the root.
+/-- Reduce 22 chunks to five children, then two before adding the mask bank.
     Three bits per data coefficient. Each child residue occupies eight digits. -/
 def witnessRoot (tr : Trace) (bank : Array Int) (seed : ByteArray) : ByteArray := Id.run do
-  let mut data := Array.emptyWithCapacity 699051
+  let mut data := Array.emptyWithCapacity ((SPLIFF_K*SPLIFF_M+2)/3)
   let mut x := 0
   let mut n := 0
   for w in tr.w do
@@ -47,7 +47,8 @@ def witnessRoot (tr : Trace) (bank : Array Int) (seed : ByteArray) : ByteArray :
   if n != 0 then data := data.push x
   let a := commitLayer data (seed.push 0) ((tr.scheduled*SPLIFF_M+2)/3)
   let b := commitLayer a (seed.push 1)
-  return encodeRoot (blockCommit (b ++ bank) (seed.push 2))
+  let c := commitLayer b (seed.push 2)
+  return encodeRoot (blockCommit (c ++ bank) (seed.push 3))
 
 private def pack (w : Array Int) : Array UInt64 := Id.run do
   let mut out := Array.emptyWithCapacity 512
@@ -65,12 +66,12 @@ private def pack (w : Array Int) : Array UInt64 := Id.run do
 
 def gram (v : Array (Array Int)) : Array Int := Id.run do
   let vs := v.map pack
-  let mut g := Array.replicate 4096 (0 : Int)
-  for i in [:64] do
-    for j in [i:64] do
+  let mut g := Array.replicate (SPLIFF_K*SPLIFF_K) (0 : Int)
+  for i in [:SPLIFF_K] do
+    for j in [i:SPLIFF_K] do
       let mut x := 0
       for k in [:512] do x := x + pop (vs[i]![k]! &&& vs[j]![k]!)
-      g := (g.set! (64*i+j) x.toNat).set! (64*j+i) x.toNat
+      g := (g.set! (SPLIFF_K*i+j) x.toNat).set! (SPLIFF_K*j+i) x.toNat
   return g
 
 /-- Bin1 is the difference of two independent bits, not a uniform trit. -/
@@ -82,7 +83,7 @@ def bin1 (seed : ByteArray) : Array UInt64 := Id.run do
   return out
 
 def projection (j : Array UInt64) (tr : Trace) : Except String (Array Int) := do
-  let mut y := Array.emptyWithCapacity 16384
+  let mut y := Array.emptyWithCapacity (SPLIFF_K*SPLIFF_BIN1_ROWS)
   for col in [:tr.scheduled] do
     let w := pack tr.w[col]!
     let mut sq := 0
@@ -118,12 +119,12 @@ def route (s : SpliffStatement) (w : Witness) (tr : Trace) (challenge : Fp3) :
         dest := dest*challenge + Fp3.scalar bit
       unless actual == dest do throw "invalid digest route"
       out := out.push actual
-  return out ++ Array.replicate (64-out.size) Fp3.zero
+  return out ++ Array.replicate (SPLIFF_K-out.size) Fp3.zero
 
 def metadata (g y : Array Int) (routes : Array Fp3) : Array Int := Id.run do
-  let mut data := Array.emptyWithCapacity 64000
-  for i in [:64] do
-    for j in [i:64] do data := pushDigits data g[64*i+j]! 5
+  let mut data := Array.emptyWithCapacity (5*SPLIFF_K*(SPLIFF_K+1)/2 + SPLIFF_K*(3*SPLIFF_BIN1_ROWS+48))
+  for i in [:SPLIFF_K] do
+    for j in [i:SPLIFF_K] do data := pushDigits data g[SPLIFF_K*i+j]! 5
   for x in y do data := pushDigits data x 3
   for v in routes do data := pushFp data v
   return data
@@ -150,7 +151,7 @@ def combine (cols : Array (Array Int)) (coeff : Array Int) : Array Int := Id.run
 
 def alphaDot (alpha coeff : Array Int) : Array Int := Id.run do
   let mut out := #[]
-  for i in [:64] do
+  for i in [:SPLIFF_K] do
     let mut v := 0
     for j in [:SPLIFF_TAU] do v := v+alpha[i*SPLIFF_TAU+j]!*coeff[j]!
     out := out.push v
@@ -159,16 +160,16 @@ def alphaDot (alpha coeff : Array Int) : Array Int := Id.run do
 /-- Integer Gram target for the bilinear batch and linear diagonal tie. -/
 def gramClaim (g u v : Array Int) (lambda : Int) : Int := Id.run do
   let mut t := 0
-  for i in [:64] do
-    t := t + lambda*g[i*64+i]!*u[i]!
-    for j in [:64] do t := t + g[i*64+j]!*u[i]!*v[j]!
+  for i in [:SPLIFF_K] do
+    t := t + lambda*g[i*SPLIFF_K+i]!*u[i]!
+    for j in [:SPLIFF_K] do t := t + g[i*SPLIFF_K+j]!*u[i]!*v[j]!
   return t
 
 /-- Check all 256 projected rows against the matching batch of Z. -/
 def projectionTie (j : Array UInt64) (z y u : Array Int) : Bool := Id.run do
   for r in [:256] do
     let mut sum := 0
-    for i in [:64] do sum := sum - y[i*256+r]!*u[i]!
+    for i in [:SPLIFF_K] do sum := sum - y[i*256+r]!*u[i]!
     for k in [:512] do
       let a := j[r*1024+2*k]!
       let b := j[r*1024+2*k+1]!

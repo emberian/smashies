@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Only the public key, transform tables and pipelines survive a submission.
-import {P_LS as P,SPLIFF_RING_DEG as N,SPLIFF_NSIS as R,SPLIFF_BLK_RINGS as BLOCK,
+import {SPLIFF_K as K,SPLIFF_M as M,SPLIFF_TAU as TAU,SPLIFF_ALPHA_MAX,
+  P_LS as P,SPLIFF_RING_DEG as N,SPLIFF_NSIS as R,SPLIFF_BLK_RINGS as BLOCK,
   SPLIFF_BLK_DATA_RINGS as DATA,SPLIFF_SLOT_DEG,SPLIFF_RADIX,SPLIFF_PB_DIGITS} from './constants.js';
+import {fold} from './spliff-cone.js';
 import {check} from './bytes.js';
 import {commitDigits,forwardTables,digits,add,mul} from './spliff-field.js';
 import {blockKeyCopy,prepareBlock} from './smashies-prover.js';
@@ -114,11 +116,30 @@ fn matvec_batch(@builtin(global_invocation_id) id: vec3<u32>) {
 fn pack_roots(@builtin(global_invocation_id) id: vec3<u32>) {
   let word = i32(src[id.x]);
   var x = word - select(0, i32(P_LS), word > i32(P_LS >> 1u));
-  let pos = (id.x / 8000u)*65536u + (id.x % 8000u)*8u;
+  let digit = id.x * ${SPLIFF_PB_DIGITS}u;
+  let pos = (digit / ${DATA*N}u)*${BLOCK*N}u + digit % ${DATA*N}u;
   for (var j = 0u; j < 8u; j++) {
     let d = ((x + 7) % 15 + 15) % 15 - 7;
     dst[pos+j] = bitcast<u32>(d);
     x = (x-d)/15;
+  }
+}
+
+// Column groups are consecutive arrays of M words. Only the publicly
+// scheduled weights are uploaded, including every reserved covenant slot.
+@compute @workgroup_size(64)
+fn fold_rows(@builtin(global_invocation_id) id: vec3<u32>) {
+  var sums: array<i32, ${TAU}>;
+  let scheduled = arrayLength(&aux) / ${TAU}u;
+  for (var col = 0u; col < scheduled; col++) {
+    let bits = src[(col >> 5u) * ${M}u + id.x];
+    let mask = -i32((bits >> (col & 31u)) & 1u);
+    for (var j = 0u; j < ${TAU}u; j++) {
+      sums[j] += bitcast<i32>(aux[col * ${TAU}u + j]) & mask;
+    }
+  }
+  for (var j = 0u; j < ${TAU}u; j++) {
+    dst[id.x * ${TAU}u + j] = bitcast<u32>(sums[j]);
   }
 }
 
@@ -178,7 +199,7 @@ fn arithmetic_check(@builtin(global_invocation_id) id: vec3<u32>) {
 `;
 
 let startup,engine,problem='';
-const submissions={blocks:0,scan:0,epoch:0,arithmetic:0};
+const submissions={blocks:0,fold:0,scan:0,epoch:0,arithmetic:0};
 const changes=new EventTarget();
 export function webGpuStatus() {
   return {active:!!engine,problem,submissions:{...submissions}};
@@ -222,7 +243,7 @@ async function initialize() {
       const errors=messages.filter(m=>m.type==='error');
       check(!errors.length,errors.map(m=>m.lineNum+' '+m.message).join('\n'));
     }
-    const names=['transform_batch','matvec_batch','pack_roots','stealth_batch','epoch_inner','arithmetic_check'];
+    const names=['transform_batch','matvec_batch','pack_roots','fold_rows','stealth_batch','epoch_inner','arithmetic_check'];
     const pipelines={};
     await Promise.all(names.map(async entryPoint=>{
       pipelines[entryPoint]=await device.createComputePipelineAsync({
@@ -316,7 +337,7 @@ function layerInputs(blocks,childCount) {
     data.set(words,i*width);
     gaps.set([beginRing,endRing],2*i);
   }
-  check(childCount*R*8<=blocks.length*capacity,'Missing parent block');
+  check(childCount*R*SPLIFF_PB_DIGITS<=blocks.length*capacity,'Missing parent block');
   return {data,gaps,count:blocks.length};
 }
 function cpuLayers(layers) {
@@ -326,7 +347,7 @@ function cpuLayers(layers) {
     let pos=0;
     for (const root of roots) for (const word of root) {
       data.set(digits(word),Math.floor(pos/capacity)*width+pos%capacity);
-      pos+=8;
+      pos+=SPLIFF_PB_DIGITS;
     }
     roots=Array.from({length:count},(_,i)=>commitDigits(key,data.subarray(i*width,(i+1)*width),
       gaps[2*i]*N,gaps[2*i+1]*N));
@@ -353,6 +374,26 @@ export async function gpuBlockCommitBatch(blocks,parents=[]) {
   } finally {
     for (const {data} of layers) data.fill(0);
   }
+}
+
+export async function gpuFold(words,alpha,scheduled) {
+  check(Number.isInteger(scheduled) && scheduled>=0 && scheduled<=K &&
+    words.length===(K>>>5) && words.every(x=>x instanceof Uint32Array && x.length===M) &&
+    alpha instanceof Int8Array && alpha.length===K*TAU && alpha.every(x=>Math.abs(x)<=SPLIFF_ALPHA_MAX));
+  if (scheduled && await initWebGpu()) {
+    const rows=new Uint32Array(words.length*M);
+    words.forEach((group,i)=>rows.set(group,i*M));
+    const weights=Int32Array.from(alpha.subarray(0,scheduled*TAU));
+    try {
+      const output=await submit('fold',(alloc,dispatch)=>{
+        const dst=alloc(M*TAU);
+        dispatch('fold_rows',M/64,1,alloc(rows),alloc(weights),dst);
+        return dst;
+      });
+      if (output) return Int16Array.from(output);
+    } finally {rows.fill(0);}
+  }
+  return fold(words,alpha,scheduled);
 }
 
 export async function gpuArithmeticCheck(triples) {

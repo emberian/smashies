@@ -4,9 +4,10 @@ import Smashies.System.FinancialCoalgebra
 import Smashies.System.ChainedProtocolLife
 
 /-!
-Proposed settlement semantics. The ready receipt must attest the external
-order relation below. Today's funded-pool witness and salted market wire
-need separate guest changes before these transitions can be deployed.
+The general model below permits solver rebates and aggregate netting.
+Mini.fillExternalDex enforces exact deltas for one order. Its receipt
+also binds the router, decimals, raw quote and expiry. CheckTurn.dexDeltas
+replays both ledger legs on measured snapshots.
 -/
 namespace Smashies.ExternalDexAndDecimals
 
@@ -75,7 +76,7 @@ theorem wsol_usdc_9_6_canonical_lots_and_slippage_no_overflow
   · change b * 1000000 * 1000 * 10000 < _
     omega
 
-def MAX_STAGING_SLOTS : Nat := 20
+abbrev MAX_STAGING_SLOTS := Layout.MAX_STAGING_SLOTS
 
 def validStagingObservation (stmtSlot clockSlot maxSkew : Nat)
     (pubTs nowTs maxAgeSec : Int) : Bool :=
@@ -85,7 +86,7 @@ def validStagingObservation (stmtSlot clockSlot maxSkew : Nat)
 theorem staging_window_exact (s t : Nat) (pub now : Int) :
     validStagingObservation s t MAX_STAGING_SLOTS pub now 30 = true ↔
     s ≤ t ∧ t ≤ s + 20 ∧ pub ≤ now ∧ now ≤ pub + 30 := by
-  unfold validStagingObservation MAX_STAGING_SLOTS
+  unfold validStagingObservation MAX_STAGING_SLOTS Layout.MAX_STAGING_SLOTS
   rw [decide_eq_true_eq]
   omega
 
@@ -220,14 +221,22 @@ theorem frontier_level_layout (b : ByteArray) (i : Nat) (hi : i < SPLIFF_TREE_DE
 
 /-- The highest quad ends exactly where the root history begins. -/
 theorem frontier_history_boundary (b : ByteArray) :
-    (frontier b)[6]? = some ⟨b.extract 1152 1184,b.extract 1184 1216,
-      b.extract 1216 1248,b.extract 1248 V_HISTORY⟩ ∧ (frontier b)[7]? = none :=
-  ⟨rfl,rfl⟩
+    let last := SPLIFF_TREE_DEPTH - 1
+    let p := V_FRONTIER + 128*last
+    p + 128 = V_HISTORY ∧
+    (frontier b)[last]? = some ⟨b.extract p (p+32),b.extract (p+32) (p+64),
+      b.extract (p+64) (p+96),b.extract (p+96) V_HISTORY⟩ ∧
+    (frontier b)[SPLIFF_TREE_DEPTH]? = none := by
+  intro last p
+  have boundary : p + 128 = V_HISTORY := by decide +revert
+  refine ⟨boundary, ?_, List.getElem?_eq_none (by simp [frontier])⟩
+  rw [← boundary]
+  exact frontier_level_layout b _ (by decide +revert)
 
 structure Append (s : SpliffStatement) (old new : ByteArray) : Prop where
   anchored : ∃ i, i < SPLIFF_ROOT_HISTORY ∧ s.anchor = sliceBytes old (V_HISTORY + 32*i) 32
   count : getLE new V_OFF_LEAF_COUNT 8 = getLE old V_OFF_LEAF_COUNT 8 + 2
-  pair : Tree.appendPairPure (frontier old) (getLE old V_OFF_LEAF_COUNT 8 % 65536) s.cm0 s.cm1 =
+  pair : Tree.appendPairPure (frontier old) (getLE old V_OFF_LEAF_COUNT 8 % 17179869184) s.cm0 s.cm1 =
     some (sliceBytes new V_OFF_MERKLE_ROOT 32, frontier new)
   history : sliceBytes new (V_HISTORY + 32*((getLE new V_OFF_LEAF_COUNT 8 / 2) %
     SPLIFF_ROOT_HISTORY)) 32 = sliceBytes new V_OFF_MERKLE_ROOT 32
@@ -376,7 +385,7 @@ root. Its nullifiers are the ones derived from the two input spends. -/
 theorem external_dex_authenticated_delivery (h : execExternalDexOrderFill v f x u y) :
     let old := record v.id (x.world v.vault)
     let new := record v.id (y.world v.vault)
-    let i := getLE old V_OFF_LEAF_COUNT 8 % 65536
+    let i := getLE old V_OFF_LEAF_COUNT 8 % 17179869184
     let root := sliceBytes new V_OFF_MERKLE_ROOT 32
     let d := f.w.domain
     (∃ j, j < SPLIFF_ROOT_HISTORY ∧ f.s.anchor = sliceBytes old (V_HISTORY + 32*j) 32) ∧

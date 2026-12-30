@@ -18,7 +18,7 @@ def appendCost (base n : Nat) :=
 
 theorem append_pair_syscall_cu_budget_exact :
     parentBytes = 129 ∧ (∀ base n, appendCost base n = base + n * (85 + 129/2)) ∧
-    appendCost 531 SPLIFF_TREE_DEPTH = 1574 ∧ appendCost 531 SPLIFF_TREE_DEPTH < 2500 := by
+    appendCost 531 SPLIFF_TREE_DEPTH = 2915 ∧ appendCost 531 SPLIFF_TREE_DEPTH < 3500 := by
   refine ⟨rfl, ?_, by decide, by decide⟩
   intro base n
   induction n with
@@ -71,8 +71,8 @@ theorem zero_rug_order_fill_guarantees (s : SpliffStatement) (w : Witness)
     w.out0.value = w.received ∧ w.received ≥ w.terms.minOut ∧
     w.sold ≤ w.terms.locked ∧
     w.terms.permits (s.branch%128) s.priceE6 s.confE6 s.slot = true ∧
-    (if s.asset = 0 then Policy.slippage s.priceE6 w.sold w.received w.terms.slipBps = true
-     else w.sold * 1000000 * (10000 - w.terms.slipBps) ≤ w.received * s.priceE6 * 10000) := by
+    (if s.asset = 0 then Policy.slippage s.priceE6 (w.sold*w.scaleA) (w.received*w.scaleB) w.terms.slipBps = true
+     else w.sold * w.scaleB * 1000000 * (10000 - w.terms.slipBps) ≤ w.received * w.scaleA * s.priceE6 * 10000) := by
   have h := (Bool.and_eq_true _ _ |>.mp ok).2
   simp only [Witness.predicate, act, ACT_FILL_ORDER, Bool.and_eq_true, beq_iff_eq,
     decide_eq_true_eq] at h
@@ -92,7 +92,7 @@ theorem zero_rug_order_fill_guarantees (s : SpliffStatement) (w : Witness)
     exact ⟨minOut, by omega, perm, slip⟩
 
 theorem epoch_pir_uncompressed_wire_bytes_exact :
-    EpochPir.shardSize = 704 ∧ EpochPir.shardSize * (SPLIFF_RING_DEG + 1) * 4 = 723712 := by
+    EpochPir.shardSize = 1568 ∧ EpochPir.shardSize * (SPLIFF_RING_DEG + 1) * 4 = 1611904 := by
   decide
 
 /-- Registering an address adds a public entry and preserves the viewing key. -/
@@ -171,7 +171,7 @@ theorem staged_verification_scratch_and_v1_packet_plan_exact :
     (∀ row ∈ limitPlan, row.2 ≤ 4096) ∧
     (Wire.size + 3699) / 3700 = 9 ∧ 3700*8 + 3328 = Wire.size ∧
     SpliffPages.workOff = Layout.SCRATCH_HEADER_LEN + Wire.size ∧
-    SpliffPages.scratchLen = 96 + Wire.size + 1605656 ∧ SpliffPages.scratchLen = 1638680 ∧
+    SpliffPages.scratchLen = 96 + Wire.size + 8192 ∧ SpliffPages.scratchLen = 41216 ∧
     SpliffPages.vkLen = 1949696 := by decide
 
 abbrev Four := Fin 4 → Nat × Nat
@@ -1546,20 +1546,21 @@ theorem quote_direction_example :
     Policy.slippage 2000000 1 1 0 = false := by decide
 
 theorem fill_state_digests (s : SpliffStatement) (w : Witness)
-    (ok : checkWitness s w = true) (act : s.action = ACT_FILL_ORDER) :
+    (ok : checkWitness s w = true) (act : s.action = ACT_FILL_ORDER)
+    (pool : w.external = false) :
     let (x,y) := w.fillBefore
     let (a,b) := w.fillAfter s.asset
     let vault := w.pool.extract 32 64
     w.context.extract 112 144 = sha256 (frame #[tag TAG_AMM_STATE,le x 8,le y 8,vault]) ∧
     w.context.extract 144 176 = sha256 (frame #[tag TAG_AMM_STATE,le a 8,le b 8,vault]) := by
-  have h := fill_debit s w ok act
+  have h := fill_debit s w ok act pool
   exact ⟨h.2.1, h.2.2.1⟩
 
 theorem priced_transfer_schedule_exact (price : Nat) (hp : 0 < price) :
-    (List.range 3).map (fun u => 58 + 3*u) = [58,61,64] ∧
-    ∀ u ≤ 2, scheduledColumns price (58+3*u) (2-u) = SPLIFF_K := by
+    (List.range 3).map (fun u => 112 + 3*u) = [112,115,118] ∧
+    ∀ u ≤ 2, scheduledColumns price (112+3*u) (2-u) = 118 := by
   refine ⟨by decide, fun u hu => ?_⟩
-  exact priced_schedule_independent price 58 2 u hp hu
+  exact priced_schedule_independent price 112 2 u hp hu
 
 
 /-- One marker byte and the eight-byte bit count precede rounding up. -/
@@ -1589,16 +1590,16 @@ def propStateColumns := shaBlocks propStateBytes
 def propCurveColumns := shaBlocks propCurveBytes
 
 theorem column_counts :
-    noteColumns 2 + domainColumns ACT_SHIELD_TRANSFER = 58 ∧ ruleColumns = 3 ∧
+    noteColumns 2 + domainColumns ACT_SHIELD_TRANSFER = 112 ∧ ruleColumns = 3 ∧
     noteColumns 1 + domainColumns ACT_FILL_ORDER + shaBlocks (1+32+185) +
-      2*shaBlocks (1+16+32) = 45 ∧
+      2*shaBlocks (1+16+32) = 72 ∧
     noteColumns 2 + domainColumns ACT_CROSS_PAIR + shaBlocks (1+32+185) +
-      shaBlocks (1+16+32) = SPLIFF_K ∧
-    noteColumns 2 + domainColumns ACT_PROP_AMM + propStateColumns = 63 ∧
-    noteColumns 2 + domainColumns ACT_PROP_AMM + 2*propStateColumns > SPLIFF_K ∧
-    noteColumns 1 + domainColumns ACT_PROP_AMM + 2*propStateColumns = 45 ∧
+      shaBlocks (1+16+32) = 118 ∧
+    noteColumns 2 + domainColumns ACT_PROP_AMM + propStateColumns = 117 ∧
+    noteColumns 2 + domainColumns ACT_PROP_AMM + 2*propStateColumns = 120 ∧ 120 ≤ SPLIFF_K ∧
+    noteColumns 1 + domainColumns ACT_PROP_AMM + 2*propStateColumns = 72 ∧
     noteColumns 1 + domainColumns ACT_PROP_AMM + 2*propStateColumns + propCurveColumns +
-      ruleColumns = 50 := by decide
+      ruleColumns = 77 := by decide
 
 theorem lease_refund_arithmetic (principal pool paid refund : Nat)
     (ledger : paid + refund = principal + pool)

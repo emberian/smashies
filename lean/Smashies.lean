@@ -25,3 +25,10 @@ import Smashies.System.ChainedProtocolLife
 import Smashies.Vm.StmSound
 import Smashies.Guest.GuestRefinement
 import Smashies.Spliff.ConeSemantics
+import Smashies.Spliff.PlsUnitsAndDerived
+import Smashies.Protocol.CancelAndUnwind
+import Smashies.Protocol.CrossVenueAndDiscovery
+import Smashies.Protocol.ExternalDexAndDecimals
+import Smashies.Guest.CompactScratch
+import Smashies.Spliff.SpliffCoreBridge
+import Smashies.System.MasterSystemTheorems

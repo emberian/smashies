@@ -105,12 +105,16 @@ public struct SmashiesProver: Sendable {
         let y = try projection(j, packed, tr.scheduled)
         let routes = cone.routes(tr, Fp3(challenge: H.sha256(t, Data([1]))))
         let meta = metadata(g, y, routes)
-        let u2 = try commit(meta, H.sha256(seed, Data([6])), &gpu)
+        let child = try layer(meta, meta.count, H.sha256(seed, Data([6])), &gpu)
+        let u2 = try commit(child, H.sha256(seed, Data([7])), &gpu)
         let root = pack(u2, width: C.rootBits)
         proof.append(root)
         let h = H.sha256Tagged(C.tagFsU2, t, root)
-        let alpha = PLSArithmetic.randomSmall(seed: Data([C.tagFsAlpha]) + h, count: 64 * C.spliffTau, base: 255)
-        let z = fold(tr, alpha)
+        let alpha = PLSArithmetic.randomSmall(seed: Data([C.tagFsAlpha]) + h, count: C.spliffK * C.spliffTau, base: 255)
+        let (z, foldedOnGPU) = try autoreleasepool {
+            try engine.fold(rows: tr.w, weights: alpha, scheduled: tr.scheduled)
+        }
+        gpu = gpu && foldedOnGPU
         let terminals = try rounds(&proof, cone, tr.active, h, z, alpha, g, y, j, masks)
         let (bridge, targets) = SpliffVerifier.bridge(statement, proof, u1, u2, terminals.0, terminals.1)
         let attempts = try openLeaf(statement, &proof, seed, z, meta, bank, bridge, targets, cone.cuts)
@@ -156,24 +160,28 @@ public struct SmashiesProver: Sendable {
     }
 
     // Transpose each 64x64 tile, with row 0 in the low bit.
-    private func columns(_ rows: [UInt64]) -> [UInt64] {
-        var work = rows
-        var result = rows
-        for base in stride(from: 0, to: rows.count, by: 64) {
-            var mask: UInt64 = 0xffff_ffff
-            var shift = 32
-            while shift > 0 {
-                for i in stride(from: base, to: base + 64, by: 2 * shift) {
-                    for k in i..<(i + shift) {
-                        let t = ((work[k] >> shift) ^ work[k + shift]) & mask
-                        work[k] ^= t << shift
-                        work[k + shift] ^= t
+    private func columns(_ rows: [UInt128]) -> [UInt64] {
+        let strideWords = C.spliffM / 64
+        var result = [UInt64](repeating: 0, count: C.spliffK * strideWords)
+        var tile = [UInt64](repeating: 0, count: 64)
+        for column in stride(from: 0, to: C.spliffK, by: 64) {
+            for base in stride(from: 0, to: rows.count, by: 64) {
+                for i in tile.indices { tile[i] = UInt64(truncatingIfNeeded: rows[base + i] >> column) }
+                var mask: UInt64 = 0xffff_ffff
+                var shift = 32
+                while shift > 0 {
+                    for i in stride(from: 0, to: 64, by: 2 * shift) {
+                        for k in i..<(i + shift) {
+                            let t = ((tile[k] >> shift) ^ tile[k + shift]) & mask
+                            tile[k] ^= t << shift
+                            tile[k + shift] ^= t
+                        }
                     }
+                    shift >>= 1
+                    mask ^= mask << shift
                 }
-                shift >>= 1
-                mask ^= mask << shift
+                for i in tile.indices { result[strideWords * (column + i) + base / 64] = tile[i] }
             }
-            for i in 0..<64 { result[512 * i + base / 64] = work[base + i] }
         }
         return result
     }
@@ -186,16 +194,23 @@ public struct SmashiesProver: Sendable {
     }
 
     private func layer(_ data: [Int8], _ used: Int, _ seed: Data, _ gpu: inout Bool) throws -> [Int8] {
+        try layer(count: data.count, used: used, seed: seed, gpu: &gpu) { Int32(data[$0]) }
+    }
+
+    private func layer(count: Int, used: Int, seed: Data, gpu: inout Bool,
+                       digit: (Int) -> Int32) throws -> [Int8] {
+        let width = C.blkDataRings * C.ringDeg
+        let blockCount = (count + width - 1) / width
         var out: [Int8] = []
-        let count = (data.count + 63999) / 64000
-        // Bound simultaneous MTLBuffers while preserving all block counters and blinders.
-        for base in stride(from: 0, to: count, by: 3) {
-            let blocks = (base..<min(base + 3, count)).map { i in
-                let start = i * 64000
-                let end = min(data.count, start + 64000)
+        out.reserveCapacity(blockCount * C.nsis * C.pbDigits)
+        // Retain every blinding seed and block counter, even for scheduled padding.
+        for base in stride(from: 0, to: blockCount, by: 3) {
+            let blocks = (base..<min(base + 3, blockCount)).map { i in
+                let start = i * width
+                let end = min(count, start + width)
                 return PLSArithmetic.prepareBlock(
-                    values: data[start..<end].map(Int32.init),
-                    seed: seed + H.le32(UInt32(i)), used: min(64000, max(0, used - start)))
+                    values: (start..<end).map(digit),
+                    seed: seed + H.le32(UInt32(i)), used: min(width, max(0, used - start)))
             }
             let batch = try autoreleasepool { try engine.blockCommitBatch(blocks) }
             gpu = gpu && batch.usedGPU
@@ -210,25 +225,21 @@ public struct SmashiesProver: Sendable {
         _ packed: [UInt64], _ scheduled: Int, _ bank: [Int8],
         _ seed: Data, _ gpu: inout Bool
     ) throws -> [UInt32] {
-        var data: [Int8] = []
-        var x: Int8 = 0
-        var n = 0
-        data.reserveCapacity((64 * C.spliffM + 2) / 3)
-        for word in packed {
-            for i in 0..<64 {
-                x = 2 * x + Int8((word >> i) & 1)
-                n += 1
-                if n == 3 {
-                    data.append(x)
-                    n = 0
-                    x = 0
-                }
+        // Read triplets by absolute bit position. A triplet can straddle
+        // words, and the final one is short. No full digit copy is needed.
+        let bitCount = C.spliffK * C.spliffM
+        let a = try layer(count: (bitCount + 2) / 3, used: (scheduled * C.spliffM + 2) / 3,
+                          seed: seed + Data([0]), gpu: &gpu) { index in
+            let start = 3 * index
+            var digit: Int32 = 0
+            for bit in start..<min(start + 3, bitCount) {
+                digit = 2 * digit + Int32((packed[bit >> 6] >> (bit & 63)) & 1)
             }
+            return digit
         }
-        if n != 0 { data.append(x) }
-        let a = try layer(data, (scheduled * C.spliffM + 2) / 3, seed + Data([0]), &gpu)
         let b = try layer(a, a.count, seed + Data([1]), &gpu)
-        return try commit(b + bank, seed + Data([2]), &gpu)
+        let c = try layer(b, b.count, seed + Data([2]), &gpu)
+        return try commit(c + bank, seed + Data([3]), &gpu)
     }
 
     func appendDigits(_ value: Int, _ count: Int, to out: inout [Int8]) {
@@ -246,20 +257,20 @@ public struct SmashiesProver: Sendable {
     }
 
     private func gram(_ v: [UInt64], _ scheduled: Int) -> [Int] {
-        var g = [Int](repeating: 0, count: 4096)
+        var g = [Int](repeating: 0, count: C.spliffK * C.spliffK)
         for i in 0..<scheduled {
             for j in i..<scheduled {
                 var dot = 0
                 for k in 0..<512 { dot += (v[512 * i + k] & v[512 * j + k]).nonzeroBitCount }
-                g[i * 64 + j] = dot
-                g[j * 64 + i] = dot
+                g[i * C.spliffK + j] = dot
+                g[j * C.spliffK + i] = dot
             }
         }
         return g
     }
 
     private func projection(_ j: [UInt64], _ w: [UInt64], _ scheduled: Int) throws -> [Int] {
-        var y = [Int](repeating: 0, count: 64 * 256)
+        var y = [Int](repeating: 0, count: C.spliffK * C.bin1Rows)
         for i in 0..<scheduled {
             var sq = 0
             for row in 0..<256 {
@@ -280,27 +291,13 @@ public struct SmashiesProver: Sendable {
 
     private func metadata(_ g: [Int], _ y: [Int], _ routes: [Fp3]) -> [Int8] {
         var data: [Int8] = []
-        data.reserveCapacity(64000)
-        for i in 0..<64 {
-            for j in i..<64 { appendDigits(g[i * 64 + j], 5, to: &data) }
+        data.reserveCapacity(5 * C.spliffK * (C.spliffK + 1) / 2 + 3 * y.count + 48 * routes.count)
+        for i in 0..<C.spliffK {
+            for j in i..<C.spliffK { appendDigits(g[i * C.spliffK + j], 5, to: &data) }
         }
         for x in y { appendDigits(x, 3, to: &data) }
         for x in routes { appendFp(x, to: &data) }
         return data
-    }
-
-    private func fold(_ tr: ConeEvaluator.Trace, _ alpha: [Int32]) -> [Int16] {
-        var z = [Int16](repeating: 0, count: C.spliffM * C.spliffTau)
-        for row in tr.w.indices {
-            let bits = tr.w[row]
-            for col in 0..<tr.scheduled {
-                let mask = -Int16((bits >> col) & 1)
-                for i in 0..<C.spliffTau {
-                    z[row * 14 + i] &+= Int16(alpha[14 * col + i]) & mask
-                }
-            }
-        }
-        return z
     }
 
     private func combine<T: FixedWidthInteger>(_ z: [T], _ coeff: [Int32]) -> [Int] {
@@ -314,7 +311,7 @@ public struct SmashiesProver: Sendable {
     private func projectionTie(_ j: [UInt64], _ left: [Int], _ y: [Int], _ u: [Int]) throws {
         for r in 0..<256 {
             var sum = 0
-            for i in 0..<64 { sum -= y[256 * i + r] * u[i] }
+            for i in 0..<C.spliffK { sum -= y[256 * i + r] * u[i] }
             for k in 0..<512 {
                 let p = 1024 * r + 2 * k
                 let a = j[p]
@@ -346,12 +343,12 @@ public struct SmashiesProver: Sendable {
         var claim: Int128 = 0
         var leftOne = 0
         var rightOne = 0
-        for i in 0..<64 {
+        for i in 0..<C.spliffK {
             let mask = (i - active) >> 63
             leftOne += u[i] & mask
             rightOne += v[i] & mask
-            var inner = lambda * g[65 * i]
-            for k in 0..<64 { inner += g[64 * i + k] * v[k] }
+            var inner = lambda * g[(C.spliffK + 1) * i]
+            for k in 0..<C.spliffK { inner += g[C.spliffK * i + k] * v[k] }
             claim += Int128(inner) * Int128(u[i])
         }
         var xs = cone.evaluate(left, one: leftOne).map { Fp3.scalar(Int128($0)) }

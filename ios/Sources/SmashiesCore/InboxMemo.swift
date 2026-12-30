@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Client-only 48-byte ChaCha20-Poly1305 Inbox memo matching `lean/Smashies/Inbox.lean` byte-for-byte.
+// Client-only 48-byte ChaCha20-Poly1305 Inbox memo matching `lean/Smashies/Protocol/Inbox.lean` byte-for-byte.
 
 import CryptoKit
 import Foundation

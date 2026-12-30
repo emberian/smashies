@@ -109,6 +109,13 @@ fn submit(
             n => format!("ix-{n}"),
         }
     };
+    if matches!(op.as_str(), "adjoint" | "ix-5" | "ix-6") && result.is_ok() {
+        assert!(
+            meta.compute_units_consumed < 1_300_000,
+            "{op}: {}",
+            meta.compute_units_consumed
+        );
+    }
     println!(
         "MEASURE {op} {size} {} {}",
         meta.compute_units_consumed,
@@ -176,6 +183,18 @@ impl Harness {
             .iter()
             .map(|k| (*k, self.bank.get_account(k)))
             .collect();
+        let fill = ixs
+            .iter()
+            .find(|ix| {
+                ix.program_id == self.program
+                    && ix.data.first() == Some(&(IX_FILL_EXTERNAL_DEX as u8))
+            })
+            .map(|ix| {
+                let side = self.data(ix.accounts[2].pubkey)[RC_STATEMENT + S_ASSET];
+                let sold = u64::from_le_bytes(ix.data[9..17].try_into().unwrap());
+                let received = u64::from_le_bytes(ix.data[17..25].try_into().unwrap());
+                [side.to_string(), sold.to_string(), received.to_string()]
+            });
         let result = submit(&mut self.bank, &self.payer, extra, ixs)?;
         let mut snapshot = Vec::new();
         for k in [self.program, self.v(), self.auth] {
@@ -192,10 +211,13 @@ impl Harness {
             .join(format!("turn-{}.bin", Keypair::new().pubkey()));
         fs::write(&path, snapshot).unwrap();
         let status = run_lean(|| {
-            Command::new(workspace().join("lean/.lake/build/bin/smashies-emit"))
-                .arg("check-turn")
-                .arg(&path)
-                .status()
+            let mut checker = command("smashies-emit");
+            if let Some(args) = &fill {
+                checker.arg("check-fill").arg(&path).args(args);
+            } else {
+                checker.arg("check-turn").arg(&path);
+            }
+            checker.status()
         });
         assert!(
             status.success(),
@@ -232,6 +254,9 @@ impl Harness {
         }
     }
     fn new() -> Self {
+        Self::with_mints(false)
+    }
+    fn with_mints(wrapped_sol: bool) -> Self {
         let mut bank = LiteSVM::new();
         let program = Address::new_unique();
         bank.add_program_from_file(program, workspace().join("target/deploy/smashies.so"))
@@ -262,19 +287,55 @@ impl Harness {
             let mint = Keypair::new();
             let wallet = Keypair::new();
             let reserve = Keypair::new();
-            let m = mint.pubkey();
+            let native = wrapped_sol && j == 0;
+            let m = if native {
+                spl_token_interface::native_mint::id()
+            } else {
+                mint.pubkey()
+            };
             let w = wallet.pubkey();
             let r = reserve.pubkey();
-            let ixs = [
-                h.alloc(&mint, 82, token()),
-                spl::initialize_mint2(&token(), &m, &h.p(), None, 6).unwrap(),
+            let mut ixs = Vec::new();
+            let mut signers = vec![&wallet, &reserve];
+            if native {
+                if h.bank.get_account(&m).is_none() {
+                    let mut data = vec![0; 82];
+                    data[44] = 9;
+                    data[45] = 1;
+                    h.bank
+                        .set_account(
+                            m,
+                            Account {
+                                lamports: h.bank.minimum_balance_for_rent_exemption(82),
+                                owner: token(),
+                                data,
+                                ..Account::default()
+                            },
+                        )
+                        .unwrap();
+                }
+            } else {
+                signers.push(&mint);
+                ixs.extend([
+                    h.alloc(&mint, 82, token()),
+                    spl::initialize_mint2(&token(), &m, &h.p(), None, 6).unwrap(),
+                ]);
+            }
+            ixs.extend([
                 h.alloc(&wallet, SPL_TOKEN_DATA_LEN, token()),
                 spl::initialize_account3(&token(), &w, &m, &h.p()).unwrap(),
                 h.alloc(&reserve, SPL_TOKEN_DATA_LEN, token()),
                 spl::initialize_account3(&token(), &r, &m, &h.auth).unwrap(),
-                spl::mint_to(&token(), &m, &w, &h.p(), &[], 1_000_000).unwrap(),
-            ];
-            submit(&mut h.bank, &h.payer, &[&mint, &wallet, &reserve], &ixs).unwrap();
+            ]);
+            if native {
+                ixs.extend([
+                    transfer(&h.p(), &w, 1_000_000),
+                    spl::sync_native(&token(), &w).unwrap(),
+                ]);
+            } else {
+                ixs.push(spl::mint_to(&token(), &m, &w, &h.p(), &[], 1_000_000).unwrap());
+            }
+            submit(&mut h.bank, &h.payer, &signers, &ixs).unwrap();
             h.mints[j] = m;
             h.wallets[j] = w;
             h.reserves[j] = r;
@@ -480,6 +541,8 @@ impl Harness {
 #[test]
 fn artifact_pages_and_scratch() {
     let mut h = Harness::new();
+    assert_eq!(SCRATCH_LEN, 41_216);
+    assert_eq!((SCRATCH_LEN + 128) * 6960, 287_754_240);
     h.artifacts(true);
     let scratch = h.upload(3, &vec![0; PROOF_LEN], None);
     let accounts = vec![sign(h.p()), rw(scratch)];
@@ -555,6 +618,8 @@ impl Drop for Proof {
             "proof.bin",
             "leaves.bin",
             "linear.bin",
+            "matcher.bin",
+            "operator.bin",
         ] {
             let _ = fs::remove_file(self.dir.join(file));
         }
@@ -609,7 +674,7 @@ impl Harness {
             q.received,
             q.price,
             if q.price == 0 { 0 } else { c.slot },
-            ((self.word(self.v(), V_OFF_LEAF_COUNT) >> 16) * 16_384)
+            ((self.word(self.v(), V_OFF_LEAF_COUNT) >> 34) * SPLIFF_TREE_CAPACITY as u64)
                 + self.leaves.len() as u64
                 + if q.second { 2 } else { 0 },
             q.locked,
@@ -684,11 +749,20 @@ impl Harness {
         }
         assert_eq!(self.word(rc, RC_STATUS), 1);
     }
-    // Stage 2 hashes the complete adjoint before reusing the workspace.
+    // Stage 2 hashes the folded operator before reusing the workspace.
     fn first_terminal(&mut self, proof: &Proof, other: Option<&Keypair>) {
         let payer = other.map_or(self.p(), |k| k.pubkey());
         let extra = other.into_iter().collect::<Vec<_>>();
         let rc = self.receipt(payer);
+        let expected = &self.data(rc)[RC_LINEAR..RC_LINEAR + 32];
+        let matcher = self.page(self.p(), 2);
+        let scratch = self.data(self.page(payer, 3));
+        let work = &scratch[SCRATCH_HEADER_LEN + PROOF_LEN..];
+        fs::write(proof.dir.join("operator.bin"), work).unwrap();
+        let data = self.data(matcher);
+        if &data[PAGE_HASH..PAGE_HASH + 32] == expected {
+            fs::write(proof.dir.join("matcher.bin"), &data[SCRATCH_HEADER_LEN..]).unwrap();
+        }
         self.ok(self.stage_accounts(payer, 1), vec![IX_STAGE2 as u8], &extra);
         assert_eq!(self.word(rc, RC_CURSOR), 1);
         fs::write(
@@ -825,7 +899,7 @@ impl Harness {
             }
             hash.finalize().into()
         };
-        for _ in 0..7 {
+        for _ in 0..SPLIFF_TREE_DEPTH {
             nodes.resize(nodes.len().div_ceil(4) * 4, empty);
             nodes = nodes.chunks(4).map(parent).collect();
             empty = parent(&[empty; 4]);
@@ -858,7 +932,7 @@ fn shielded_cash_and_refusals() {
         before: 100,
         ..Default::default()
     });
-    for i in [8, WIRE_ROUNDS] {
+    for i in [4, 7, 8, WIRE_ROUNDS] {
         proof.bytes[i] ^= 1;
         h.start_proof(&proof, None, Some(202));
         proof.bytes[i] ^= 1;
@@ -1661,3 +1735,4 @@ fn private_perps_lifecycle_and_zero_bad_debt() {
 mod dregg;
 mod paymaster_rollover;
 mod prop;
+mod settlement;

@@ -13,8 +13,6 @@ export const LOCAL='http://127.0.0.1:8899';
 const devnetGenesis='EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
 const tokenProgram='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const commitment='confirmed';
-export const COMPACT_WORKSPACE_LEN=8192;
-export const COMPACT_SCRATCH_LEN=Math.ceil((C.SCRATCH_HEADER_LEN+C.WIRE_SIZE)/8)*8+COMPACT_WORKSPACE_LEN;
 export const solanaRentExemptLamports=bytes=>(unsigned(bytes)+128n)*6960n;
 const bytesOf=(x,n)=>x instanceof Uint8Array && x.length===n;
 const equal=(a,b)=>a.length===b.length && a.every((x,i)=>b[i]===x);
@@ -69,13 +67,13 @@ export function sealDrop(address,salt,inboxMemo48=null) {
 // A delivery transports a secret, never an assertion of credit. In the
 // Studio payment convention the 32 bytes are a note salt. The sender
 // commits to the recipient's separately supplied owner hash. A synced
-// opening supplies program, vault, index, value and 21 siblings. The memo
+// opening supplies program, vault, index, value and 48 siblings. The memo
 // remains opaque. Neither it nor a link can change the simulated ledger.
 function normalizeOpening({program,vault,index,asset,value,siblings,anchor}) {
   publicKey(program);publicKey(vault);unhex(anchor);
   check(Number.isInteger(asset) && (asset===0 || asset===1) && unsigned(value)>0n,'Expected a positive A or B note');
   check(Number.isInteger(index) && index>=0 && index<C.SPLIFF_TREE_CAPACITY,'Invalid note index');
-  check(Array.isArray(siblings) && siblings.length===3*C.SPLIFF_TREE_DEPTH,'Expected 21 sibling digests');
+  check(Array.isArray(siblings) && siblings.length===3*C.SPLIFF_TREE_DEPTH,'Expected 48 sibling digests');
   for (const x of siblings) unhex(x);
   return {program,vault,index,asset,value:String(unsigned(value)),siblings:[...siblings],anchor};
 }

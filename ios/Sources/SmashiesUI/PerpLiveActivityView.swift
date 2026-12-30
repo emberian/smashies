@@ -111,7 +111,7 @@ public struct PerpLiveActivityView: View {
                             }
                     }
 
-                    Button("Run Blind EpochPIR + 7-Level vPIR Sync") {
+                    Button("Run Blind EpochPIR + 16-Level vPIR Sync") {
                         runBlindPirSync()
                     }
                     .buttonStyle(.borderedProminent)

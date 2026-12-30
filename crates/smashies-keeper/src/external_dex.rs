@@ -3,7 +3,8 @@
 //! The outer program must independently verify the ready receipts, recompute
 //! net obligations from authenticated fills and re-read both token accounts
 //! after CPI. An RPC simulation or a router's return value cannot enforce this.
-//! The current funded-pool guest does not implement the SPLFDEX1 dispatch.
+//! Batch netting is research-only. The guest supports one external order
+//! per transaction through crank::Venue::ExternalDex.
 
 use crate::{
     abi::*,
@@ -18,7 +19,7 @@ use solana_address::Address;
 use solana_instruction::{AccountMeta, Instruction};
 use std::collections::{HashSet, VecDeque};
 
-pub const MAX_STAGING_SLOTS: u64 = 20;
+pub const MAX_STAGING_SLOTS: u64 = crate::abi::MAX_STAGING_SLOTS as u64;
 pub const MAX_AGE_SEC: i64 = 30;
 const E6: u128 = 1_000_000;
 const BPS: u128 = 10_000;

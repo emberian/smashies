@@ -38,7 +38,7 @@ export function stream(seed,length,start=0) {
 }
 function deriveKey(name,width) {
   const key=new Int32Array(R*width);
-  const label=utf8('Smashies/SPLIFF/v2/'+name);
+  const label=utf8('Smashies/SPLIFF/'+name);
   const input=concat(label,[0,0,0,0]),data=view(input);
   const buf=new Uint8Array(32),words=view(buf);
   for (let i=0,k=0;k<key.length;i++) {
@@ -134,12 +134,7 @@ function challenge(seed) {
   return c;
 }
 function alpha(seed) {
-  const out=new Int8Array(K*TAU);
-  for (let i=0,k=0;k<out.length;i++) {
-    const block=sha([C.TAG_FS_ALPHA],seed,le(i));
-    for (const x of block) if (x!==255 && k<out.length) out[k++]=x-C.SPLIFF_ALPHA_MAX;
-  }
-  return out;
+  return randomSmall(concat([C.TAG_FS_ALPHA],seed),K*TAU,2*C.SPLIFF_ALPHA_MAX+1);
 }
 function firstChallenge(statement,proof) {
   const t=sha([C.TAG_FS_U1],statement,proof.subarray(0,u2));
@@ -223,6 +218,7 @@ export function verifyRelay(bundle) {
 function randomSmall(seed,count,base) {
   const out=new Int8Array(count),limit=256-256%base;
   for (let i=0,k=0;k<count;i++) {
+    check(i<Math.max(128,count),'Small sampler exhausted');
     const bytes=sha(seed,le(i));
     for (let j=0;j<32 && k<count;j++) {
       const x=bytes[j];
@@ -346,9 +342,12 @@ function* witnessRoot(columns,bank,seed,scheduled,batch) {
   const layers=batch?[]:null;
   const a=yield* commitLayer(packed,concat(seed,[0]),layers,Math.ceil(scheduled*M/3));
   const b=yield* commitLayer(a,concat(seed,[1]),layers);
-  const merged=new Int8Array(b.length+bank.length);
-  merged.set(b);merged.set(bank,b.length);
-  const finalSeed=concat(seed,[2]);
+  const c=yield* commitLayer(b,concat(seed,[2]),layers);
+  const merged=new Int8Array(c.length+bank.length);
+  merged.set(c);merged.set(bank,c.length);
+  return yield* finishRoot(merged,concat(seed,[3]),layers);
+}
+function* finishRoot(merged,finalSeed,layers) {
   if (!layers) return blockCommit(merged,finalSeed);
   layers.push([{values:merged,seed:finalSeed}]);
   return (yield {layers})[0];
@@ -416,7 +415,7 @@ function* bin1Projection(seed,packed,workerCount,scheduled) {
 }
 function projectionTie(j,left,y,u) {
   // Batch eight witness rows. Signed subset sums fit in Int32 because
-  // 8 * 64 * TAU * 127^2 < 2^31.
+  // 8 * K * TAU * 127^2 < 2^31.
   const sums=new Int32Array((M>>>3)*256);
   for (let i=0;i<M;i+=8) {
     const start=i*32;
@@ -449,10 +448,10 @@ function metadata(g,y,trace,challenge) {
   powers[255]=[1n,0n,0n];
   for (let i=254;i>=0;i--) powers[i]=fpMul(powers[i+1],challenge);
   for (let col=0;col<trace.scheduled;col++) {
-    const src=col<32?trace.v.lo32:trace.v.hi32;
+    const src=trace.v[col>>>5];
     let a=0n,b=0n,c=0n;
     for (let i=0;i<256;i++) {
-      const bit=BigInt((src[C.PORT_DIGEST[i]-M]>>>col)&1);
+      const bit=BigInt((src[C.PORT_DIGEST[i]-M]>>>(col&31))&1);
       a+=powers[i][0]*bit;b+=powers[i][1]*bit;c+=powers[i][2]*bit;
     }
     pos=pushFp(out,pos,[m61(a),m61(b),m61(c)]);
@@ -492,7 +491,7 @@ function evaluateLinear(w,one) {
 }
 // Contract the first five variables as a 32 x 32 matrix of integer
 // dot products. For each block, |x| and |y| <= K*TAU*127^2 + 127, so
-// accumulating 16 products stays below 2^53. Merge blocks with BigInt.
+// accumulating 8 products stays below 2^53. Merge blocks with BigInt.
 // Folding this matrix is exactly the same bilinear polynomial as folding
 // both full columns at each round. No field element becomes a JS Number.
 const TILE=32;
@@ -500,16 +499,16 @@ function tileDots(xs,ys) {
   const sums=Array(TILE*TILE).fill(0n),part=Array(TILE*TILE).fill(0);
   const max=K*TAU*C.SPLIFF_ALPHA_MAX**2+C.SPLIFF_ALPHA_MAX;
   for (let i=0;i<M;i++) check(Math.abs(xs[i])<=max && Math.abs(ys[i])<=max);
-  if (turboEnabled && M===32768 && max<=14451711) {
+  if (turboEnabled && M===32768 && max<=28903295) {
     const size=xs.byteLength+ys.byteLength;
     return scratch(size+8192,({tiles},put,bytes,base)=>{
       tiles(put(xs),put(ys),base+size);
       return Array.from(new BigInt64Array(bytes.buffer,base+size,1024),x=>[m61(x),0n,0n]);
     });
   }
-  for (let start=0;start<M;start+=16*TILE) {
+  for (let start=0;start<M;start+=8*TILE) {
     part.fill(0);
-    for (let k=start;k<start+16*TILE;k+=TILE) for (let i=0;i<TILE;i++) {
+    for (let k=start;k<start+8*TILE;k+=TILE) for (let i=0;i<TILE;i++) {
       const x=xs[k+i];
       for (let j=0;j<TILE;j++) part[i*TILE+j]+=x*ys[k+j];
     }
@@ -530,7 +529,7 @@ function foldTiles(mat,width,r) {
 }
 function collapseTiles(xs,weights) {
   const out=[];
-  if (turboEnabled && M===32768 && P61===(1n<<61n)-1n && K*TAU*C.SPLIFF_ALPHA_MAX**2+C.SPLIFF_ALPHA_MAX<=14451711) {
+  if (turboEnabled && M===32768 && P61===(1n<<61n)-1n && K*TAU*C.SPLIFF_ALPHA_MAX**2+C.SPLIFF_ALPHA_MAX<=28903295) {
     const basis=BigUint64Array.from(weights.flat()),size=xs.byteLength+basis.byteLength;
     return scratch(size+24576,({collapse},put,bytes,base)=>{
       collapse(put(xs),put(basis),base+size);
@@ -557,7 +556,7 @@ function proveRounds(proof,seed,z,weights,g,y,j,masks,used) {
   const left=combine(z,rho),right=combine(z,sigma);
   projectionTie(j,left,y,u);
   const claim=gramClaim(g,u,v,lambda);
-  // Only real compressions have an affine unit. i and used are in [0,64].
+  // Only real compressions have an affine unit. i and used are in [0,K].
   let leftOne=0,rightOne=0;
   for (let i=0;i<K;i++) {
     const mask=(i-used)>>31;
@@ -629,16 +628,18 @@ function* transcript(statement,witness,seed,workerCount,batch=false) {
   const t=sha([C.TAG_FS_U1],statement,proof.subarray(0,u2));
   const g=gram(trace.v,trace.scheduled),{j,y}=yield* bin1Projection(t,packed,workerCount,trace.scheduled);
   const meta=metadata(g,y,trace,fpChallenge(sha(t,[1])));
-  const metaSeed=sha(seed,[6]);
-  const root=batch ? (yield {layers:[[{values:meta,seed:metaSeed}]]})[0] : blockCommit(meta,metaSeed);
+  const layers=batch?[]:null;
+  const child=yield* commitLayer(meta,sha(seed,[6]),layers);
+  const root=yield* finishRoot(child,sha(seed,[7]),layers);
   packFixed(proof,u2,root,C.SPLIFF_ROOT_BITS);
-  const h=firstChallenge(statement,proof),weights=alpha(h),z=fold(trace.w,weights,trace.scheduled);
+  const h=firstChallenge(statement,proof),weights=alpha(h);
+  const z=batch ? yield {rows:trace.w,weights,scheduled:trace.scheduled} : fold(trace.w,weights,trace.scheduled);
   proveRounds(proof,h,z,weights,g,y,j,masks,trace.used);
   const stripes=new Int8Array(z.length*4+meta.length+bank.length);
-  if (turboEnabled && M===32768 && TAU===14 && RADIX===15 && ZMAX===8128) {
+  if (turboEnabled && M===32768 && TAU===14 && RADIX===15 && ZMAX<=25312) {
     scratch(z.byteLength+4*z.length,(kernel,put,bytes,base)=>{
       const off=base+z.byteLength;
-      check(!kernel.stripes(put(z),off),'Folded coefficient out of bounds');
+      check(!kernel.stripes(put(z),off,ZMAX),'Folded coefficient out of bounds');
       stripes.set(new Int8Array(bytes.buffer,off,4*z.length));
     });
   } else for (let i=0,p=0;i<M;i++) for (let k=0;k<TAU;k++) {
@@ -679,7 +680,7 @@ export function proveSpliff(statement,witness,seed=random(32)) {
 }
 
 async function proveAsync(statement,witness,seed,workerCount,send) {
-  const {initWebGpu,gpuBlockCommitBatch}=await import('./webgpu.js');
+  const {initWebGpu,gpuBlockCommitBatch,gpuFold}=await import('./webgpu.js');
   // Keep the parallel CPU schedule when a pool has no device. A single
   // caller can also run the complete batch schedule using local SIMD/JS.
   const batch=!send || await initWebGpu();
@@ -687,7 +688,9 @@ async function proveAsync(statement,witness,seed,workerCount,send) {
   let step=steps.next(),noise=[];
   while (!step.done) {
     const jobs=step.value;
-    if (jobs.layers) {
+    if (jobs.rows) {
+      step=steps.next(await gpuFold(jobs.rows,jobs.weights,jobs.scheduled));
+    } else if (jobs.layers) {
       const [blocks,...parents]=jobs.layers;
       step=steps.next(await gpuBlockCommitBatch(blocks,parents));
     } else if (!jobs.length) step=steps.next(await Promise.all(noise));
@@ -712,7 +715,7 @@ export function createPool(workerCount) {
   let serial=0;
   const pending=new Map();
   const workers=Array.from({length:workerCount},()=>{
-    const worker=new Worker(new URL('./spliff-lane.js',import.meta.url),{type:'module'});
+    const worker=new Worker(new URL('./spliff-task.js',import.meta.url),{type:'module'});
     worker.onmessage=({data:{id,value,error}})=>{
       const job=pending.get(id);
       if (!job) return;

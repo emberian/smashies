@@ -183,7 +183,7 @@ theorem matVec_shape (a b : Array Nat) (h : a.size ≠ SPLIFF_KAPPA*b.size ∨ b
 def randomSmall (seed : ByteArray) (count base : Nat) : Array Int := Id.run do
   if base == 0 || base > 256 || count == 0 then return #[]
   let mut out := Array.emptyWithCapacity count
-  for ctr in [:max 64 count] do
+  for ctr in [:max 128 count] do
     for x in sha256 (putLE seed ctr 4) do
       if x.toNat < 256/base*base then out := out.push (Int.ofNat (x.toNat%base) - (base/2 : Nat))
       if out.size == count then return out

@@ -179,12 +179,12 @@ final class SmashiesCoreMetalTests: XCTestCase {
         let stmtHash = SmashiesCrypto.hexEncode(SmashiesCrypto.sha256(stmtBytes))
         XCTAssertEqual(
             proofHash,
-            "5ea318a8a42ccb259b8b3a5c63129afe06ed55f63aab5f1683e4eb9c38cee1ae",
+            "f00843df54eb99820cef5274dfa8f25ddf9dab625e88a1baa8ab582dd3d89f07",
             "Limit fixture proof SHA-256 mismatch"
         )
         XCTAssertEqual(
             stmtHash,
-            "317fda427adb7ba150be9a8e6a6112dc7e392c8f4b0c30d54f7a284145d5fe56",
+            "7b8f96e071f36c4bfea510c455ccd7ba56df2d2550e86ab040fcb9ace7e20bb1",
             "Limit fixture statement SHA-256 mismatch"
         )
 
@@ -196,7 +196,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
         print(String(format: "[METRIC] spliff_verify_limit_ms=%.3f proof_sha256=%@", vMs, proofHash))
 
         // Verify tamper rejection across proof sections and statement
-        for offset in [0, 8, 6_952, 13_896, 14_688, 21_632, 21_664, 32_927] {
+        for offset in [0, 4, 8, 6_952, 13_896, 14_688, 21_632, 21_664, 32_927] {
             var badProof = proofBytes
             badProof[offset] ^= 0x01
             XCTAssertFalse(SpliffVerifier.verify(statement: stmtBytes, proof: badProof),
@@ -276,7 +276,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
         let canonical173 = "179bc71bb74e13e9b5338d48a6a86b8abb0ef453a46e319e4748fe9efd283497"
         XCTAssertEqual(SmashiesCrypto.hexEncode(shards[173].prefix(32)), canonical173)
 
-        // Cross-check directly against live Lean CLI (`pir-sync 173` and packed 180,224-byte epoch import)
+        // Cross-check directly against live Lean CLI (`pir-sync 173` and packed 401,408-byte epoch import)
         let cliDirect = try Self.runCLI(["pir-sync", "173"])
         XCTAssertTrue(cliDirect.contains(canonical173), "Lean CLI pir-sync 173 output mismatch: \(cliDirect)")
 
@@ -309,7 +309,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
         XCTAssertEqual(gpuOutcome.shardBytes, cpuOutcome.shardBytes)
         XCTAssertEqual(gpuOutcome.shardBytes, shards[173])
 
-        // Tampered server reply MUST fail 7-level 4-ary Merkle check
+        // Reject a modified reply against the full depth-16 path
         let tampered = try EpochPir.syncDatabase(
             seed: seed,
             expectedRoot: root,
@@ -647,12 +647,12 @@ final class SmashiesCoreMetalTests: XCTestCase {
         )
         XCTAssertTrue(grant.isWithdrawalBlocked)
 
-        // 3. Blind EpochPIR + 7-level vPIR query on Metal
+        // 3. Blind EpochPIR + 16-level vPIR query on Metal
         let (root, shards) = EpochPir.fixture()
         var live: UInt64?
         let pir = try XCTUnwrap(
             EpochPir.syncDatabase(seed: seed, expectedRoot: root, shards: shards, index: 173, engine: engine) {
-                live = MemoryMetrics.currentFootprint()
+                if let reading = MemoryMetrics.currentFootprint() { live = max(live ?? 0, reading) }
             }
         )
         XCTAssertEqual(
@@ -672,7 +672,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
         XCTAssertLessThan(after, SpliffConstants.iosExtensionJetsamBytes)
     }
 
-    // MARK: - 7. Live Apple Silicon Metal Benchmarks (16,384 Stealth + 64-Block Commit + 704x256 EpochPIR)
+    // MARK: - 7. Live Apple Silicon Metal Benchmarks (16,384 Stealth + 64-Block Commit + 1568x256 EpochPIR)
 
     func testMetalBenchmarks16384StealthAnd64BlockCommit() throws {
         try XCTSkipUnless(Self.expectsMetal, "No Metal device available for GPU benchmarks")
@@ -764,7 +764,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
             XCTAssertEqual(opened.diversifier, expectedD)
         }
 
-        // --- Benchmark B: 64-column batched P_LS blockCommit (128 data rings + 6 blinders) ---
+        // --- Benchmark B: 64-block batched P_LS blockCommit (128 data rings + 6 blinders) ---
         let blockCount = 64
         let halfPayload = (0..<(128 * 256)).map { Int32(($0 % 15) - 7) }
         let blocks64 = (0..<blockCount).map { i in
@@ -793,7 +793,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
             XCTAssertEqual(gpuCommitResult.roots[i], cpuCommitResult.roots[i], "64-block commit mismatch at block \(i)")
         }
 
-        // --- Benchmark C: 704 x 256 EpochPIR batch ---
+        // --- Benchmark C: 1568 x 256 EpochPIR batch ---
         let (_, shards) = EpochPir.fixture()
         let pirSeed = Data("bench-epoch-pir".utf8)
         let z = EpochPir.smallPoly(seed: pirSeed, label: 1)
@@ -875,7 +875,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
             gpuCommitMedianMs, gpuCommitResult.gpuKernelMs, cpuCommitMs, cpuCommitMs / max(0.001, gpuCommitMedianMs)
         ))
         print(String(
-            format: "[BENCH] epochPir704x256_wall_ms=%.2f epochPir704x256_gpu_kernel_ms=%.2f epochPir704x256_cpu_ms=%.2f peak_rss_mib=%.2f",
+            format: "[BENCH] epochPir1568x256_wall_ms=%.2f epochPir1568x256_gpu_kernel_ms=%.2f epochPir1568x256_cpu_ms=%.2f peak_rss_mib=%.2f",
             gpuPirMedianMs, gpuPirRes.gpuKernelMs, cpuPirMs, mem.residentMiB
         ))
     }

@@ -57,6 +57,29 @@ def postingCheck (id : Pubkey) (derive : Derive) (a : Asset) (keys : List Pubkey
   (certify (readBook id W a keys) (vault_spl_reserve id derive a W)
     (readBook id U a keys) (vault_spl_reserve id derive a U)).isSome
 
+/-- Check both external legs in the account census. Compare natural
+    amounts so a wrapped difference cannot represent a valid transfer. -/
+def dexDeltas (id : Pubkey) (derive : Derive) (v : Pubkey) (keys : List Pubkey)
+    (W U : World) (side : Bool) (sold received : Nat) : Bool :=
+  let x : Asset := ⟨v,side⟩
+  let y : Asset := ⟨v,!side⟩
+  let debt := fun w a => readBook id w a keys
+  let reserve := fun w a => vault_spl_reserve id derive a w
+  decide (0 < sold ∧ 0 < received ∧
+    debt U x + sold = debt W x ∧ reserve U x + sold = reserve W x ∧
+    debt U y = debt W y + received ∧ reserve U y = reserve W y + received)
+
+theorem dexDeltas_posting {id v : Pubkey} {derive : Derive} {keys : List Pubkey}
+    {W U : World} {side : Bool} {sold received : Nat}
+    (ok : dexDeltas id derive v keys W U side sold received) :
+    ∀ second, let a : Asset := ⟨v,second⟩
+      Posting (readBook id W a keys) (vault_spl_reserve id derive a W)
+        (readBook id U a keys) (vault_spl_reserve id derive a U) ∧
+      readBook id W a keys ≠ readBook id U a keys := by
+  simp only [dexDeltas, decide_eq_true_eq] at ok
+  intro second
+  cases side <;> cases second <;> simp only [Posting, Bool.not_true, Bool.not_false] at * <;> omega
+
 /-- Evidence needed from the account snapshot reader for each committed
 call. Both sides can use the union of the live keys. -/
 def Checked (id : Pubkey) (derive : Derive) (hist : List (World × World)) : Prop :=
@@ -257,7 +280,7 @@ private def account (bytes : ByteArray) (i : Nat) : Except String (AccountState 
 /-- One test-vault snapshot, supplied as id, vault, authority, count, then
 key and two records per entry. Each record has owner, lamports, executable,
 data length and raw data. -/
-def check (bytes : ByteArray) : Except String Unit := do
+def check (bytes : ByteArray) (fill : Option (Bool × Nat × Nat) := none) : Except String Unit := do
   if bytes.size < 104 then throw "truncated snapshot"
   let id := bytes.extract 0 32
   let v := bytes.extract 32 64
@@ -284,6 +307,8 @@ def check (bytes : ByteArray) : Except String Unit := do
   if !perpRecords id v keys old post then throw "invalid perps record transition"
   let derive : Derive := fun seeds program =>
     if seeds == ["smash-va".toUTF8,v] && program == id then (auth, 0) else default
+  if let some (side,sold,received) := fill then
+    unless dexDeltas id derive v keys old post side sold received do throw "incorrect external deltas"
   for second in [false,true] do
     let a : Asset := ⟨v,second⟩
     let x := readBook id old a keys

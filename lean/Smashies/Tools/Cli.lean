@@ -13,7 +13,7 @@ open Lean System Spliff
 def usage := "smashies-cli
   keygen KEY
   pir-sync [INDEX]    local 256-note research epoch
-  pir-sync INDEX ROOT32 EPOCH    independently pinned root, 256 packed 704-byte shards
+  pir-sync INDEX ROOT32 EPOCH    independently pinned root, 256 packed 1568-byte shards
   pir-self-test
   tachyon-self-test
   stealth-self-test
@@ -79,7 +79,7 @@ def fixtureFile (dir : FilePath) (action : String) (args : List String) : IO Uni
     | some i => if i == 0 then "" else SpliffTests.actions[i-1]?.getD ""
     | none => action
   let (pre,anchor,p,c,k) ← match args with
-    | [] => pure (ByteArray.empty,emptyRoot 7,2000000,100,400000000)
+    | [] => pure (ByteArray.empty,emptyRoot SpliffAbi.SPLIFF_TREE_DEPTH,2000000,100,400000000)
     | [d,a,p,c,k] => do
       let some price := p.toNat? | fail "invalid price"
       let some conf := c.toNat? | fail "invalid confidence"
@@ -87,7 +87,7 @@ def fixtureFile (dir : FilePath) (action : String) (args : List String) : IO Uni
       pure (← parseHex d (d.utf8ByteSize/2),← parse32 a,price,conf,slot)
     | _ => fail usage
   let (s,w) ← IO.ofExcept (SpliffTests.fixture name p c k pre)
-  unless anchor == emptyRoot 7 || anchor == s.anchor do fail "anchor mismatch"
+  unless anchor == emptyRoot SpliffAbi.SPLIFF_TREE_DEPTH || anchor == s.anchor do fail "anchor mismatch"
   let seed := SpliffTests.seedFor s
   let start ← IO.monoMsNow
   let proof ← proveWithSeed s w seed
@@ -254,7 +254,7 @@ private def walletCheck (label : String) (pass : Bool) : IO Unit := do
   unless pass do fail s!"{label} failed"
   IO.println s!"[OK] {label}"
 
-private def pirTest := walletCheck "PIR batch, private selection and seven-level Vault path"
+private def pirTest := walletCheck s!"PIR batch, private selection and depth-{SpliffAbi.SPLIFF_TREE_DEPTH} vault path"
   (EpochPir.selfTest "7c-test-epoch".toUTF8)
 private def stealthTest := walletCheck "Stealth round trip, tampering and foreign key"
   (Stealth.selfTest "7c-test-key".toUTF8)

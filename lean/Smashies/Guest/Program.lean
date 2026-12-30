@@ -19,7 +19,8 @@ def handlers : List Stm := [
   PerpGuest.transition ACT_PERP_LP, PerpGuest.transition ACT_PERP_OPEN,
   PerpGuest.transition ACT_PERP_SETTLE, PerpGuest.transition ACT_PERP_EXPIRE,
   propTransition, DreggLease.keeperRegister, DreggLease.keeperLeaseOpen,
-  DreggLease.keeperLeaseClaim, DreggLease.keeperLeaseClose, rolloverTree]
+  DreggLease.keeperLeaseClaim, DreggLease.keeperLeaseClose, rolloverTree,
+  fillExternalDex, delegatedCancel, requestExit, forceExit]
 
 theorem dispatch_slots : handlers.length + 1 = appendIndex := by decide
 

@@ -176,9 +176,9 @@ fn zero_sol_virgin_wallet_paymaster_unboarding_and_refusals() {
     assert_eq!(h.word(h.v(), V_OFF_POOL_BAL), 0);
 }
 
-fn empty_tree_root_7() -> [u8; 32] {
+fn empty_tree_root() -> [u8; 32] {
     let mut node = [0u8; 32];
-    for _ in 0..7 {
+    for _ in 0..SPLIFF_TREE_DEPTH {
         let mut hash = Sha256::new();
         hash.update([0x11]);
         for _ in 0..4 {
@@ -217,7 +217,7 @@ fn permissionless_epoch_tree_rollover_and_historical_spend() {
     });
     h.verify(&wd_pre, None);
 
-    // Premature rollover before activeLeafCount reaches 16,384 must fail closed with 100.
+    // Premature rollover before activeLeafCount reaches 4,294,967,296 must fail closed with 100.
     let (epoch0_pda, _) = Address::find_program_address(
         &[b"smash-ep", h.v().as_ref(), &0u64.to_le_bytes()],
         &h.program,
@@ -229,12 +229,12 @@ fn permissionless_epoch_tree_rollover_and_historical_spend() {
         100,
     );
 
-    // 2. Advance the Vault's active leaf count to full tree capacity `16,384`
-    //    (matching `epoch0_leaves` padded with zero leaves to 16,384, whose 7-level
+    // 2. Advance the Vault's active leaf count to full tree capacity `4,294,967,296`
+    //    (matching `epoch0_leaves` padded with zero leaves to 4,294,967,296, whose 16-level
     //    4-ary Merkle root is `sealed_epoch0_root`).
     let mut vault_acct = h.bank.get_account(&h.v()).unwrap();
     vault_acct.data[V_OFF_LEAF_COUNT..V_OFF_LEAF_COUNT + 8]
-        .copy_from_slice(&16_384u64.to_le_bytes());
+        .copy_from_slice(&(SPLIFF_TREE_CAPACITY as u64).to_le_bytes());
     vault_acct.data[V_HISTORY..V_HISTORY + 32].copy_from_slice(&sealed_epoch0_root);
     h.bank.set_account(h.v(), vault_acct).unwrap();
 
@@ -278,14 +278,14 @@ fn permissionless_epoch_tree_rollover_and_historical_spend() {
     assert_eq!(h.word(epoch0_pda, E_EPOCH), 0);
     assert_eq!(&ep_data[E_ROOT..E_ROOT + 32], &sealed_epoch0_root);
 
-    // Verify Vault transitioned to Epoch 1 (`(1 << 16) | 0 = 65536`) with clean empty root!
-    assert_eq!(h.word(h.v(), V_OFF_LEAF_COUNT), 1u64 << 16);
-    let empty7 = empty_tree_root_7();
+    // Verify Vault transitioned to Epoch 1 (`(1 << 34) | 0 = 17179869184`) with clean empty root!
+    assert_eq!(h.word(h.v(), V_OFF_LEAF_COUNT), 1u64 << 34);
+    let empty_root = empty_tree_root();
     assert_eq!(
         &h.data(h.v())[V_OFF_MERKLE_ROOT..V_OFF_MERKLE_ROOT + 32],
-        &empty7
+        &empty_root
     );
-    assert_eq!(&h.data(h.v())[V_HISTORY..V_HISTORY + 32], &empty7);
+    assert_eq!(&h.data(h.v())[V_HISTORY..V_HISTORY + 32], &empty_root);
     assert!(h.data(h.v())[V_FRONTIER..V_HISTORY].iter().all(|b| *b == 0));
 
     // Immediate second rollover on empty Epoch 1 fails closed with `100`!
@@ -331,7 +331,7 @@ fn permissionless_epoch_tree_rollover_and_historical_spend() {
     h.ok(epoch_wd_accounts, vec![(IX_SETTLE_BASE + 3) as u8], &[]);
     h.remember(&wd_pre, h.p());
     assert_eq!(h.word(h.wallets[0], SPL_OFF_AMOUNT), wallet_before + 600);
-    assert_eq!(h.word(h.v(), V_OFF_LEAF_COUNT), (1u64 << 16) | 2);
+    assert_eq!(h.word(h.v(), V_OFF_LEAF_COUNT), (1u64 << 34) | 2);
     assert_eq!(h.word(h.v(), V_OFF_POOL_BAL), 400);
 
     // 7. Even AFTER Epoch 1 has accumulated new settlements, a brand-new proof generated
@@ -389,7 +389,7 @@ fn permissionless_epoch_tree_rollover_and_historical_spend() {
     assert_eq!(h.bank.get_balance(&virgin.pubkey()).unwrap_or(0), 0);
     assert_eq!(h.word(virgin_ata, SPL_OFF_AMOUNT), 390);
     assert_eq!(h.word(relayer_ata, SPL_OFF_AMOUNT), 10);
-    assert_eq!(h.word(h.v(), V_OFF_LEAF_COUNT), (1u64 << 16) | 4);
+    assert_eq!(h.word(h.v(), V_OFF_LEAF_COUNT), (1u64 << 34) | 4);
     assert_eq!(h.word(h.v(), V_OFF_POOL_BAL), 0);
     assert_eq!(h.word(h.reserves[0], SPL_OFF_AMOUNT), 0);
 }

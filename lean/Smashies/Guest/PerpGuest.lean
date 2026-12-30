@@ -48,7 +48,7 @@ def transition (act : Nat) : Stm :=
   let state := acctDataAddr 7 VENUE_STATE
   let roll := Stm.all [
     check .gt (ix next) slot ERR_FEE_OVERFLOW,
-    check .eq (ix next) (slot + num PERP_LEASE_SLOTS),
+    check .eq (ix next) (rd (statement 2) S_SLOT + num PERP_LEASE_SLOTS),
     copy32 (acctDataAddr 9 L_POSITION) (statement 2 + num S_CM0),
     put 9 L_MATURITY (ix next)]
   .all [

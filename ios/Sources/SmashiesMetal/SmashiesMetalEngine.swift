@@ -73,6 +73,7 @@ public final class SmashiesMetalEngine: @unchecked Sendable {
     private let commandQueue: MTLCommandQueue?
     private let transformPipeline: MTLComputePipelineState?
     private let blockCommitPipeline: MTLComputePipelineState?
+    private let foldPipeline: MTLComputePipelineState?
     private let packRootsPipeline: MTLComputePipelineState?
     private let stealthScanPipeline: MTLComputePipelineState?
     private let epochInnerPipeline: MTLComputePipelineState?
@@ -97,6 +98,7 @@ public final class SmashiesMetalEngine: @unchecked Sendable {
 
                 let pTransform = try makePipe("pls_ntt_transform_batch")
                 let pBlockCommit = try makePipe("pls_block_commit_batch")
+                let pFold = try makePipe("pls_fold_rows")
                 let pPackRoots = try makePipe("pls_pack_roots")
                 let pStealthScan = try makePipe("pls_stealth_scan_batch")
                 let pEpochInner = try makePipe("pls_epoch_pir_inner")
@@ -107,6 +109,7 @@ public final class SmashiesMetalEngine: @unchecked Sendable {
                 self.commandQueue = queue
                 self.transformPipeline = pTransform
                 self.blockCommitPipeline = pBlockCommit
+                self.foldPipeline = pFold
                 self.packRootsPipeline = pPackRoots
                 self.stealthScanPipeline = pStealthScan
                 self.epochInnerPipeline = pEpochInner
@@ -127,6 +130,7 @@ public final class SmashiesMetalEngine: @unchecked Sendable {
         self.commandQueue = nil
         self.transformPipeline = nil
         self.blockCommitPipeline = nil
+        self.foldPipeline = nil
         self.packRootsPipeline = nil
         self.stealthScanPipeline = nil
         self.epochInnerPipeline = nil
@@ -447,7 +451,61 @@ public final class SmashiesMetalEngine: @unchecked Sendable {
         return StealthScanBatchResult(candidateMessages: messages, usedGPU: false, gpuKernelMs: 0)
     }
 
-    // MARK: - 3. EpochPIR inner products & fused 704 x 256 batch
+    // On Apple targets each UInt128 occupies four consecutive little-endian
+    // words. Keep the mask and the entire public schedule on both backends.
+    @available(iOS 18, macOS 15, *)
+    func fold(rows: [UInt128], weights: [Int32], scheduled: Int) throws -> ([Int16], Bool) {
+        guard rows.count == C.spliffM, (0...C.spliffK).contains(scheduled),
+              weights.count == C.spliffK * C.spliffTau,
+              weights.allSatisfy({ $0.magnitude <= C.alphaMax }) else {
+            throw SmashiesMetalError.invalidDimensions("fold inputs")
+        }
+        let count = rows.count * C.spliffTau
+        #if canImport(Metal)
+        if let dev = device, let queue = commandQueue, let pipe = foldPipeline {
+            guard let src = rows.withUnsafeBytes({
+                dev.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }), let alpha = weights.withUnsafeBytes({
+                dev.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared)
+            }), let dst = dev.makeBuffer(length: count * MemoryLayout<Int16>.stride, options: .storageModeShared) else {
+                throw SmashiesMetalError.bufferAllocationFailed
+            }
+            defer {
+                memset(src.contents(), 0, src.length)
+                memset(dst.contents(), 0, dst.length)
+            }
+            guard let cmd = queue.makeCommandBuffer(), let enc = cmd.makeComputeCommandEncoder() else {
+                throw SmashiesMetalError.commandEncodingFailed
+            }
+            var columns = UInt32(scheduled)
+            enc.setComputePipelineState(pipe)
+            enc.setBuffer(src, offset: 0, index: 0)
+            enc.setBuffer(alpha, offset: 0, index: 1)
+            enc.setBuffer(dst, offset: 0, index: 2)
+            enc.setBytes(&columns, length: MemoryLayout<UInt32>.size, index: 3)
+            enc.dispatchThreads(MTLSize(width: rows.count, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: pipe.threadExecutionWidth, height: 1, depth: 1))
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            if let error = cmd.error { throw SmashiesMetalError.commandBufferFailed(error.localizedDescription) }
+            let ptr = dst.contents().bindMemory(to: Int16.self, capacity: count)
+            return (Array(UnsafeBufferPointer(start: ptr, count: count)), true)
+        }
+        #endif
+        var z = [Int16](repeating: 0, count: count)
+        for (row, bits) in rows.enumerated() {
+            for col in 0..<scheduled {
+                let mask = -Int16((bits >> col) & 1)
+                for i in 0..<C.spliffTau {
+                    z[row * C.spliffTau + i] &+= Int16(weights[C.spliffTau * col + i]) & mask
+                }
+            }
+        }
+        return (z, false)
+    }
+
+    // MARK: - 3. EpochPIR inner products & fused 1568 x 256 batch
 
     public func epochPirInnerProducts(rows: [Int32], vector: [Int32]) throws -> ([UInt32], Bool) {
         guard vector.count == 256 && rows.count > 0 && rows.count % 256 == 0 else {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as C from '../src/constants.js';
+import {solanaRentExemptLamports} from './devnet-wallet.js';
 import * as V from './vault.js';
 import {sha,hex,unhex,un64,random,check,concat,le,b64} from '../src/bytes.js';
 import {unsigned,decimalE6,formatE6,ownerPk,packTable,permits,covenantCommit,zero} from '../src/spliff-wire.js';
@@ -108,7 +109,7 @@ export function mountStudio({vault,observation,table,compute,bind,download}) {
   bind('perpRelay',()=>download('perp.smashrelay',proofRelay(last.statement,last.proof)));
   bind('perpPackets',()=>{
     const route={...marketRoute(last.statement,last.context),program:unhex(vault().program),
-      vault:unhex(vault().address),scratchLamports:12000000000n};
+      vault:unhex(vault().address),scratchLamports:solanaRentExemptLamports(C.SCRATCH_LEN)};
     for (const k of ['payer','blockhash','scratch','receipt','cone','vk','nf0','nf1','feed']) route[k]=random(32);
     const plan=packetPlan(last.statement,last.proof,route);
     const file={unsigned:true,simulation:true};
@@ -172,7 +173,7 @@ export function mountStudio({vault,observation,table,compute,bind,download}) {
     const external=set==='file',key=external?$('epochFile').files[0]:v.roots.at(-1)+notes;
     if (!epoch || epochKey!==key || epoch.rotations===256) {
       if (external) {
-        check(key && key.size===epochBytes,'Choose a 180,224-byte epoch');
+        check(key && key.size===epochBytes,'Choose a '+epochBytes.toLocaleString('en-US')+'-byte epoch');
         const expected=$('epochRoot').value.trim(),root=unhex(expected,32);
         const bytes=new Uint8Array(await key.arrayBuffer());
         if (key!==$('epochFile').files[0] || $('epochRoot').value.trim()!==expected ||

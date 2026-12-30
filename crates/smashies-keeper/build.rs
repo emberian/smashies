@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! Import the scalar exports missing from abi.rs and the guest's pinned
-//! parameter digests and row boundaries. No network or Lean invocation.
+//! parameter digests. No network or Lean invocation.
 use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
@@ -41,7 +41,7 @@ fn main() {
         "expected read-only PT_LOAD"
     );
     let start = word(ph + 8) + 32 * (scalar("SPLIFF_TREE_DEPTH") + 1);
-    let end = start + 64 + (scalar("SPLIFF_M") + 1) * 4;
+    let end = start + 64;
     assert!(end <= word(ph + 8) + word(ph + 32));
     fs::write(out.join("pins.bin"), &elf[start..end]).unwrap();
 }

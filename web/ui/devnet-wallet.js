@@ -21,7 +21,7 @@ const equal=(a,b)=>a.length===b.length && a.every((x,i)=>b[i]===x);
 const view=a=>new DataView(a.buffer,a.byteOffset,a.byteLength);
 const base64url=a=>b64(a).replaceAll('+','-').replaceAll('/','_').replace(/=+$/,'');
 
-// iOS SMDR v1, kind 2. The truncated checksum detects corruption.
+// iOS SMDR, kind 2. The truncated checksum detects corruption.
 // Recipient validation requires the full re-encryption check in stealthOpen.
 const magic=utf8('SMDR');
 function canonical(ciphertext) {
@@ -47,14 +47,14 @@ export function decodeSmashdrop(bytes) {
   return {ciphertext,inboxMemo48:bytes[6]?bytes.slice(3100,3148):null};
 }
 export function encodeSmashdropLink(payload,base='') {
-  const fragment='#smashdrop='+base64url(encodeSmashdrop(payload));
-  if (!base) return fragment;
+  const data=base64url(encodeSmashdrop(payload));
+  if (!base) return 'smashies://drop?data='+data;
   const url=new URL(base);
   check(['http:','https:'].includes(url.protocol),'Expected an HTTP(S) Studio URL');
-  return url.origin+url.pathname+fragment;
+  return url.origin+url.pathname+'#smashdrop='+data;
 }
 export function decodeSmashdropLink(link) {
-  const s=link.trim(),prefix='smashies://drop/v1/';
+  const s=link.trim(),prefix='smashies://drop?data=';
   const encoded=s.startsWith(prefix)?s.slice(prefix.length):s.slice(s.indexOf('#')).match(/^#smashdrop=(.*)$/)?.[1];
   check(encoded && [4144,4208].includes(encoded.length) && /^[a-zA-Z0-9_-]+$/.test(encoded),
     'Expected a .smashdrop delivery link');
@@ -226,8 +226,8 @@ export function parseRelay(bundle) {
   return {statement:unhex(bundle.statement,C.SPLIFF_STATEMENT_BYTES),proof:unhex(bundle.proof,C.WIRE_SIZE)};
 }
 
-// Prefer the Wallet Standard byte interface when the extension advertises
-// transaction v1. Discovery is local and does not request account access.
+// Prefer the Wallet Standard byte interface for compatible extensions.
+// Discovery is local and does not request account access.
 const standardWallets=new Map();
 if (globalThis.window?.addEventListener) {
   const api={register(...wallets) {
@@ -304,7 +304,7 @@ function accountData(account,owner) {
 }
 function addresses(route,s) {
   const keys={};
-  for (const key of ['program','vault','vk','cone','feed','order','venue','newState','lease','wallet'])
+  for (const key of ['program','vault','vk','smsh','feed','order','venue','newState','lease','wallet'])
     if (route[key]) keys[key]=publicKey(route[key]);
   check(keys.program && keys.vault,'Supply the deployed program and vault addresses');
   for (const name of ['nf0','nf1']) keys[name]=programAddress(keys.program,'spent',keys.vault,s[name]);
@@ -314,7 +314,7 @@ function addresses(route,s) {
 }
 async function checkAccounts(rpc,r,s,sponsor) {
   const names=['program','vault','nf0','nf1'];
-  if (!sponsor) names.push('vk','cone');
+  if (!sponsor) names.push('vk','smsh');
   if (s.action===C.ACT_SHIELD_WITHDRAW || s.action===C.ACT_SHIELD_DEPOSIT) names.push('wallet');
   if (sponsor) names.push('relayerFeeAta');
   for (const k of names) check(r[k],'Missing '+k+' address');
@@ -327,7 +327,7 @@ async function checkAccounts(rpc,r,s,sponsor) {
     equal(vault.slice(8,40),r.authority),'Invalid vault');
   check(s.anchor.some(Boolean) && Array.from({length:C.SPLIFF_ROOT_HISTORY},(_,i)=>C.V_HISTORY+i*32)
     .some(offset=>equal(vault.subarray(offset,offset+32),s.anchor)),'Anchor absent from this vault’s root history');
-  if (!sponsor) for (const [name,kind] of [['vk',1],['cone',2]]) {
+  if (!sponsor) for (const [name,kind] of [['vk',1],['smsh',2]]) {
     const page=accountData(a[name],r.program);
     check(page.length>=C.SCRATCH_HEADER_LEN && equal(page.slice(0,8),utf8('SPLFPAG1')) &&
       view(page).getBigUint64(48,true)===BigInt(kind) && view(page).getBigUint64(56,true)===1n,
@@ -412,7 +412,7 @@ async function signedBytes(item,signed,key) {
   const raw=signed instanceof Uint8Array?signed:signed?.serialize?.();
   const {bytes,end}=item;
   check(bytesOf(raw,bytes.length) && equal(raw.subarray(0,end),bytes.subarray(0,end)) &&
-    equal(raw.subarray(end+64),bytes.subarray(end+64)),'Wallet changed the v1 transaction');
+    equal(raw.subarray(end+64),bytes.subarray(end+64)),'Wallet changed the transaction');
   check(await crypto.subtle.verify('Ed25519',key,raw.subarray(end,end+64),raw.subarray(0,end)),
     'Invalid fee-payer signature');
   return raw.slice();

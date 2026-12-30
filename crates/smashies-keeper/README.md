@@ -4,7 +4,7 @@ Off-chain Rust library and unsigned transaction planner for the Lean guest. GNU 
 
 ## Build and check
 
-Run from the workspace root with the pinned Lean dependencies already present. The build reads the generated `abi.rs`, the read-only parameter digests and row table in `smashies.so`, and scalar exports from `web/src/constants.js`. Use matching artifacts from the same checkout.
+Run from the workspace root with the pinned Lean dependencies already present. The build reads the generated `abi.rs`, the read-only parameter digests in `smashies.so`, and scalar exports from `web/src/constants.js`. Use matching artifacts from the same checkout.
 
 ```sh
 (cd lean && lake build smashies-cli && lake exe smashies-emit)
@@ -23,7 +23,7 @@ Pass a version-1 `.smashrelay` containing only `version`, `statement` and `proof
 ```sh
 "$keeper" crank-plan job.smashrelay route.json --rent "$SCRATCH_RENT" > templates.json
 "$keeper" crank-plan job.smashrelay route.json --rpc "$RPC_URL" > next.json
-"$keeper" matcher-plan job.smashrelay route.json matcher.cone --rpc "$RPC_URL"
+"$keeper" matcher-plan job.smashrelay route.json matcher.smsh --rpc "$RPC_URL"
 "$keeper" crank-plan job.smashrelay route.json --abort --rpc "$RPC_URL"
 ```
 
@@ -36,7 +36,7 @@ The route file uses base58 account keys. Replace the example strings with your d
   "vault": "<vault>",
   "scratch": "<fresh signing key>",
   "vk": "<sealed key page>",
-  "cone": "<sealed cone page>",
+  "smsh": "<sealed smsh page>",
   "pyth": "<price update account>",
   "venue": {"kind":"fill","order":"<order>","pool":"<registered pool>"},
   "payload": "<32-byte successor commitment as lowercase hex>"
@@ -59,7 +59,7 @@ Omit `payload` for empty instruction tails. Otherwise supply just the bytes afte
 | 8, 9, 10, 11, 15 | `market` with market, fresh (boolean) | 32, or 48 on first mint and 88 on first PropVault liquidity |
 | 12, 13, 14 | `position` with market, lease | 72 on open, otherwise 40 |
 
-Include `pyth` for 5, 7, 10–15 and priced 2, 3, 4, 6, 8, 9. A cross needs the other party's independently prepared receipt and signature. A custom PropVault start adds the read-only registered vault before the optional System Program. Its policy, registry and sealed matcher digests must agree. Use a free kind-2 uploader PDA to install the matcher. The planner checks row boundaries against the guest, prefunds rent, continues contiguous writes and resumes 512-row validation from the page hash field.
+Include `pyth` for 5, 7, 10–15 and priced 2, 3, 4, 6, 8, 9. A cross needs the other party's independently prepared receipt and signature. A custom PropVault start adds the read-only registered vault before the optional System Program. Its policy, registry and sealed matcher digests must agree. Use a free kind-2 uploader PDA to install the matcher. The planner checks each row against the index inside the program, prefunds rent, continues contiguous writes and resumes 512-row validation from the page hash field.
 
 Offline planning assumes fresh scratch and ready shared pages. Pass rent for 42,664 bytes in lamports. `packets[].unsigned` is base64 SIMD-0296 v1 with zero signature slots and a 4,096-byte signed limit. Zero-blockhash templates require a new blockhash before signing. Supply `--hashes FILE` after rent for one base58 recent blockhash per line in transaction order. Duplicate messages are rejected in this mode.
 

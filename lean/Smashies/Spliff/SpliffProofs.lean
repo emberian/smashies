@@ -46,11 +46,11 @@ theorem witness_authenticates (s : SpliffStatement) (w : Witness)
     (ok : checkWitness s w = true) :
     s.domain = sha256 (frame #[w.pool,w.context]) ∧
     (0 < w.left.note.value →
-      Tree.authenticate (w.left.note.cm w.domain) w.left.idx w.left.path = s.anchor) ∧
+      Tree.authenticate (w.left.note.cm (w.leftDomain s)) w.left.idx w.left.path = s.anchor) ∧
     (0 < w.right.note.value →
       Tree.authenticate (w.right.note.cm w.domain) w.right.idx w.right.path = s.anchor) ∧
-    w.left.nf w.domain = s.nf0 ∧ w.right.nf w.domain = s.nf1 ∧
-    w.out0.cm w.domain = s.cm0 ∧ w.out1.cm w.domain = s.cm1 := by
+    w.left.nf (w.leftDomain s) = s.nf0 ∧ w.right.nf w.domain = s.nf1 ∧
+    w.out0.cm (w.out0Domain s) = s.cm0 ∧ w.out1.cm w.domain = s.cm1 := by
   simp only [checkWitness, Bool.and_eq_true, beq_iff_eq] at ok
   obtain ⟨⟨⟨⟨⟨h,nl⟩,nr⟩,c0⟩,c1⟩,_⟩ := ok
   obtain ⟨⟨⟨⟨h,hl⟩,hr⟩,_⟩,_⟩ := h

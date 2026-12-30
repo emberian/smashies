@@ -6,12 +6,12 @@ const PROP: u64 = ACT_PROP_AMM as u64;
 fn check_cone_cli(h: &Harness, bytes: &[u8], bad: &[u8], hash: &[u8; 32]) {
     let path = workspace()
         .join("target")
-        .join(format!("matcher-{}.bin", h.v()));
+        .join(format!("matcher-{}.smsh", h.v()));
     let verify = |data: &[u8]| {
         fs::write(&path, data).unwrap();
         run_lean(|| {
             command("smashies-cli")
-                .arg("verify-cone")
+                .arg("verify-smsh")
                 .arg(&path)
                 .output()
         })
@@ -23,20 +23,22 @@ fn check_cone_cli(h: &Harness, bytes: &[u8], bad: &[u8], hash: &[u8; 32]) {
     fs::remove_file(path).unwrap();
 }
 
-// Permuting two summands preserves every row and its reference adjoint,
-// while giving the matcher a distinct digest from the embedded default.
+// Spell out the first identity. Every later row moves by three bytes,
+// while the affine map and its reference adjoint are unchanged.
 fn register_cone(h: &mut Harness) -> (Address, [u8; 32]) {
     let pinned = h.data(h.page(h.p(), 2));
     let mut bytes = pinned[SCRATCH_HEADER_LEN..].to_vec();
-    let mut pos = 8;
-    while bytes[pos] < 3 {
-        pos += 1 + 3 * bytes[pos] as usize;
+    let first = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    assert_eq!(bytes[first], 0);
+    for offset in bytes[12..first].chunks_exact_mut(4) {
+        let value = u32::from_le_bytes(offset.try_into().unwrap()) + 3;
+        offset.copy_from_slice(&value.to_le_bytes());
     }
-    bytes[pos + 4..pos + 10].rotate_left(3);
+    bytes.splice(first..first + 1, [1, 0, 0, 1]);
     let hash: [u8; 32] = Sha256::digest(&bytes).into();
     assert_ne!(hash, pinned[PAGE_HASH..PAGE_HASH + 32]);
     let mut bad = bytes.clone();
-    bad[8] = 255;
+    bad[12] ^= 1;
     check_cone_cli(h, &bytes, &bad, &hash);
     let writer = Keypair::new();
     h.bank.airdrop(&writer.pubkey(), LAMPORTS_PER_SOL).unwrap();
@@ -53,6 +55,37 @@ fn register_cone(h: &mut Harness) -> (Address, [u8; 32]) {
     assert_eq!(h.word(page, PAGE_SEALED), 1);
     assert_eq!(hash, h.data(page)[PAGE_HASH..PAGE_HASH + 32]);
     (page, hash)
+}
+
+// Stress the final seal, which validates 512 full rows and hashes the
+// largest legal payload in the same transaction.
+#[test]
+fn seal_full_weight_smsh() {
+    let mut h = Harness::new();
+    let mut bytes = b"SMSH".to_vec();
+    bytes.extend(0u16.to_le_bytes());
+    let rows = smashies_keeper::abi::SPLIFF_M;
+    let weight = smashies_keeper::abi::SPLIFF_MAX_CONE_L1;
+    bytes.extend((rows as u16).to_le_bytes());
+    let first = 8 + 4 * (rows + 1);
+    for i in 0..=rows {
+        bytes.extend(((first + i * (1 + weight * 3)) as u32).to_le_bytes());
+    }
+    for i in 0..rows {
+        bytes.push(weight as u8);
+        for _ in 0..weight {
+            bytes.extend((i as u16).to_le_bytes());
+            bytes.push(255);
+        }
+    }
+    let pin = smashies_keeper::crank::validate_matcher(&bytes).unwrap();
+    let page = h.upload(2, &bytes, None);
+    for start in (0..rows).step_by(512) {
+        assert_eq!(h.word(page, PAGE_HASH), start as u64);
+        h.ok(vec![sign(h.p()), rw(page)], vec![IX_SEAL as u8, 1], &[]);
+    }
+    assert_eq!(h.word(page, PAGE_SEALED), 1);
+    assert_eq!(&h.data(page)[PAGE_HASH..PAGE_HASH + 32], &pin);
 }
 
 fn curve() -> Vec<u8> {
@@ -110,7 +143,7 @@ impl Pool {
 
 struct Market {
     key: Keypair,
-    cone: Address,
+    smsh: Address,
     digest: [u8; 32],
 }
 
@@ -156,15 +189,15 @@ impl Market {
     fn start_and_abort(&self, h: &mut Harness, proof: &Proof, custom: bool) {
         let (scratch, start) = h.seal_proof(proof, None);
         let r = h.blank(RECEIPT_LEN);
-        let cone = if custom { self.cone } else { h.page(h.p(), 2) };
-        let mut accounts = vec![sign(h.p()), rw(scratch), ro(cone), sign(r.pubkey())];
+        let smsh = if custom { self.smsh } else { h.page(h.p(), 2) };
+        let mut accounts = vec![sign(h.p()), rw(scratch), ro(smsh), sign(r.pubkey())];
         if custom {
             accounts.push(ro(self.key.pubkey()));
         }
         h.ok(accounts, start, &[&r]);
         assert_eq!(
             &h.data(r.pubkey())[RC_LINEAR..RC_LINEAR + 32],
-            &h.data(cone)[PAGE_HASH..PAGE_HASH + 32]
+            &h.data(smsh)[PAGE_HASH..PAGE_HASH + 32]
         );
         h.ok(
             vec![sign(h.p()), rw(scratch), rw(r.pubkey())],
@@ -180,20 +213,20 @@ impl Market {
         h.reject(accounts.clone(), start.clone(), &[], 203);
         accounts.insert(4, ro(self.key.pubkey()));
         h.reject(accounts.clone(), start.clone(), &[], 203);
-        accounts[2] = ro(self.cone);
+        accounts[2] = ro(self.smsh);
         accounts[4] = rw(self.key.pubkey());
         h.reject(accounts.clone(), start.clone(), &[], 203);
         accounts[4] = ro(self.key.pubkey());
         h.ok(accounts, start, &[]);
         let mut crank = h.stage_accounts(h.p(), 2);
         h.reject(crank.clone(), vec![IX_STAGE1 as u8], &[], 203);
-        crank[2] = ro(self.cone);
-        for _ in 0..32768 / STAGE1_ROWS {
+        crank[2] = ro(self.smsh);
+        for _ in 0..32768 / CUSTOM_STAGE1_ROWS {
             h.ok(crank.clone(), vec![IX_STAGE1 as u8], &[]);
         }
         fs::write(
-            p.dir.join("matcher.bin"),
-            &h.data(self.cone)[SCRATCH_HEADER_LEN..],
+            p.dir.join("matcher.smsh"),
+            &h.data(self.smsh)[SCRATCH_HEADER_LEN..],
         )
         .unwrap();
         h.first_terminal(p, None);
@@ -201,13 +234,34 @@ impl Market {
     }
 }
 
+// Keep a second funded venue with the same opening balances and state
+// commitment. Only the registration key and the program digest differ.
+fn open_default(h: &mut Harness, empty: Pool, start: Pool) -> (Address, usize, Vec<u8>) {
+    let market = Market {
+        key: h.blank(PROP_LEN),
+        smsh: h.page(h.p(), 2),
+        digest: [0; 32],
+    };
+    let key = market.key.pubkey();
+    let funding = h.deposit(0, start.a);
+    assert_eq!(h.deposit(1, start.b), funding + 2);
+    let shares = h.leaves.len();
+    let mint = h.prove(market.request(empty, start, funding, start.a));
+    h.verify(&mint, None);
+    let mut payload = start.hash().to_vec();
+    payload.extend(market.config());
+    h.settle(&mint, &[sign(key), ro(h.feed)], &payload, &[&market.key]);
+    assert_eq!(&h.data(h.v())[V_PROP..V_PROP + 32], key.as_ref());
+    (key, shares, h.data(key))
+}
+
 #[test]
 fn prop_amm_and_custom_covenants() {
     let mut h = Harness::connected();
-    let (cone, digest) = register_cone(&mut h);
+    let (smsh, digest) = register_cone(&mut h);
     let market = Market {
         key: h.blank(PROP_LEN),
-        cone,
+        smsh,
         digest,
     };
     let key = market.key.pubkey();
@@ -229,6 +283,8 @@ fn prop_amm_and_custom_covenants() {
         slot: START,
         salt: 2,
     };
+    let (default_key, default_lp, snapshot) = open_default(&mut h, empty, start);
+    let opening_balance = h.word(h.v(), V_OFF_POOL_BAL);
     let funding = h.deposit(0, start.a);
     assert_eq!(h.deposit(1, start.b), funding + 2);
     let lp = h.leaves.len();
@@ -238,9 +294,10 @@ fn prop_amm_and_custom_covenants() {
     let mut payload = start.hash().to_vec();
     payload.extend(market.config());
     h.settle(&mint, &[sign(key), ro(h.feed)], &payload, &[&market.key]);
-    assert_eq!(&h.data(h.v())[V_PROP..V_PROP + 32], key.as_ref());
+    assert_eq!(&h.data(h.v())[V_PROP..V_PROP + 32], default_key.as_ref());
+    assert_eq!(h.data(default_key), snapshot);
     assert_eq!(h.word(key, 0), MAGIC_PROP as u64);
-    assert_eq!(&h.data(key)[PROP_CONE..], &digest);
+    assert_eq!(&h.data(key)[PROP_SMSH..], &digest);
 
     let agent = h.leaves.len();
     let deposit = h.prove(Request {
@@ -273,9 +330,11 @@ fn prop_amm_and_custom_covenants() {
     market.start_and_abort(&mut h, &first, true);
     market.verify_custom(&mut h, &first);
     let mut wrong = h.accounts(&first);
-    wrong.extend([rw(key), ro(h.feed)]);
+    wrong.extend([rw(default_key), ro(h.feed)]);
     let mut data = vec![(IX_SETTLE_BASE + ACT_PROP_AMM) as u8];
     data.extend(middle.hash());
+    h.reject(wrong.clone(), data.clone(), &[], 203);
+    wrong[7] = rw(key);
     h.time(START, 1_800_000_001);
     h.reject(wrong, data, &[], 208);
     h.time(START, 1_800_000_000);
@@ -296,6 +355,10 @@ fn prop_amm_and_custom_covenants() {
         salt: 5,
         ..empty
     };
+    // Equal-valued shares minted by the default venue cannot fund this exit.
+    assert!(!h
+        .prepare(&market.request(last, closed, default_lp, 10000))
+        .invoke(true));
     let burn = h.prove(market.request(last, closed, lp, 10000));
     market.verify_custom(&mut h, &burn);
     let redeemed = h.leaves.len();
@@ -375,17 +438,19 @@ fn prop_amm_and_custom_covenants() {
     h.reject(accounts, ix, &[], 101);
     h.update(PRICE);
     h.settle(&cash, &[ro(h.feed)], &[], &[]);
-    assert_eq!(h.word(h.v(), V_OFF_POOL_BAL), 0);
+    assert_eq!(h.word(h.v(), V_OFF_POOL_BAL), opening_balance);
+    assert_eq!(h.data(default_key), snapshot);
+    assert_eq!(&h.data(h.v())[V_PROP..V_PROP + 32], default_key.as_ref());
     h.check_root();
 }
 
 #[test]
 fn cross_mini_prop_limit_and_dca() {
     let mut h = Harness::connected();
-    let (cone, digest) = register_cone(&mut h);
+    let (smsh, digest) = register_cone(&mut h);
     let market = Market {
         key: h.blank(PROP_LEN),
-        cone,
+        smsh,
         digest,
     };
     let key = market.key.pubkey();
@@ -406,6 +471,7 @@ fn cross_mini_prop_limit_and_dca() {
         salt: 2,
         ..empty
     };
+    let (default_key, _, snapshot) = open_default(&mut h, empty, pool);
     let funding = h.deposit(0, pool.a);
     h.deposit(1, pool.b);
     let mut charter = market.config();
@@ -458,6 +524,7 @@ fn cross_mini_prop_limit_and_dca() {
             h.settle(&proof, &extra, &next.hash(), &[]);
             assert_eq!(reserves, h.reserves.map(|k| h.word(k, SPL_OFF_AMOUNT)));
             assert_eq!(&h.data(key)[VENUE_STATE..PROP_FAIRNESS], &next.hash());
+            assert_eq!(h.data(default_key), snapshot);
             pool = next;
             generation += 1;
             assert_eq!(h.word(order.key, O_GENERATION), generation);

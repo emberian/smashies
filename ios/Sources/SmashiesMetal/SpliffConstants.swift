@@ -133,6 +133,8 @@ public enum SpliffConstants {
     public static let perpLeaseSlots: UInt64 = 60
     public static let perpMmBps: UInt64 = 500
     public static let perpMaxFundStep: UInt64 = 100
+    public static let stage1Rows: Int = 4096
+    public static let customStage1Rows: Int = 1024
     public static let scratchLen: Int = 42664
     public static let spendBytes: Int = 2157
     public static let witnessPrefixBytes: Int = 4765

@@ -526,7 +526,7 @@ impl Harness {
                 .status()
         });
         assert!(status.success());
-        for (kind, name) in [(1, "spliff_vk.bin"), (2, "spliff_cone.bin")] {
+        for (kind, name) in [(1, "spliff_vk.bin"), (2, "kernel.smsh")] {
             let mut b = fs::read(path.join(name)).unwrap();
             if tamper {
                 b[15] ^= 1;
@@ -628,7 +628,7 @@ impl Drop for Proof {
             "proof.bin",
             "leaves.bin",
             "linear.bin",
-            "matcher.bin",
+            "matcher.smsh",
             "operator.bin",
         ] {
             let _ = fs::remove_file(self.dir.join(file));
@@ -771,7 +771,7 @@ impl Harness {
         fs::write(proof.dir.join("operator.bin"), work).unwrap();
         let data = self.data(matcher);
         if &data[PAGE_HASH..PAGE_HASH + 32] == expected {
-            fs::write(proof.dir.join("matcher.bin"), &data[SCRATCH_HEADER_LEN..]).unwrap();
+            fs::write(proof.dir.join("matcher.smsh"), &data[SCRATCH_HEADER_LEN..]).unwrap();
         }
         self.ok(self.stage_accounts(payer, 1), vec![IX_STAGE2 as u8], &extra);
         assert_eq!(self.word(rc, RC_CURSOR), 1);

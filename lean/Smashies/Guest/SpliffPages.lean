@@ -20,16 +20,14 @@ def emptyRoots : ByteArray := Id.run do
 def vkOffset := (SPLIFF_TREE_DEPTH + 1) * 32
 def coneOffset := vkOffset + 32
 def coneBytes := Spliff.Cone.encode Spliff.Cone.dag
-def rowTableOffset := coneOffset + 32
-def rowTable : ByteArray := Id.run do
-  let mut table := ByteArray.emptyWithCapacity (4*(SPLIFF_M+1))
-  let mut off := 8
-  for row in Spliff.Cone.dag do
-    table := pushU32LE table off.toUInt32
-    off := off+1+3*row.length
-  return pushU32LE table off.toUInt32
+def smshData := Spliff.Cone.tableEnd SPLIFF_M
+def smshMin := smshData + SPLIFF_M
+def smshMax := smshData + SPLIFF_M*(1+3*SPLIFF_MAX_CONE_L1)
 
-def rodata := emptyRoots ++ Smashies.sha256 Spliff.vkBytes ++ Smashies.sha256 coneBytes ++ rowTable
+def smshLength (total : Expr) : Stm := .all [
+  check .ge total (num smshMin) 203, check .le total (num smshMax) 203]
+
+def rodata := emptyRoots ++ Smashies.sha256 Spliff.vkBytes ++ Smashies.sha256 coneBytes
 def vkLen := SPLIFF_NSIS * (SPLIFF_BLK_RINGS + SPLIFF_LEAF_RINGS) * 4
 def proofLen := Spliff.Wire.size
 def proofOff := SCRATCH_HEADER_LEN
@@ -65,7 +63,13 @@ def sealedPage (i kind len : Nat) : Stm := .all [
   check .eq (get i PAGE_KIND) (num kind), check .eq (get i PAGE_TOTAL .b4) (num len),
   check .eq (acctDataLen i) (num (if kind == 3 then scratchLen else SCRATCH_HEADER_LEN+len))]
 
-/-- VK and cone use prefunded PDAs. A scratch keypair signs the first
+def sealedSmsh (i : Nat) : Stm :=
+  let total := get i PAGE_TOTAL .b4
+  .all [page i, filled i, check .eq (get i PAGE_SEALED) 1 ERR_INCOMPLETE_SCRATCH,
+    check .eq (get i PAGE_KIND) 2, smshLength total,
+    check .eq (acctDataLen i) (total + num SCRATCH_HEADER_LEN)]
+
+/-- VK and program use prefunded PDAs. A scratch keypair signs the first
     write to a full-size program account created by the System Program. -/
 def writePageFrame : FrameM Stm :=
   withWord fun lengthSlot => withWord fun index => withWord fun dst =>
@@ -83,14 +87,15 @@ def writePageFrame : FrameM Stm :=
     check .le stop total,
     check .gt n 0, lengthSlot.set (total + num SCRATCH_HEADER_LEN),
     .ite (test .eq kind 1) (check .eq total (num vkLen))
-      (.ite (test .eq kind 2) (check .eq total (num coneBytes.size))
+      (.ite (test .eq kind 2) (smshLength total)
         (.all [check .eq total (num proofLen), lengthSlot.set (num scratchLen)])),
     check .le len (num SPLIFF_MAX_ACCT_DATA_LEN),
     .ite (test .eq off 0)
       (.all [.ite (test .eq kind 3) (fresh 1 scratchLen)
           (pagePda 1 0 2 kind),
         pageRw.put 0 (.lit MAGIC_SCRATCH_U64), pageRw.copy PAGE_OWNER (acctKeyAddr 0),
-        pageRw.put PAGE_TOTAL total, pageRw.put PAGE_KIND kind, pageRw.put PAGE_SEALED 0])
+        pageRw.put PAGE_TOTAL total, pageRw.put PAGE_KIND kind, pageRw.put PAGE_SEALED 0,
+        pageRw.put PAGE_HASH 0])
       (.all [page 1, equal (pageRw.data PAGE_OWNER) (acctKeyAddr 0),
         check .eq (pageRw.get PAGE_SEALED) 0 ERR_ALREADY_INITIALIZED,
         check .eq (pageRw.get PAGE_KIND) kind, check .eq (pageRw.get PAGE_TOTAL .b4) total,
@@ -124,12 +129,11 @@ def sealPinned : Stm := .all [
       (equal (pageRw.data PAGE_HASH) (num coneOffset) 203)),
   pageRw.put PAGE_SEALED 1]
 
-/-- An untrusted matcher must fit every row in the immutable adjoint
-offset table. Validate a bounded batch on each [IX_SEAL,1] call. A filled
+/-- Validate the program's own absolute offsets in batches of 512. A filled
 page cannot accept more writes. The cursor occupies PAGE_HASH until the
 last batch replaces it with the SHA-256 of the entire immutable payload. -/
 def matcherBatch := 512
-def sealMatcherFrame : FrameM Stm :=
+def sealSmshFrame : FrameM Stm :=
   withWord fun rowIndex => withWord fun limit => withWord fun termPtr =>
   withWord fun countSlot => withWord fun sumSlot =>
   let i := rowIndex.get
@@ -139,7 +143,8 @@ def sealMatcherFrame : FrameM Stm :=
   let norm := sumSlot.get
   let k := rd term 0 .b2
   let a := rd term 2 .b1
-  let table := num rowTableOffset + i*4
+  let total := pageRw.get PAGE_TOTAL .b4
+  let table := proof 1 + 8 + i*4
   let row := proof 1 + rd table 0 .b4
   let validate := Stm.all [
     .ite (test .ne k 65535) (check .lt k (num SPLIFF_M+i) 203) .nop,
@@ -151,23 +156,27 @@ def sealMatcherFrame : FrameM Stm :=
   pure <| .all [
     count 2, size 2, check .eq (byte 1) 1, ownedPage, filled 1,
     check .eq (pageRw.get PAGE_SEALED) 0 ERR_ALREADY_INITIALIZED,
-    check .eq (pageRw.get PAGE_KIND) 2, check .eq (pageRw.get PAGE_TOTAL .b4) (num coneBytes.size),
-    check .eq pageRw.len (num (SCRATCH_HEADER_LEN+coneBytes.size)),
-    check .eq (rd (proof 1)) (num (Spliff.getLE coneBytes 0 8)) 203,
+    check .eq (pageRw.get PAGE_KIND) 2, smshLength total,
+    check .eq pageRw.len (total + num SCRATCH_HEADER_LEN),
+    check .eq (rd (proof 1)) (num (Spliff.getLE (Spliff.Cone.header SPLIFF_M) 0 8)) 203,
+    check .eq (rd (proof 1) 8 .b4) (num smshData) 203,
+    check .eq (rd (proof 1 + num (smshData-4)) 0 .b4) total 203,
     rowIndex.set (pageRw.get PAGE_HASH), check .le i (num (SPLIFF_M-matcherBatch)) 203,
     limit.set (i+num matcherBatch),
     .whileLoop (.all [
-      countSlot.set (rd row 0 .b1),
+      check .lt (rd table 0 .b4) total 203,
+      check .le (rd table 4 .b4) total 203,
+      countSlot.set (rd row 0 .b1), check .le n (num SPLIFF_MAX_CONE_L1) 203,
       check .eq (rd table 0 .b4 + 1 + n*3) (rd table 4 .b4) 203,
       termPtr.set (row+1),sumSlot.set 0,
       .ite (test .gt n 0) (.whileLoop validate (test .gt n 0)) .nop,
       check .le norm (num SPLIFF_MAX_CONE_L1) 203,rowIndex.set (i+1)]) (test .lt i stop),
     .ite (test .eq i (num SPLIFF_M))
-      (.all [sha256Single (proof 1) (num coneBytes.size) (pageRw.data PAGE_HASH),
+      (.all [sha256Single (proof 1) total (pageRw.data PAGE_HASH),
         pageRw.put PAGE_SEALED 1])
       (pageRw.put PAGE_HASH i)]
 
-def sealPageFrame : FrameM Stm := .ite (test .eq ixLen 1) sealPinned sealMatcherFrame
+def sealPageFrame : FrameM Stm := .ite (test .eq ixLen 1) sealPinned sealSmshFrame
 def sealPage := runFrame sealPageFrame
 
 def abort : Stm :=

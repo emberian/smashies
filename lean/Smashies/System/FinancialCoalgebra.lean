@@ -691,12 +691,12 @@ private theorem paid_order {s : SpliffStatement} {w : Witness} (ok : w.predicate
     simp only [Witness.crossMiniProp,Bool.and_eq_true,beq_iff_eq,decide_eq_true_eq] at cross
     exact ⟨cross.1.1.1.2,cross.1.1.2⟩
 
-def Tagged (s : SpliffStatement) (sp : Spend) (cov : Option Covenant.Spec) : Prop :=
+def Tagged (s : SpliffStatement) (w : Witness) (sp : Spend) (cov : Option Covenant.Spec) : Prop :=
   ∀ c, cov = some c → sp.note.pk = Covenant.ownerPk sp.sk (some c) ∧
-    Covenant.permits c s.action sp.note.value s.slot s.priceE6 s.confE6
+    Covenant.permitsSpend c s.action sp.note w.out0 w.out1 s.amountOut s.slot s.priceE6 s.confE6
 
 def FinancialValidity (s : SpliffStatement) (w : Witness) : Prop :=
-  1 ≤ s.action ∧ s.action ≤ 16 ∧ Tagged s w.left w.covenants.1 ∧ Tagged s w.right w.covenants.2 ∧
+  1 ≤ s.action ∧ s.action ≤ 16 ∧ Tagged s w w.left w.covenants.1 ∧ Tagged s w w.right w.covenants.2 ∧
   OrderPaid s w ∧ ∀ (m : Nat), m < 2 → ∀ x, Covers x (consumed s w m) →
     ∃ y, y = postBook x (consumed s w m) (produced s w m) ∧
       y.total + (if s.asset = m then s.amountOut else 0) =
@@ -1148,28 +1148,31 @@ def delegatedAccept (o : MarketObs) (p : WitnessProposal) : Bool :=
   (w.left.note.value == 0 || w.covenants.1.isSome || s.action == 5 || s.action == 7) &&
   (w.right.note.value == 0 || w.covenants.2.isSome) && checkWitness s w
 
-def SpendLimits (s : SpliffStatement) (sp : Spend) (cov : Option Covenant.Spec) : Prop :=
+def SpendLimits (s : SpliffStatement) (w : Witness) (sp : Spend) (cov : Option Covenant.Spec) : Prop :=
   ∀ c, cov = some c →
     sp.note.pk = Covenant.ownerPk sp.sk (some c) ∧ c.allowedActionMask.testBit s.action = true ∧
     (¬ c.allowedActionMask.testBit ACT_SHIELD_WITHDRAW → s.action ≠ ACT_SHIELD_WITHDRAW) ∧
-    sp.note.value ≤ c.maxSpendValue ∧ c.minSlot ≤ s.slot ∧ s.slot ≤ c.maxSlot ∧
+    Covenant.chargedValue c sp.note w.out1 ≤ c.maxSpendValue ∧
+    (c.recursiveChange → w.out1.asset = sp.note.asset ∧ w.out1.pk = sp.note.pk) ∧
+    (c.assetPreserving → s.amountOut = 0) ∧ c.minSlot ≤ s.slot ∧ s.slot ≤ c.maxSlot ∧
     0 < s.priceE6 ∧ s.confE6 ≤ s.priceE6*c.maxConfBps/10000 ∧
     Policy.regimeIdx s.slot s.priceE6 s.confE6 < 256 ∧
     Policy.bit c.regimeLut (Policy.regimeIdx s.slot s.priceE6 s.confE6) = 1
 
 def CustodySafe (p : WitnessProposal) : Prop :=
   let (s,w) := p
-  SpendLimits s w.left w.covenants.1 ∧ SpendLimits s w.right w.covenants.2 ∧ OrderPaid s w ∧
+  SpendLimits s w w.left w.covenants.1 ∧ SpendLimits s w w.right w.covenants.2 ∧ OrderPaid s w ∧
   (0 < w.left.note.value → w.covenants.1 = none → s.action = 5 ∨ s.action = 7) ∧
   (0 < w.right.note.value → w.covenants.2.isSome)
 
-private theorem limits_of_tag {s : SpliffStatement} {sp : Spend} {cov : Option Covenant.Spec}
-    (h : Tagged s sp cov) : SpendLimits s sp cov := by
+private theorem limits_of_tag {s : SpliffStatement} {w : Witness} {sp : Spend} {cov : Option Covenant.Spec}
+    (h : Tagged s w sp cov) : SpendLimits s w sp cov := by
   intro c hc
   obtain ⟨pk,ok⟩ := h c hc
-  have mask := (Covenant.action_mask_enforced ok).2
+  obtain ⟨ok,change,assets⟩ := Covenant.spend_checks ok
+  have mask := (Covenant.action_mask_enforced ok).2.2
   obtain ⟨cap,lo,hi⟩ := Covenant.value_cap_and_window_sound ok
-  exact ⟨pk,mask,fun deny eq => deny (eq ▸ mask),cap,lo,hi,Covenant.regime_lut_enforced ok⟩
+  exact ⟨pk,mask,fun deny eq => deny (eq ▸ mask),cap,change,fun flag => (assets flag).1,lo,hi,Covenant.regime_lut_enforced ok⟩
 
 theorem compromised_tee_cannot_break_covenant_or_zero_rug {o : MarketObs} {p : WitnessProposal}
     (accepted : delegatedAccept o p) : CustodySafe p := by

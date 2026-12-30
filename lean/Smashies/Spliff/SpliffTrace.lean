@@ -10,8 +10,7 @@ private def schedule (s : SpliffStatement) (w : Witness) :
     Array ByteArray × Nat × Lang.PortPlan := Id.run do
   let plan := Lang.venuePortSpec s.action s w
   let omitRight := Lang.omitRightPath s.action s.branch s.asset
-  let d := w.domain
-  let note := fun n : Note => noteMessage d n.asset n.value n.pk n.salt
+  let note := fun (d : ByteArray) (n : Note) => noteMessage d n.asset n.value n.pk n.salt
   let mut ms := #[]
   let mut budget := Lang.covenantBudget s.action s.branch s.asset w.context.size
   for sp in [w.left,w.right], side in [:2] do
@@ -20,7 +19,8 @@ private def schedule (s : SpliffStatement) (w : Witness) :
     if let some c := cov then
       ms := ms.push (frame #[tag TAG_COV_SPEC,c.encode])
       budget := budget - 1
-    ms := ms.push (note sp.note)
+    let d := if side == 0 then w.leftDomain s else w.domain
+    ms := ms.push (note d sp.note)
     let mut x := sp.note.cm d
     let mut i := sp.idx
     ms := ms.push (nfMessage d sp.sk x i (sp.note.value == 0))
@@ -31,7 +31,7 @@ private def schedule (s : SpliffStatement) (w : Witness) :
       ms := ms.push parent.bytes
       x := parent.hash
       i := i/4
-  ms := (ms.push (note w.out0)).push (note w.out1)
+  ms := (ms.push (note (w.out0Domain s) w.out0)).push (note w.domain w.out1)
   ms := ms ++ plan.venueMessages
   return (ms.push (frame #[w.pool,w.context]),budget,plan)
 

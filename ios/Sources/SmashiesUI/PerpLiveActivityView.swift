@@ -10,7 +10,7 @@ public struct PerpLiveActivityView: View {
 
     public var body: some View {
         if #available(iOS 18, macOS 15, *) {
-            WalletShell(engine: engine, vault: .makeDefault(), tab: .perps)
+            WalletShell(engine: engine, vault: .makeDefault(), tab: .trade, showPerps: true)
         } else {
             LegacyVault(vault: .makeDefault())
         }
@@ -132,14 +132,12 @@ private struct PositionCard: View {
 @available(iOS 18, macOS 15, *)
 struct OpenPerpForm: View {
     @EnvironmentObject private var store: SmashiesWalletStore
-    @State private var selection: UUID?
+    @State private var draft = FundingDraft(asset: .mintB)
     @State private var isLong = true
-    @State private var amount = ""
     @State private var leverage = 3.0
     @State private var gain = ""
 
     var body: some View {
-        let banks = store.spendableNotes(for: .mintB)
         let tint = isLong ? Obsidian.mint : Obsidian.red
         Text("Open SOL-PERP").font(.title.bold())
         MineralCard(accent: tint) {
@@ -147,20 +145,19 @@ struct OpenPerpForm: View {
                 Button("LONG") { isLong = true }.buttonStyle(GlazeButton(color: Obsidian.mint, filled: isLong))
                 Button("SHORT") { isLong = false }.buttonStyle(GlazeButton(color: Obsidian.red, filled: !isLong))
             }
-            BankPicker(notes: banks, selection: $selection)
-            if let note = banks.first(where: { $0.id == selection }) ?? banks.first {
-                BankAmount(title: "Collateral", note: note, text: $amount)
+            Group {
+                AmountEntry(title: "Collateral", draft: $draft, fixedAsset: true)
                 Reading("Leverage", String(format: "%.1f×", leverage), color: tint)
                 Slider(value: $leverage, in: 1.5...15, step: 0.5) { Text("Leverage") }.tint(tint)
-                let units = note.units(amount) ?? 0
+                let units = draft.units(store)
                 let free = store.perpLpTotal - min(store.perpLpTotal, store.perpReservedCap)
                 let cap = gain.isEmpty ? min(units, free) : TokenAmount.parse(gain) ?? 0
                 Field(title: "Max gain · USDC", text: $gain, hint: "Match collateral")
                 Reading("Bounded gain", DragonAsset.mintB.amount(cap), color: Obsidian.gold)
                 Reading("Available reserve", DragonAsset.mintB.amount(free))
-                SmashButton(title: "Smash Collateral into Perp Bank", color: tint, source: note) {
+                SmashButton(title: "Smash Collateral into Perp Bank", color: tint) {
                     try await store.openPerpPosition(
-                        usdcNoteId: note.id, isLong: isLong, collateral: units,
+                        preferredNoteId: draft.preferred, isLong: isLong, collateral: units,
                         leverageX: leverage, maxGainCap: cap)
                 }.disabled(units == 0 || cap == 0 || cap > free)
             }
@@ -171,23 +168,35 @@ struct OpenPerpForm: View {
 @available(iOS 18, macOS 15, *)
 private struct PerpPool: View {
     @EnvironmentObject private var store: SmashiesWalletStore
-    @State private var selection: UUID?
-    @State private var amount = ""
+    @State private var draft = FundingDraft(asset: .mintB)
 
     var body: some View {
-        let banks = store.spendableNotes(for: .mintB)
         MineralCard(accent: Obsidian.gold) {
             Text("Perp LP pool").font(.title3.bold())
             Reading("Total", DragonAsset.mintB.amount(store.perpLpTotal))
             Reading("Reserved cap", DragonAsset.mintB.amount(store.perpReservedCap))
-            BankPicker(notes: banks, selection: $selection)
-            if let note = banks.first(where: { $0.id == selection }) ?? banks.first {
-                BankAmount(title: "Liquidity", note: note, text: $amount)
-                let units = note.units(amount) ?? 0
-                SmashButton(title: "Provide USDC Liquidity", color: Obsidian.gold, source: note) {
-                    try await store.providePerpLP(usdcNoteId: note.id, amount: units)
+            Group {
+                AmountEntry(title: "Liquidity", draft: $draft, fixedAsset: true)
+                let units = draft.units(store)
+                SmashButton(title: "Provide USDC Liquidity", color: Obsidian.gold) {
+                    try await store.providePerpLP(preferredNoteId: draft.preferred, amount: units)
                 }.disabled(units == 0)
             }
         }
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+struct PerpLaunch: View {
+    @EnvironmentObject private var flow: WalletFlow
+    var body: some View {
+        Button { flow.drawer = .perps } label: {
+            HStack {
+                Label("Open Perps Sandbox Desk", systemImage: "chart.line.uptrend.xyaxis")
+                Spacer()
+                Image(systemName: "chevron.right")
+            }.font(.subheadline.weight(.semibold)).padding(13)
+                .foregroundStyle(Obsidian.mint).background(Obsidian.mint.opacity(0.08), in: .rect(cornerRadius: 13))
+        }.buttonStyle(.plain)
     }
 }

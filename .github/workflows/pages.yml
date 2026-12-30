@@ -19,9 +19,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/install-lean.sh
-      - name: Build the CLI for Swift interoperability tests
+      - name: Build the Lean tools for Swift interoperability tests
         working-directory: lean
-        run: lake build smashies-cli
+        run: lake build smashies-cli smashc
       - name: Test the Swift package
         working-directory: ios
         run: swift test -c release
@@ -75,7 +75,7 @@ jobs:
           cp web/ui/*.js _site/ui/
           cp web/wasm/*.js web/wasm/turbo.c web/wasm/build-turbo.mjs _site/wasm/
           # Install each revision in a fresh cache before retiring its predecessor.
-          sed -i "s/splf-wallet/$GITHUB_SHA/" _site/sw.js
+          sed -i "s/^const revision=.*/const revision='$GITHUB_SHA';/" _site/sw.js
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

@@ -270,7 +270,8 @@ theorem check_payment (p : Inputs) (ctx : ByteArray) (a b : Recipient)
   have noProp : act ≠ ACT_PROP_AMM := by rcases mode with rfl|rfl <;> decide
   have hctx : (ctx.size == contextLength act ctx.size) = true := beq_iff_eq.mpr ctxSize
   simp only [checkWitness, valid, pred]
-  simp [statement, Inputs.witness, Witness.covenantsOK, Witness.domain, Recipient.note,
+  simp [statement, Inputs.witness, Witness.covenantsOK, Covenant.requiredChange,
+    Witness.leftDomain, Witness.out0Domain, Witness.domain, Recipient.note,
     Note.valid, Lang.privateTailBytes_eq, noPerp, noFill, noProp, noCross, hctx, p.poolSize, p.leftOK, p.rightOK,
     ordinary, p.ordinary, mint, z, hx, hy, Recipient.keySize, Recipient.saltSize]
 

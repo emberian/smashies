@@ -48,6 +48,13 @@ theorem handler_modes :
     handlers[IX_SETTLE_BASE + ACT_CANCEL_ORDER - 1]? = some (privateOrder true) :=
   ⟨rfl,rfl,rfl,rfl⟩
 
+theorem venue_dispatch :
+    handlers[IX_SETTLE_BASE + ACT_PROP_AMM - 1]? = some propTransition ∧
+    handlers[IX_CROSS_MINI_PROP - 1]? = some crossMiniProp ∧
+    handlers[IX_REQUEST_EXIT - 1]? = some requestExit ∧
+    handlers[IX_FORCE_EXIT - 1]? = some forceExit :=
+  ⟨rfl,rfl,rfl,rfl⟩
+
 def dispatch : Stm := .all ([
     walkAccountsStm, check .ge (byte 0) 1, check .le (byte 0) (num handlers.length),
     .ite (test .eq (byte 0) (num IX_TACHYON_BURN_AND_SETTLE))

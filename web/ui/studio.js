@@ -110,11 +110,11 @@ export function mountStudio({networkEpoch,vault,observation,table,compute,bind,d
   bind('perpPackets',()=>{
     const route={...marketRoute(last.statement,last.context),program:unhex(vault().program),
       vault:unhex(vault().address),scratchLamports:solanaRentExemptLamports(C.SCRATCH_LEN)};
-    for (const k of ['payer','blockhash','scratch','receipt','cone','vk','nf0','nf1','feed']) route[k]=random(32);
+    for (const k of ['payer','blockhash','scratch','receipt','smsh','vk','nf0','nf1','feed']) route[k]=random(32);
     const plan=packetPlan(last.statement,last.proof,route);
     const file={unsigned:true,simulation:true};
     for (const [key,value] of Object.entries(plan)) file[key]=Array.isArray(value)?value.map(b64):b64(value);
-    download('perp-v1-packets.json',file);
+    download('perp-packets.json',file);
   });
 
   let pinned;
@@ -124,13 +124,13 @@ export function mountStudio({networkEpoch,vault,observation,table,compute,bind,d
   bind('pinCone',async()=>{
     clearPin();
     const file=$('coneFile').files[0];
-    check(file && file.size===un64(C.CONE_BASE64).length,'Choose a matcher with the reference byte length');
+    check(file && file.size<=C.SPLIFF_MAX_ACCT_DATA_LEN,'Choose a program within the account limit');
     const bytes=new Uint8Array(await file.arrayBuffer());
     if (file!==$('coneFile').files[0]) return;
     pinned=matcherDigest(bytes);
     show('pinStatus','Pinned SHA-256\n'+hex(pinned));$('configSave').disabled=false;
   },'pinStatus');
-  bind('defaultCone',()=>download('reference.cone',un64(C.CONE_BASE64)));
+  bind('defaultCone',()=>download('reference.smsh',un64(C.SMSH_BASE64)));
   bind('configSave',()=>{
     const f=read('fair'),d=read('dd'),s=read('stale');
     check(pinned && f<10000n && d<10000n && s<=10000n,'Invalid risk limits');
@@ -232,11 +232,11 @@ export function mountStudio({networkEpoch,vault,observation,table,compute,bind,d
   bind('covProve',async()=>{
     const {obs,value,c}=covenant();
     check(built && hex(covenantCommit(built))===hex(covenantCommit(c)),'Build the current rule first');
-    check(obs.action===C.ACT_SHIELD_TRANSFER,'The test transfer requires action 2');
+    check(obs.action===C.ACT_SHIELD_TRANSFER,'Choose Transfer to test this rule');
     const {statement,witness}=V.draftCovenant(vault(),c,value,obs);
     const current=version;
     const {proof}=await compute('prove',{statement,witness});
-    if (version===current) show('covResult','Host rule permitted transfer · '+proof.length+'-byte transcript verified');
+    if (version===current) show('covResult','Spending Rule accepted · '+proof.length+'-byte transcript verified');
   },'covResult');
   preview();propPreview();
   return ()=>{version++;desk=last=built=epoch=null;$('perpExports').hidden=true;

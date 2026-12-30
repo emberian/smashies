@@ -7,6 +7,7 @@ import Smashies.Lang.ActionSpec
 import Smashies.Guest.Layout
 import Smashies.Lang.GuestDsl
 import Smashies.Lang.Registry
+import Smashies.Lang.SmashLang
 import Smashies.Guest.DreggLease
 import Smashies.Guest.Tachyon
 import Smashies.System.ProgramProofs
@@ -16,6 +17,7 @@ import Smashies.Spliff.SpliffProofs
 import Smashies.Protocol.Perps
 import Smashies.Protocol.PropAmm
 import Smashies.Protocol.Covenant
+import Smashies.Protocol.VenuePorts
 import Smashies.Protocol.PropProofs
 import Smashies.System.FinancialCoalgebra
 import Smashies.Protocol.EpochPir

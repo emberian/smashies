@@ -27,7 +27,7 @@ const HELP: &str = "smashies-keeper
   crank-plan RELAY ROUTE --rent LAMPORTS [--hashes FILE]
   crank-plan RELAY ROUTE --rpc URL
   crank-plan RELAY ROUTE --abort --rpc URL
-  matcher-plan RELAY ROUTE CONE --rpc URL
+  matcher-plan RELAY ROUTE PROGRAM.smsh --rpc URL
   build-epoch LEAVES EPOCH ROOT
   tachyon-prove-gap SPENT NF_HEX
   stealth-unseal KEY CIPHERTEXT SECRET DIVERSIFIER
@@ -108,8 +108,8 @@ fn plan(relay: &str, route: &str, matcher: Option<&str>, options: &[String]) -> 
             let mut rpc = JsonRpc::new(|q| post(url, q));
             let result = if let Some(file) = matcher {
                 let key = smashies_keeper::crank::page_address(route.program.0, route.payer.0, 2);
-                if relay.action() != 15 || key != route.cone.0 {
-                    return Err("expected uploader cone PDA and PropVault action".into());
+                if relay.action() != 15 || key != route.smsh.0 {
+                    return Err("expected uploader smsh PDA and PropVault action".into());
                 }
                 resume_matcher(
                     &mut rpc,
@@ -235,8 +235,8 @@ fn run() -> Result<()> {
         [] => println!("{HELP}"),
         [cmd] if cmd == "--help" || cmd == "help" => println!("{HELP}"),
         [cmd, r, route, opts @ ..] if cmd == "crank-plan" => plan(r, route, None, opts)?,
-        [cmd, r, route, cone, opts @ ..] if cmd == "matcher-plan" => {
-            plan(r, route, Some(cone), opts)?
+        [cmd, r, route, smsh, opts @ ..] if cmd == "matcher-plan" => {
+            plan(r, route, Some(smsh), opts)?
         }
         [cmd, leaves, file, root] if cmd == "build-epoch" => {
             let epoch = Epoch::build(&read_keys(leaves)?)?;

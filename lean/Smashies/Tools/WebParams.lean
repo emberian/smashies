@@ -38,7 +38,7 @@ def main (args : List String) : IO Unit := do
   IO.println "]);"
 
   let cone := Smashies.Spliff.Cone.encode Smashies.Spliff.Cone.dag
-  IO.println s!"export const CONE_BASE64 = '{Smashies.WebParams.base64 cone}';"
+  IO.println s!"export const SMSH_BASE64 = '{Smashies.WebParams.base64 cone}';"
   let ports := Smashies.Spliff.Cone.template.1
   for (key, wires) in [("DIGEST", ports.digest), ("PRODUCT", ports.product),
                        ("SELECTED", #[ports.selected]), ("SUMS", ports.sums.flatten)] do

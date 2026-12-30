@@ -111,6 +111,10 @@ private def top := ptr 5120
 private def expanded := ptr H_VERIFIER_HIGH
 private def virtualBase := 9216
 def rowsPerPart := 4096
+-- A custom row can carry fourteen terms. Keep each block within one
+-- 4096-entry equality table and leave room for the densest legal input.
+def customRows := 1024
+private def strideSlot := 1488
 def stage2Parts := (SPLIFF_KAPPA+1)/2
 
 theorem crank_bounds :
@@ -168,7 +172,7 @@ def eqFn : Code :=
   let product (i : Nat) : List Insn :=
     let lo := i16 (8*i)
     let hi := i16 (8*i+4)
-    [ld32 r5 r2 lo, ld32 r6 r2 hi, ld32 r7 r3 lo, ld32 r8 r3 hi,
+    [ld32 r5 r2 lo, ld32 r6 r2 hi, ld32 r7 r3 (3072+lo), ld32 r8 r3 (3072+hi),
      mov r9 r5, mul r5 r7, mul r7 r6, mul r6 r8, muli r6 2, add r5 r6,
      mul r9 r8, add r7 r9, mov r8 r7, mask r8 0x3fffffff, .alu64Imm .lsh r8 31,
      shift r7 30, add r5 r8, add r5 r7, .alu64Reg .mod r5 r4,
@@ -208,14 +212,14 @@ def adjointFn : Code :=
     .ops [addi r1 3, addi r2 (-1)]]
   .all [
     .ops [mov r6 r1, st64 fp r2 (-8), st64 fp r3 (-16), mov r9 r4,
-      addi r4 (-Int32.ofNat rowsPerPart), st64 fp r4 (-24)],
+      .lddw r0 VADDR_HEAP, ld64 r0 r0 (i16 strideSlot), sub r4 r0, st64 fp r4 (-24)],
     .loop (.all [
       .ops [addi r9 (-1), ld64 r7 fp (-8),
         mov r2 r9, mask r2 63, muli r2 48, add r2 r7,
-        mov r3 r9, shift r3 6, mask r3 63, muli r3 48, addi r3 3072, add r3 r7],
+        mov r3 r9, shift r3 6, mask r3 63, muli r3 48, add r3 r7],
       .call eqIndex,
       .ops [mov r5 r1, mov r7 r2, mov r8 r3,
-        mov r1 r9, muli r1 4, ld32 r1 r1 (i16 rowTableOffset), ld64 r0 fp (-16),
+        mov r1 r9, muli r1 4, ld64 r0 fp (-16), add r1 r0, ld32 r1 r1 8,
         add r1 r0, .ldx .b1 r2 r1 0, addi r1 1],
       .ite (ci' .eq r2 0)
         (.all [.ops [mov r3 r9], committed, update 0])
@@ -335,7 +339,7 @@ System Program after the same accounts, preserving the legacy start. -/
 private def chooseCone (s : Expr) : Stm :=
   let hash := acctDataAddr 2 PAGE_HASH
   let policy := s + num S_POLICY
-  let digest := acctDataAddr 4 PROP_CONE
+  let digest := acctDataAddr 4 PROP_SMSH
   let usesProp := test .ge (rd s S_ACTION .b1) (num ACT_PROP_AMM)
   let pinned := Stm.all [equal hash (num coneOffset) 203,
     .ite usesProp (check .eq (orWords policy) 0 203) .nop]
@@ -361,7 +365,7 @@ def beginStage1Frame : FrameM Stm := do
   let s := ixPtr 1
   return .all [
     requireCountGe 4, check .le (.loadHeap .b8 H_NUM_ACCTS) 6, size (1+SPLIFF_STATEMENT_BYTES), ownedPage, sealedPage 1 3 proofLen,
-    sealedPage 2 2 coneBytes.size, chooseCone s,
+    sealedSmsh 2, chooseCone s,
     stmtCheck s, check .eq (rd p) (.lit SPLIFF_PROOF_MAGIC_U32.toUInt64) 202,
     .callFn canonIndex (p+num Spliff.Wire.u1) (num (2*SPLIFF_NSIS/8)) (ptr H_VERIFIER_HIGH) 0,
     digest TAG_FS_U1 [(s,288),(p,Spliff.Wire.u2)] (ptr H_VERIFIER_LOW),
@@ -518,13 +522,17 @@ def continuation : Stm := .all [
 def resumeStage1 : Stm :=
   let cursor := receipt.get RC_CURSOR
   .all [count 4, size 1, continuation, check .eq (receipt.get RC_STATUS) 0 207,
-    sealedPage 2 2 coneBytes.size, equal (acctDataAddr 2 PAGE_HASH) (receipt.data RC_LINEAR) 203,
-    check .le cursor (num SPLIFF_M), check .ge cursor (num rowsPerPart),
+    sealedSmsh 2, equal (acctDataAddr 2 PAGE_HASH) (receipt.data RC_LINEAR) 203,
+    save strideSlot (num rowsPerPart),
+    .ite (test .ge (receipt.get (RC_STATEMENT+S_ACTION) .b1) (num ACT_PROP_AMM))
+      (.ite (test .ne (orWords (receipt.data (RC_STATEMENT+S_POLICY))) 0)
+        (save strideSlot (num customRows)) .nop) .nop,
+    check .le cursor (num SPLIFF_M), check .ge cursor (tmp strideSlot),
     .store .b8 low 0 1, .store .b8 top 0 1, weights 0 6 low, weights 12 3 top,
     .memcpyWords high (top + .bin .rsh (cursor-1) 12 * 24) 3,
     weights 6 6 high, expandWeights,
     .callFn adjointIndex (chunk+24) expanded (proof 2) cursor, foldVirtual, absorbRows chunk 6168,
-    receipt.put RC_CURSOR (cursor - num rowsPerPart),
+    receipt.put RC_CURSOR (cursor - tmp strideSlot),
     .ite (test .eq cursor 0) (receipt.put RC_STATUS 1) .nop]
 
 def verifyStage1Frame : FrameM Stm := .ite (test .eq ixLen 1) resumeStage1 beginStage1Frame

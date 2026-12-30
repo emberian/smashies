@@ -33,3 +33,7 @@ lean_exe «smashies-web-params» where
 @[default_target]
 lean_exe «smashies-action-specs» where
   root := `Smashies.Tools.ActionSpecs
+
+@[default_target]
+lean_exe «smashc» where
+  root := `Smashies.Tools.Smashc

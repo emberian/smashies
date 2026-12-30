@@ -21,7 +21,7 @@ theorem unpriced_covenants_absent {w : Witness} {s : SpliffStatement}
     (valid : w.covenantsOK s = true) (unpriced : s.priceE6 = 0) :
     w.covenants = (none, none) := by
   rcases h : w.covenants with ⟨_ | a, _ | b⟩ <;>
-    simp [Witness.covenantsOK, h, Option.all, Covenant.permits, Policy.confidence, unpriced] at valid ⊢
+    simp [Witness.covenantsOK, h, Option.all, Covenant.permitsSpend, Covenant.permits, Policy.confidence, unpriced] at valid ⊢
 
 /-- Reserving the unused slots cancels the cost of every included rule. -/
 theorem priced_schedule_independent (price base budget used : Nat)

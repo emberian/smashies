@@ -77,17 +77,21 @@ export function fold(words,alpha,scheduled=K) {
 // M..65534 refer to earlier rows of V. An empty row copies W[i].
 export function parseCone(bytes) {
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
-  check(view.getUint32(0)===0x434f4e45 && view.getUint16(4,true)===1 &&
-    view.getUint16(6,true)===M,'Invalid cone header');
+  check(bytes.length>=8+4*(M+1)+M && view.getUint32(0,true)===0x48534d53 && view.getUint16(4,true)===0 &&
+    view.getUint16(6,true)===M,'Invalid SMSH header');
   const rows=new Uint32Array(M+1);
   const wires=[],scales=[];
-  let offset=8;
+  let offset=8+4*(M+1);
+  check(view.getUint32(8,true)===offset,'Invalid program index');
   for (let i=0;i<M;i++) {
-    const n=view.getUint8(offset++);
+    check(offset<bytes.length,'Missing program row');
+    const n=view.getUint8(offset++),end=offset+3*n;
+    check(end<=bytes.length && view.getUint32(12+4*i,true)===end,'Invalid row boundary');
     let weight=0;
     for (let j=0;j<n;j++,offset+=3) {
       const wire=view.getUint16(offset,true),scale=view.getInt8(offset+2);
       check(wire===65535 || wire<M+i,'Non-topological cone wire');
+      check(scale===1 || scale===-1 || scale===-2 || scale===-4,'Unsupported matcher coefficient');
       weight+=Math.abs(scale);
       check(weight<=SPLIFF_MAX_CONE_L1,'Cone weight out of range');
       wires.push(wire); scales.push(scale);
@@ -171,14 +175,15 @@ export function traceCone(cone,words,used=K) {
 import * as C from './constants.js';
 import {getActionSpec,covenantBudgetFor,omitRightPathFor} from './action-specs.js';
 import {perpTrace,propTransition} from './markets.js';
-import {sha,concat,unhex,shortHash,un64} from './bytes.js';
-import {encodeCovenant,encodeTerms,regimeIndex,noteMessage,nfMessage,spendNodes,venueState,lotMessage} from './spliff-wire.js';
+import {sha,concat,unhex,shortHash} from './bytes.js';
+import {encodeCovenant,encodeTerms,regimeIndex,noteDomains,noteMessage,nfMessage,spendNodes,venueState,lotMessage} from './spliff-wire.js';
 
 function messages(s,w,spec,perp,prop,reserve) {
-  const domain=sha(w.pool),ms=[];
+  const {d,left,out0}=noteDomains(s,w),ms=[];
   const omitRight=omitRightPathFor(s);
   let budget=covenantBudgetFor(s,w.context.length);
   for (const [side,spend] of [w.left,w.right].entries()) {
+    const domain=side===0?left:d;
     const {sk,note,idx}=spend,pre=noteMessage(domain,note);
     const cov=budget && w.covenants?.[side];
     if (cov) {
@@ -189,7 +194,7 @@ function messages(s,w,spec,perp,prop,reserve) {
     ms.push(pre,nfMessage(domain,sk,sha(pre),idx,note.value===0n));
     if (!omitRight || side===0) ms.push(...spendNodes(domain,spend).nodes);
   }
-  ms.push(noteMessage(domain,w.out0),noteMessage(domain,w.out1));
+  ms.push(noteMessage(out0,w.out0),noteMessage(d,w.out1));
   if (spec.venue==='miniOrder' || spec.venue==='crossMiniProp')
     ms.push(concat([C.TAG_ORDER_POL],w.opening,encodeTerms(w.terms)));
   if (spec.kind==='crossPair' || (spec.kind==='fillOrder' && !reserve)) ms.push(lotMessage(s,w));
@@ -299,11 +304,8 @@ export function buildTrace(cone,s,w) {
   return {...trace,used,scheduled};
 }
 
-// Match Cone.decodeMatcher, including the immutable guest row offsets.
 // A successful pin authenticates bytes only, never the maker's economics.
 export function matcherDigest(bytes) {
-  const template=parseCone(un64(C.CONE_BASE64)),dag=parseCone(bytes);
-  check(dag.rows.every((off,i)=>off===template.rows[i]),'Matcher row layout differs from the guest');
-  check(dag.scales.every(a=>[-4,-2,-1,1].includes(a)),'Unsupported matcher coefficient');
+  parseCone(bytes);
   return sha(bytes);
 }

@@ -21,6 +21,7 @@ PYTHON
 lake build
 test "$(git -C .lake/packages/PositiveConeGram rev-parse HEAD)" = "$revision"
 ./.lake/build/bin/smashies-audit
+./.lake/build/bin/smashc self-test
 ./.lake/build/bin/smashies-web-params | diff -u ../web/src/constants.js -
 ./.lake/build/bin/smashies-web-params --swift | diff -u ../ios/Sources/SmashiesMetal/SpliffConstants.swift -
 ./.lake/build/bin/smashies-action-specs | diff -u ../web/src/action-specs.js -

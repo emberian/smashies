@@ -33,14 +33,17 @@ public struct SmashiesRootView: View {
 
 @available(iOS 18, macOS 15, *)
 struct WalletShell: View {
-    enum Tab { case vault, trade, perps, agents }
+    enum Tab { case vault, trade, browser, agents }
     @StateObject private var store: SmashiesWalletStore
-    @StateObject private var flow = WalletFlow()
+    @StateObject private var flow: WalletFlow
+    @StateObject private var browser = BrowserSession()
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selected: Tab
 
-    init(engine: SmashiesMetalEngine, vault: SecureEnclaveVault, tab: Tab = .vault) {
+    init(engine: SmashiesMetalEngine, vault: SecureEnclaveVault, tab: Tab = .vault, showPerps: Bool = false) {
         _store = StateObject(wrappedValue: SmashiesWalletStore(engine: engine, enclave: vault))
         _selected = State(initialValue: tab)
+        _flow = StateObject(wrappedValue: WalletFlow(showPerps: showPerps))
     }
 
     var body: some View {
@@ -49,10 +52,12 @@ struct WalletShell: View {
                 .tabItem { Label("Vault", systemImage: "shield.lefthalf.filled") }.tag(Tab.vault)
             page { DarkVenuesTradeView() }
                 .tabItem { Label("Trade", systemImage: "arrow.left.arrow.right") }.tag(Tab.trade)
-            page { PerpDesk() }
-                .tabItem { Label("Perps", systemImage: "chart.line.uptrend.xyaxis") }.tag(Tab.perps)
+            #if canImport(WebKit)
+            DAppBrowserView()
+                .tabItem { Label("Browser", systemImage: "globe") }.tag(Tab.browser)
+            #endif
             page { AgentCarver() }
-                .tabItem { Label("Agents", systemImage: "lock.shield") }.tag(Tab.agents)
+                .tabItem { Label("Activity", systemImage: "clock.arrow.circlepath") }.tag(Tab.agents)
         }
         .disabled(flow.show != nil)
         .sheet(isPresented: Binding(get: { flow.drawer != nil }, set: { if !$0 { flow.finish() } })) {
@@ -78,7 +83,12 @@ struct WalletShell: View {
             .frame(minWidth: 400, minHeight: 590)
             #endif
         }
-        .onOpenURL { flow.receive($0) }
+        .onChange(of: selected == .browser && scenePhase == .active, initial: true) { _, active in
+            browser.visible = active
+            if !active { browser.cancel() }
+        }
+        .onOpenURL { browser.cancel(); flow.receive($0) }
+        .environmentObject(browser)
         .environmentObject(flow).environmentObject(store)
         .tint(Obsidian.lime).preferredColorScheme(.dark)
     }
@@ -115,10 +125,13 @@ struct WalletShell: View {
         switch flow.drawer {
         case .inspect(let note): BankInspector(note: note)
         case .deposit: DepositForm()
-        case .send(let id, let address): SpendForm(selection: id, address: address)
-        case .withdraw(let id): SpendForm(selection: id, withdrawal: true)
+        case .send(let id, let address): SpendForm(bank: store.notes.first { $0.id == id }, address: address)
+        case .withdraw(let id): SpendForm(bank: store.notes.first { $0.id == id }, withdrawal: true)
         case .receive(let url): ReceiveDrop(url: url).id(url)
-        case .swap(let id): SwapForm(selection: id)
+        case .swap(let id): SwapForm(bank: store.notes.first { $0.id == id })
+        case .browserApproval: BrowserApproval()
+        case .grant(let site): GrantForm(site: site)
+        case .perps: PerpDesk()
         case .position: OpenPerpForm()
         case .diagnostics: NetworkDiagnosticsSheet()
         case .theater, nil: EmptyView()

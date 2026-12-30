@@ -40,14 +40,23 @@ def transitionFrame (act : Nat) : FrameM Stm := withWord fun zeroWin =>
 
 def transition (act : Nat) := runFrame (transitionFrame act)
 
-/-- The first LP registers the immutable public limits and matcher. The
-bootstrap uses the pinned cone. Subsequent receipts must use exactly the
-registered matcher, including on LP burns. Age is measured at settlement. -/
+/-- A program-owned registration binds a venue to the vault, its matcher
+and its live state. Only the original default venue may use the implicit
+zero digest and unscoped LP notes. The statement context binds the key. -/
+private def registeredPort (i : Nat) : Stm :=
+  let digest := acctDataAddr i PROP_SMSH
+  .all [typed i PROP_LEN MAGIC_PROP, bindVault i,
+    .ite (test .eq (orWords digest) 0) (equal (vaultRw.data V_PROP) (acctKeyAddr i)) .nop,
+    check .ne (orWords (acctDataAddr i VENUE_STATE)) 0,
+    equal (statement 2 + num S_POLICY) digest 203]
+
+/-- A signed fresh account registers the immutable limits and matcher.
+The first registration remains the default. Further registrations must
+supply an explicit program digest, even when using the built-in program. -/
 def propTransitionFrame : FrameM Stm := withWord fun age =>
   let venue := writable "venue" 7
   let link := vaultRw.data V_PROP
   let old := venue.data VENUE_STATE
-  let digest := venue.data PROP_CONE
   let policy := statement 2 + num S_POLICY
   let asset := rd (statement 2) S_ASSET .b1
   let branch := rd (statement 2) S_BRANCH .b1
@@ -56,14 +65,15 @@ def propTransitionFrame : FrameM Stm := withWord fun age =>
     clock, oracle 8, observation 2, age.set (now - published),
     .ite (test .eq branch 1) (check .le asset 1)
       (.ite (test .ne asset 0) (check .eq asset (num ASSET_PROP_LP)) Stm.nop),
-    .ite (test .eq (orWords link) 0)
-      (.all [size 89, fresh 7 PROP_LEN, check .eq branch 0, check .eq asset 0,
+    .ite (test .eq ixLen 89)
+      (.all [fresh 7 PROP_LEN, check .eq branch 0, check .eq asset 0,
         check .eq (orWords policy) 0 203, check .eq (orWords old) 0,
         check .lt (ix 33) 10000, check .lt (ix 41) 10000, check .le (ix 49) 10000,
         venue.put 0 (.lit MAGIC_PROP), venue.copy 8 (acctKeyAddr 1),
-        vaultRw.copy V_PROP venue.key, venue.copyWords PROP_FAIRNESS (ixPtr 33) 7])
-      (.all [size 33, typed 7 PROP_LEN MAGIC_PROP, bindVault 7, equal link venue.key,
-        check .ne (orWords old) 0, equal policy digest 203]),
+        .ite (test .eq (orWords link) 0) (vaultRw.copy V_PROP venue.key)
+          (check .ne (orWords (ixPtr 57)) 0 203),
+        venue.copyWords PROP_FAIRNESS (ixPtr 33) 7])
+      (.all [size 33, registeredPort 7]),
     check .ne (orWords (ixPtr 1)) 0, SpliffVerifierAsm.distinctHash old (ixPtr 1) 208,
     context 2 [(venue.key,32),(old,32),(ixPtr 1,32),(venue.data PROP_FAIRNESS,56),age.slice],
     venue.copy VENUE_STATE (ixPtr 1), settle 0 2 3 4 6]
@@ -74,18 +84,16 @@ def propTransition := runFrame propTransitionFrame
 also includes the maker policy, escrow and both replay counters. -/
 def crossMiniPropFrame : FrameM Stm := withWord fun age =>
   let order := orderRw 7
-  let venue := typedAcctRw "venue" 9 PROP_LEN MAGIC_PROP
+  let venue := writable "venue" 9
   let old := venue.data VENUE_STATE
   let branch := rd (statement 2) S_BRANCH .b1
   .all [
     requireCountGe 10, size 33, ready ACT_CROSS_MINI_PROP 0 2 3, countOrEpoch 10,
-    activeOrder order, venue.guard, bindVault 9,
-    equal (vaultRw.data V_PROP) venue.key,
-    equal (statement 2 + num S_POLICY) (venue.data PROP_CONE) 203,
+    activeOrder order, venue.guard, registeredPort 9,
     check .eq (get 1 V_DECIMALS_A .b1) (get 1 V_DECIMALS_B .b1),
     check .le (rd (statement 2) S_ASSET .b1) 1,
     .ite (test .ne branch 128) (check .eq branch 0) Stm.nop,
-    check .ne (orWords old) 0, check .ne (orWords (ixPtr 1)) 0,
+    check .ne (orWords (ixPtr 1)) 0,
     SpliffVerifierAsm.distinctHash old (ixPtr 1) 208,
     clock, oracle 8, observation 2, age.set (now - published),
     context 2 [(order.data O_ID,112),(venue.key,32),(old,32),(ixPtr 1,32),
@@ -98,13 +106,9 @@ def crossMiniProp := runFrame crossMiniPropFrame
     authenticates the price and age once. The ticket binds that statement
     and cannot authorize a different state, owner, amount or successor. -/
 private def exitSnapshot (venue : Nat) : FrameM Stm :=
-  let snapshot := typedAcctRo "venue" venue PROP_LEN MAGIC_PROP
   let s := statement 2
-  .all [ready ACT_PROP_AMM 0 2 3, snapshot.guard, bindVault venue,
-    equal (vaultRw.data V_PROP) snapshot.key,
-    check .eq (rd s S_BRANCH .b1) 0, check .eq (rd s S_ASSET .b1) (num ASSET_PROP_LP),
-    equal (s+num S_POLICY) (snapshot.data PROP_CONE) 203,
-    check .ne (orWords (snapshot.data VENUE_STATE)) 0, clock]
+  .all [ready ACT_PROP_AMM 0 2 3, registeredPort venue,
+    check .eq (rd s S_BRANCH .b1) 0, check .eq (rd s S_ASSET .b1) (num ASSET_PROP_LP), clock]
 
 /-- The ticket is append-only. Neither the LP nor a relayer can lock
     another LP's assets. A normal burn remains possible during grace. -/

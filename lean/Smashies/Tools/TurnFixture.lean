@@ -1,6 +1,7 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
 import Smashies.Spliff.SpliffProver
 import Smashies.Tools.PropFixtures
+import Smashies.Guest.SpliffVerifierAsm
 
 /-! LiteSVM only. Deterministic keys and note salts are public test data.
     The private witness is never passed to the guest. Rebuild membership
@@ -115,7 +116,9 @@ def prepare (dir : System.FilePath) : IO Unit := do
     if last == 0 then 0 else last+t.interval,tail,(spec,none)⟩
   let s : SpliffStatement := {
     action := act, asset, branch, domain := sha256 (pool ++ ctx), anchor := root,
-    nf0 := left.nf domain, nf1 := right.nf domain, cm0 := x.cm domain, cm1 := y.cm domain,
+    nf0 := left.nf (if act == ACT_PROP_AMM && asset == ASSET_PROP_LP then shareDomain pool ctx else domain),
+    nf1 := right.nf domain, cm0 := x.cm (if act == ACT_PROP_AMM && funding then shareDomain pool ctx else domain),
+    cm1 := y.cm domain,
     policyCommit := if act == ACT_CROSS_MINI_PROP then ctx.extract 232 264
       else if act == ACT_PROP_AMM && ctx.extract 32 64 != zero32 then ctx.extract 120 152
       else if 4 ≤ act && act ≤ 7 then t.commit opening else zero32,
@@ -127,12 +130,12 @@ def prepare (dir : System.FilePath) : IO Unit := do
 /-- Reference transpose of the local affine operator. Fold committed
     columns modulo X^256 - 1. Evaluate the virtual columns at
     gamma^(1 + j % 128), retaining the affine coefficient separately. -/
-def foldedOperator (dag : Cone.Dag) (weights : Array Fp3) (gamma : Fp3) (start : Nat) : ByteArray := Id.run do
+def foldedOperator (dag : Cone.Dag) (weights : Array Fp3) (gamma : Fp3) (start count : Nat) : ByteArray := Id.run do
   let mut powers := #[gamma]
   for _ in [:127] do powers := powers.push (powers.back! * gamma)
   let mut ws := Array.replicate 256 Fp3.zero
   let mut acc := Fp3.zero
-  for i in [start:start+4096] do
+  for i in [start:start+count] do
     let row := dag[i]!
     for (j,a) in (if row.isEmpty then [(i,1)] else row) do
       let t := weights[i]!.scaleInt a
@@ -148,7 +151,7 @@ def checkAdjoint (dir : System.FilePath) : IO Unit := do
   let stmt ← IO.FS.readBinFile (dir / "statement.bin")
   let p ← IO.FS.readBinFile (dir / "proof.bin")
   let some rs := checkSumcheck stmt p | throw (IO.userError "invalid sumcheck")
-  let bytes ← IO.FS.readBinFile (dir / "matcher.bin")
+  let bytes ← IO.FS.readBinFile (dir / "matcher.smsh")
   let some dag := Cone.decodeMatcher bytes | throw (IO.userError "invalid matcher")
   let mut fs := preAlpha stmt p
   for i in [:15] do
@@ -157,8 +160,11 @@ def checkAdjoint (dir : System.FilePath) : IO Unit := do
   let gamma := fpChallenge (sha256 (tag TAG_FS_LINEAR ++ fs ++ sha256 bytes))
   let weights := eqWeights rs
   let mut buf := zero32
-  for i in [:8] do
-    buf := sha256 (buf ++ foldedOperator dag weights gamma ((7-i)*4096))
+  let custom := stmt[Layout.S_ACTION]!.toNat ≥ ACT_PROP_AMM &&
+    stmt.extract Layout.S_POLICY (Layout.S_POLICY+32) != zero32
+  let count := if custom then SpliffVerifierAsm.customRows else SpliffVerifierAsm.rowsPerPart
+  for i in [:SPLIFF_M/count] do
+    buf := sha256 (buf ++ foldedOperator dag weights gamma (SPLIFF_M-(i+1)*count) count)
   let actual ← IO.FS.readBinFile (dir / "operator.bin")
   unless actual.extract 0 32 == buf && actual.extract 392 416 == gamma.encode do
     throw (IO.userError "guest operator or linear challenge mismatch")

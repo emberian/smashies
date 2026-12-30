@@ -37,19 +37,15 @@ public struct SmashdropMessageCardView: View {
                     .tagStyle(Obsidian.lime)
             }
 
-            HStack(spacing: 5) {
-                metricPill("BIN", "\(binarySize) B")
-                metricPill("NDEF", "\(ndefSize) B")
-                metricPill("URL", "\(urlLength) ch")
-            }
-
-            HStack {
-                Image(systemName: "checkmark.shield.fill")
-                    .foregroundStyle(Obsidian.mint)
-                Text("SHA-256 · \(integrityTagHex)")
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
-
+            switch payload {
+            case .cashDrop:
+                Text("Keep this link private. Anyone who has it can open the drop.").detailStyle()
+            case .stealthDelivery:
+                Text("Only the holder of the receiving address can open this delivery.").detailStyle()
+            case .stealthAddress:
+                Text("Share this address to receive a private delivery.").detailStyle()
+            case .agentCovenant, .miniSmashiePolicy:
+                Text("Share the Spending Rule for this bank.").detailStyle()
             }
         }
         .padding(12)
@@ -66,23 +62,11 @@ public struct SmashdropMessageCardView: View {
     private var iconName: String {
         switch payload {
         case .stealthAddress: return "person.badge.key.fill"
+        case .cashDrop: return "gift.fill"
         case .stealthDelivery: return "envelope.badge.shield.half.filled"
         case .agentCovenant: return "lock.shield.fill"
         case .miniSmashiePolicy: return "doc.badge.gearshape.fill"
         }
-    }
-
-    private func metricPill(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.caption2.weight(.bold))
-                .foregroundStyle(.secondary)
-            Text(value)
-                .font(.caption2.monospaced())
-        }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 3)
-        .background(.background.opacity(0.75), in: RoundedRectangle(cornerRadius: 6))
     }
 }
 
@@ -108,6 +92,8 @@ public struct DropClaimView: View {
         VStack(alignment: .leading, spacing: 12) {
             SmashdropMessageCardView(payload: payload)
             switch payload {
+            case .cashDrop:
+                Text("Open this Cash Drop in the Smashies wallet. Anyone with the link can open it.")
             case .stealthDelivery(_, let memo):
                 if memo != nil {
                     TextField("Inbox context (128 bytes, hex)", text: $context, axis: .vertical)
@@ -175,6 +161,7 @@ private struct DropFile: Transferable {
 @available(iOS 17.4, macOS 14, *)
 struct ShareDrop: View {
     let payload: SmashdropPayload
+    @State private var copied = false
     var body: some View {
         SmashdropMessageCardView(payload: payload)
         HStack {
@@ -185,6 +172,18 @@ struct ShareDrop: View {
                 Label("Send file", systemImage: "doc")
             }
         }.buttonStyle(GlazeButton(filled: false))
+        Button(copied ? "Copied" : "Copy link", systemImage: copied ? "checkmark" : "doc.on.doc") {
+            let link = SmashdropCodec.encodeURL(payload).absoluteString
+            #if os(iOS)
+            UIPasteboard.general.setItems([["public.utf8-plain-text": link]],
+                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+            #elseif os(macOS)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(link, forType: .string)
+            #endif
+            copied = true
+        }.buttonStyle(GlazeButton(filled: false))
+        .onChange(of: payload) { copied = false }
     }
 }
 
@@ -223,9 +222,13 @@ struct ReceiveDrop: View {
                 }
             if let payload {
                 switch payload {
-                case .stealthDelivery(_, let memo):
+                case .stealthDelivery, .cashDrop:
                     SmashdropMessageCardView(payload: payload)
-                    if memo != nil {
+                    if case let .cashDrop(asset, amount, _, _) = payload {
+                        Reading("Offered", store.masked(asset.format(amount)))
+                        Text("Credit requires a matching bank in this sandbox.").detailStyle()
+                    }
+                    if case .stealthDelivery(_, .some) = payload {
                         Field(title: "Inbox context · Optional hex override", text: $context, numeric: false)
                     }
                     Button(busy ? "Opening…" : "Tap to Crack Open") {
@@ -247,9 +250,12 @@ struct ReceiveDrop: View {
             }
             if !status.isEmpty { Text(store.hideBalances ? "Delivery opened" : status).textSelection(.enabled) }
             if !error.isEmpty { Text(error).foregroundStyle(Obsidian.coral) }
-            Text(
-                "Open a delivery where you created the address. Messages uses a separate identity. A local claim does not confirm settlement."
-            ).detailStyle()
+            if case .cashDrop = payload {
+                Text("This sandbox checks its own ledger before crediting a drop.").detailStyle()
+            } else {
+                Text("Open direct deliveries where you created the address. Messages uses a separate identity.")
+                    .detailStyle()
+            }
         }.interactiveDismissDisabled(busy)
         MineralCard {
             Label("Receive privately", systemImage: "person.badge.key.fill").font(.headline)

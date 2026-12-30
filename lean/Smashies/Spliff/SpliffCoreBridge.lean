@@ -407,14 +407,14 @@ def PrivateChecks (s : SpliffStatement) (w : Witness) : Prop :=
     else if s.action == ACT_PROP_AMM || s.action == ACT_CROSS_MINI_PROP then 256 else 0) ∧ w.context.size = contextLength s.action w.context.size ∧
   [w.terms.allow,w.terms.alternative,w.terms.inbox].all (·.size == 32) ∧
   w.pool.size = 64 ∧ w.opening.size = 32 ∧ [w.sold,w.received,w.earliest].all (· < 2^64) ∧
-  w.left.valid w.domain s.anchor w.covenants.1 ∧ w.right.valid w.domain s.anchor w.covenants.2 ∧
+  w.left.valid (w.leftDomain s) s.anchor w.covenants.1 ∧ w.right.valid w.domain s.anchor w.covenants.2 ∧
   w.out0.valid ∧ w.out1.valid ∧ w.predicate s
 
 def LayoutChecks (s : SpliffStatement) (sc : ScheduleSpec) (W : Nat → Array Int) (w : Witness) : Prop :=
   MessageAt s sc W .domain (frame #[w.pool,w.context]) ∧
-  MessageAt s sc W .nf0 (spendMessage w.domain w.left) ∧
+  MessageAt s sc W .nf0 (spendMessage (w.leftDomain s) w.left) ∧
   MessageAt s sc W .nf1 (spendMessage w.domain w.right) ∧
-  MessageAt s sc W .cm0 (outputMessage w.domain w.out0) ∧
+  MessageAt s sc W .cm0 (outputMessage (w.out0Domain s) w.out0) ∧
   MessageAt s sc W .cm1 (outputMessage w.domain w.out1)
 
 theorem checked_action_of_columns (s : SpliffStatement) (sc : ScheduleSpec)

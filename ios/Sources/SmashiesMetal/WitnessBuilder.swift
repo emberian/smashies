@@ -101,6 +101,12 @@ package struct WitnessBuilder: Sendable {
 
         fileprivate var bytes: Data { Data([asset]) + H.le64(value) + owner + salt }
 
+        /// Reuse only the owner and asset. Each return gets fresh note randomness.
+        fileprivate func recursiveReturn(_ amount: UInt64) -> Coin? {
+            guard rule?.recursiveChange == true else { return nil }
+            return Coin(asset, amount, key: key, rule: rule)
+        }
+
         package func commitment(_ domain: Data) -> Data {
             H.noteCommit(domain: domain, asset: asset, value: value, pk: owner, salt: salt)
         }
@@ -122,6 +128,7 @@ package struct WitnessBuilder: Sendable {
         package let statement: SpliffStatement
         package let witness, context: Data
         package let outputs: [Coin]
+        package let spentNullifiers: [Data]
         package var name: String { ActionSpec.forAction(statement.action)?.name ?? "Unknown" }
     }
 
@@ -155,7 +162,8 @@ package struct WitnessBuilder: Sendable {
             try requireProof(n.key.count == 32 && n.salt.count == 32 && n.rule?.isValid != false, "note data")
         }
         var witness = pool
-        func spend(_ input: Input) throws -> Data {
+        let domains = Witness.noteDomains(pool: pool, context: context, action: action, asset: asset, branch: branch)
+        func spend(_ input: Input, domain: Data) throws -> Data {
             let n = input.coin
             let dummy = n.value == 0
             try requireProof(dummy || Int(input.index) < tree.count, "missing leaf")
@@ -163,21 +171,22 @@ package struct WitnessBuilder: Sendable {
             witness += dummy ? Data(count: C.treeDepth * 128) : tree.path(Int(input.index), siblingsOnly: false)
             return H.nullifier(domain: domain, sk: n.key, cm: n.commitment(domain), index: input.index, dummy: dummy)
         }
-        let nf0 = try spend(left)
-        let nf1 = try spend(right)
+        let nf0 = try spend(left, domain: domains.left)
+        let nf1 = try spend(right, domain: domains.pool)
         witness += first.bytes + second.bytes + terms + opening
         witness += Self.words(sold, received, earliest) + context + tail
         witness += Covenant.encodeSuffix(left: left.coin.rule, right: right.coin.rule)
         let s = SpliffStatement(action: action, asset: asset, branch: branch,
             domain: H.sha256(pool, context), anchor: tree.root, nf0: nf0, nf1: nf1,
-            cm0: first.commitment(domain), cm1: second.commitment(domain), terms: policy,
+            cm0: first.commitment(domains.out0), cm1: second.commitment(domains.pool), terms: policy,
             amountIn: amountIn, amountOut: amountOut, priceE6: price, confE6: conf, slot: slot,
             remaining: 0, nextSlot: 0)
         try requireProof([left.coin.rule, right.coin.rule].compactMap { $0 }.count
             <= spec.covenantBudget(s, contextBytes: context.count), "covenant capacity")
         _ = try SpliffStatement.decode(s.encode())
         _ = try Witness(witness).schedule(s)
-        return Request(statement: s, witness: witness, context: context, outputs: [first, second])
+        return Request(statement: s, witness: witness, context: context, outputs: [first, second],
+                       spentNullifiers: (left.coin.value == 0 ? [] : [nf0]) + (right.coin.value == 0 ? [] : [nf1]))
     }
 
     package func deposit(_ coin: Coin, wallet: Data) throws -> Request {
@@ -188,17 +197,23 @@ package struct WitnessBuilder: Sendable {
     package func transfer(_ input: Input, other: Input? = nil, to output: Coin) throws -> Request {
         let total = try Self.add(input.coin.value, other?.coin.value ?? 0)
         try requireProof(output.value > 0 && output.value <= total, "transfer amount")
+        let balance = total - output.value
+        let change = input.coin.recursiveReturn(balance) ?? other?.coin.recursiveReturn(balance)
         return try build(C.actShieldTransfer, asset: input.coin.asset, left: input, right: other ?? .dummy(),
-                         first: output, second: Coin(input.coin.asset, total - output.value))
+                         first: output, second: change ?? Coin(input.coin.asset, balance))
     }
 
-    package func withdraw(_ input: Input, amount: UInt64, context: Data) throws -> Request {
+    package func withdraw(_ input: Input, other: Input? = nil, amount: UInt64, context: Data) throws -> Request {
         let n = input.coin
-        try requireProof(amount > 0 && amount <= n.value, "withdrawal amount")
+        let total = try Self.add(n.value, other?.coin.value ?? 0)
+        try requireProof(amount > 0 && amount <= total, "withdrawal amount")
         if context.count == 72 {
             try requireProof(context.field(0) != context.field(32) && context.word(64) <= amount, "paymaster")
         }
-        return try build(C.actShieldWithdraw, asset: n.asset, left: input, first: Coin(n.asset, n.value - amount),
+        let balance = total - amount
+        let change = n.recursiveReturn(balance) ?? other?.coin.recursiveReturn(balance)
+        return try build(C.actShieldWithdraw, asset: n.asset, left: input, right: other ?? .dummy(),
+                         first: Coin(n.asset, change == nil ? balance : 0), second: change ?? Coin(0, 0),
                          amountOut: amount, context: context)
     }
 }
@@ -317,7 +332,7 @@ extension WitnessBuilder {
         let next = try book.exchanged(n.asset, sold, out)
         let request = try build(C.actFillOrder, asset: n.asset, branch: sold < n.value ? 128 : (alternate ? 1 : 0),
             left: input, first: Coin(1 - n.asset, out, key: order.inboxKey),
-            second: Coin(n.asset, n.value - sold, key: n.key), sold: sold, received: out,
+            second: n.recursiveReturn(n.value - sold) ?? Coin(n.asset, n.value - sold, key: n.key), sold: sold, received: out,
             earliest: order.earliest, terms: order.policy.encode(), opening: order.opening, policy: order.digest,
             context: order.snapshot(n, domain) + book.transition(next, vault: vault), tail: Self.words(book.x, book.y))
         return (request, next)

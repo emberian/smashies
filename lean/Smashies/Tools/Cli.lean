@@ -24,7 +24,7 @@ def usage := "smashies-cli
   inbox-seal DELIVERY_KEY CONTEXT128 MEMO20 ENVELOPE48
   inbox-open DELIVERY_KEY CONTEXT128 ENVELOPE48 MEMO20
   emit-spliff-artifacts DIR
-  verify-cone FILE.bin
+  verify-smsh FILE.smsh
   bench-block
   Prop actions include prop-mint, prop-fill and prop-redeem.
   fixture-spliff DIR [ACTION [PREIMAGE_HEX ANCHOR_HEX PRICE_E6 CONF_E6 SLOT]]
@@ -265,9 +265,9 @@ private def command (args : List String) : IO Unit := do
   match args with
   | [] | ["--help"] | ["help"] => IO.println usage
   | ["bench-block"] => benchBlock
-  | ["verify-cone",file] =>
+  | ["verify-smsh",file] =>
     let b ← IO.FS.readBinFile file
-    let some dag := Cone.decodeMatcher b | fail "invalid cone header, row layout, term or norm"
+    let some dag := Cone.decodeMatcher b | fail "invalid program header, row layout, term or norm"
     IO.println s!"rows={dag.size} terms={Cone.edgeCount dag} sha256={Sha256.hex (sha256 b)}"
   | ["emit-spliff-artifacts",dir] => Spliff.emitArtifacts dir
   | ["keygen",dest] => writeNew dest (← IO.getRandomBytes 32)

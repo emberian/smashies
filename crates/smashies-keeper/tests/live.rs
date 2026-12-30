@@ -193,7 +193,7 @@ fn funded(run: &Run) -> (Bank, Route, Relay) {
     );
     run.cli(&["emit-spliff-artifacts", "."]);
     let vk = shared(&mut vm, program, p, 1, run.read("spliff_vk.bin"));
-    let cone = shared(&mut vm, program, p, 2, run.read("spliff_cone.bin"));
+    let smsh = shared(&mut vm, program, p, 2, run.read("kernel.smsh"));
     let scratch = Keypair::new();
     let route = Route {
         program: Key(program),
@@ -201,7 +201,7 @@ fn funded(run: &Run) -> (Bank, Route, Relay) {
         vault: Key(v),
         scratch: Key(scratch.pubkey()),
         vk,
-        cone,
+        smsh,
         signing_receipt: None,
         pyth: None,
         venue: cash.remove(0),

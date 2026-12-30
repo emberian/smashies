@@ -183,7 +183,7 @@ public final class SoftwareEnclaveBackend: EnclaveKeyAgreementBackend, @unchecke
 }
 
 /// Biometric Secure Enclave Vault for wrapping Smashies root keys and minting isolated
-/// withdrawal-disabled `COV1` agent covenants without ever exposing root spend authority.
+/// withdrawal-disabled Agent Grants without ever exposing root spend authority.
 public final class SecureEnclaveVault: Sendable {
     public let backend: any EnclaveKeyAgreementBackend
 
@@ -310,7 +310,7 @@ public final class SecureEnclaveVault: Sendable {
         }
     }
 
-    /// Mints an isolated, withdrawal-disabled `COV1` agent covenant grant.
+    /// Mints an isolated, withdrawal-disabled Agent Grant.
     /// Uses a domain-separated delegated agent subkey derived from `(masterSeed, agentIndex)` so:
     ///   1. The root master seed is NEVER exposed to the offline agent.
     ///   2. `ACT_SHIELD_WITHDRAW` (action 3) is permanently blocked at both the minter and covenant spec layers.

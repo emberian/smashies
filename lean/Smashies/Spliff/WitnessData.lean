@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-import Smashies.Protocol.Covenant
+import Smashies.Protocol.CovenantSpec
 import Smashies.Protocol.PropAmm
 import Smashies.Protocol.PerpWire
 
@@ -87,6 +87,24 @@ structure Witness where
 /-- Stable note/nullifier domain across transfers. The statement additionally
     binds the public action context (program id and vault key form pool). -/
 def Witness.domain (w : Witness) := sha256 w.pool
+
+/-- Asset 7 shares of an explicitly pinned venue use a separate note
+domain for each program, vault and venue key. The default (zero digest)
+keeps the original domain. Only LP mint output 0 and burn input 0 use
+this domain. Ordinary transfers cannot relabel an explicitly scoped LP. -/
+def shareDomain (pool context : ByteArray) : ByteArray :=
+  if context.extract 120 152 == zero32 then sha256 pool
+  else sha256 (pool ++ context.extract 0 32)
+
+def Witness.leftDomain (w : Witness) (s : SpliffStatement) : ByteArray :=
+  if s.action == ACT_PROP_AMM && s.branch == 0 && s.asset == ASSET_PROP_LP then
+    shareDomain w.pool w.context
+  else w.domain
+
+def Witness.out0Domain (w : Witness) (s : SpliffStatement) : ByteArray :=
+  if s.action == ACT_PROP_AMM && s.branch == 0 && s.asset == ASSET_MINT_A then
+    shareDomain w.pool w.context
+  else w.domain
 
 def lotMessage (salt : ByteArray) (a b : Nat) :=
   frame #[tag TAG_CROSS_LOT,le a 8,le b 8,salt]

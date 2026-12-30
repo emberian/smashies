@@ -28,17 +28,21 @@ def blockKey := deriveKey "A_blk" SPLIFF_BLK_RINGS
 def leafKey := deriveKey "A_leaf" SPLIFF_LEAF_RINGS
 def vkBytes := encodePLS blockKey ++ encodePLS leafKey
 
-/-- Registered cones share the guest's immutable row offset table. Check
-each arity before reading any terms, including the last row. -/
+/-- Decode exactly the bytes accepted by the batched page validator.
+    Check each boundary against the sequential cursor before consuming terms. -/
 def Cone.decodeMatcher (b : ByteArray) : Option Cone.Dag := do
-  guard (b.extract 0 8 == "CONE".toUTF8 ++ le 1 2 ++ le SPLIFF_M 2)
-  let mut off := 8
+  let mut off := Cone.tableEnd SPLIFF_M
+  guard (b.size ≥ off + SPLIFF_M && b.size ≤ off + SPLIFF_M*(1+3*SPLIFF_MAX_CONE_L1))
+  guard (b.extract 0 8 == Cone.header SPLIFF_M && getLE b 8 4 == off)
   let mut out := Array.emptyWithCapacity SPLIFF_M
-  for template in Cone.dag do
-    guard (off + 1 + 3*template.length ≤ b.size && b[off]!.toNat == template.length)
+  for i in [:SPLIFF_M] do
+    guard (off < b.size)
+    let n := b[off]!.toNat
+    let stop := off + 1 + 3*n
+    guard (n ≤ SPLIFF_MAX_CONE_L1 && stop ≤ b.size && getLE b (12+4*i) 4 == stop)
     off := off+1
     let mut terms := []
-    for _ in [:template.length] do
+    for _ in [:n] do
       let c := b[off+2]!.toNat
       let a := if c < 128 then Int.ofNat c else Int.ofNat c - 256
       terms := (getLE b off 2,a) :: terms
@@ -53,7 +57,7 @@ def emitArtifacts (dir : System.FilePath) : IO Unit := do
   unless Cone.wellScoped Cone.dag do throw (IO.userError "malformed cone")
   IO.FS.createDirAll dir
   IO.println s!"rows={Cone.dag.size} signed terms={Cone.edgeCount Cone.dag} identity rows={(Cone.dag.filter List.isEmpty).size}"
-  for (name,blob) in [("spliff_cone.bin",Cone.encode Cone.dag),("spliff_vk.bin",vkBytes)] do
+  for (name,blob) in [("kernel.smsh",Cone.encode Cone.dag),("spliff_vk.bin",vkBytes)] do
     IO.FS.writeBinFile (dir / name) blob
     IO.println s!"{name} bytes={blob.size} sha256={Sha256.hex (sha256 blob)}"
 

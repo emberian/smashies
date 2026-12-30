@@ -209,8 +209,19 @@ try {
   await click('redeem');await see('claimResult','redeemed');await shot('05-venues');
   await see('impactResult','Window split = single');
   const ref=await download('defaultCone');
+  assert.equal(ref.name,'reference.smsh');
   await el('coneFile').setInputFiles(input(ref));await click('pinCone');await see('pinStatus','Pinned SHA-256');
   assert.equal((await download('configSave')).buffer.length,56);
+  const curve=join(screenshots,'prop-curve.smsh');
+  const compiled=execFileSync(join(dir,'../lean/.lake/build/bin/smashc'),
+    ['compile','prop-curve','-o',curve],{encoding:'utf8'});
+  assert.notEqual((await readFile(curve)).length,ref.buffer.length);
+  await el('coneFile').setInputFiles(curve);
+  assert(await el('configSave').isDisabled());
+  await click('pinCone');await see('pinStatus','Pinned SHA-256');
+  const config=(await download('configSave')).buffer;
+  assert.equal(config.length,56);
+  assert(compiled.includes('sha256='+config.subarray(24).toString('hex')));
   await el('peak').fill('12000');await see('riskResult','refused');await shot('09-prop');
   await tab('perps');
   await page.locator('[data-side="hedged"]').click();await click('openPerp');

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import SmashiesCore
+import SmashiesMetal
 import SwiftUI
 
 #if canImport(UIKit)
@@ -16,7 +17,8 @@ final class WalletFlow: ObservableObject {
         case withdraw(UUID?)
         case receive(URL?)
         case swap(UUID)
-        case position, diagnostics, theater
+        case perps, position, diagnostics, theater, browserApproval
+        case grant(BrowserOrigin)
     }
 
     struct Performance {
@@ -34,6 +36,10 @@ final class WalletFlow: ObservableObject {
     @Published private(set) var show: Performance?
     private var incoming: URL?
 
+    init(showPerps: Bool = false) {
+        if showPerps { drawer = .perps }
+    }
+
     func receive(_ url: URL) {
         if show != nil { incoming = url } else { drawer = .receive(url) }
     }
@@ -44,6 +50,8 @@ final class WalletFlow: ObservableObject {
         if let incoming {
             self.incoming = nil
             drawer = .receive(incoming)
+        } else if case .browserApproval = drawer {
+            drawer = nil
         } else if case .theater = drawer {
             drawer = nil
         } else if !retry {
@@ -79,7 +87,11 @@ final class WalletFlow: ObservableObject {
                 show?.finished = true
             } catch {
                 show?.phase = .rejected(.now)
-                show?.refusal = error.localizedDescription
+                if case ProverError.invalid("covenant") = error {
+                    show?.refusal = "The Spending Rule does not allow this transaction."
+                } else {
+                    show?.refusal = error.localizedDescription
+                }
                 #if canImport(UIKit)
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
                 #endif
@@ -156,7 +168,7 @@ struct SmashTheaterOverlay: View {
                         }
                     }
                 }
-                .frame(height: 252)
+                .frame(height: show.finished && show.payload != nil ? 130 : 252)
                 .animation(.spring(duration: 0.65), value: show.finished)
                 if let error = show.refusal {
                     Label(show.collar ? "Collar refused" : "Action stopped", systemImage: "lock.fill")
@@ -187,7 +199,7 @@ struct SmashTheaterOverlay: View {
 
     private func receiptTitle(_ result: SmashOutcome) -> String {
         if case .agentCovenant = show.payload { return "Agent bank sealed" }
-        if case .stealthDelivery = show.payload { return "Drop forged" }
+        if result.dropPayload != nil { return "Drop forged" }
         if result.shard.actionCode == SpliffConstants.actPerpSettle,
             result.forgedNotes.contains(where: { $0.asset == .perpPos })
         {
@@ -200,31 +212,25 @@ struct SmashTheaterOverlay: View {
     private func receipt(_ result: SmashOutcome) -> some View {
         let shard = result.shard
         Text(receiptTitle(result)).font(.title2.bold()).multilineTextAlignment(.center)
-        Text(
-            "\(SpliffConstants.wireSize.formatted()) B · \(shard.usedGPU ? "Metal" : "CPU") · \(String(format: "%.1f", shard.proveMs)) ms · \(shard.packetCount) pkts"
-        )
-        .tagStyle()
-        if !shard.burnedNullifierHex.isEmpty && shard.actionCode != SpliffConstants.actShieldDeposit {
-            Text("nf burned · \(shard.burnedNullifierHex.prefix(16))…").font(.caption.monospaced())
-        }
+        Text("Verified · \(shard.usedGPU ? "Metal" : "CPU") · \(Int(shard.proveMs.rounded())) ms").tagStyle()
         if show.finished {
-            if case .stealthDelivery = result.dropPayload {
+            if result.dropPayload != nil {
                 Reading("In this drop", store.masked(shard.asset.amount(shard.rawValue)), color: shard.asset.glaze)
-            }
-            ForEach(result.forgedNotes) { note in
-                let label = result.dropPayload == nil ? "Leaf" : "Change"
-                Reading(
-                    "\(label) #\(note.leafIndex)", store.masked(note.formattedAmount), color: store.glaze(for: note)
-                )
             }
             if let payload = show.payload {
                 ShareDrop(payload: payload)
-                if case .stealthDelivery = payload {
+                if case .cashDrop = payload {
                     Button("Crack on this device") {
                         flow.receive(SmashdropCodec.queryURL(payload))
                         flow.finish()
                     }
                 }
+            }
+            ForEach(result.forgedNotes) { note in
+                let label = result.dropPayload == nil ? "Bank" : "Change"
+                Reading(
+                    "\(label) #\(note.leafIndex)", store.masked(note.formattedAmount), color: store.glaze(for: note)
+                )
             }
             if let receipt = result.relayReceiptId {
                 Reading("Relay receipt", receipt)

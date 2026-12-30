@@ -16,7 +16,7 @@ cli=./lean/.lake/build/bin/smashies-cli
 run=$(mktemp -d)
 "$cli" --help
 "$cli" emit-spliff-artifacts "$run"
-shasum -a 256 "$run/spliff_vk.bin" "$run/spliff_cone.bin"
+shasum -a 256 "$run/spliff_vk.bin" "$run/kernel.smsh"
 "$cli" fixture-spliff "$run/limit" limit
 "$cli" verify-spliff "$run/limit/statement.bin" "$run/limit/proof.bin"
 "$cli" prove-spliff "$run/limit/witness.bin" "$run/limit/statement.bin" "$run/fresh.bin"
@@ -69,7 +69,7 @@ Expect `eligible branch=0 index=193 remaining=0 next_slot=0`. The CLI tries `Ter
 | `.smashrelay` | Proof relayer | JSON with exactly `version` (1), `statement` (576 hex characters) and `proof` (65,856 hex characters). No witness, seed, opening or policy table field. Supply account routing separately. |
 | Local CLI `.minismash` | Local rehearsal | Plaintext policy, salt, opening and commitment. Keep this file private. The [encrypted delegation file](TEE_ATTESTATION.md) wraps the same JSON for one verified keeper. |
 | `witness.bin` | Local prover only | Input notes, owner secrets, paths, output notes, policy, private amounts, context and the old reserve pair for fills. Never upload as a proof. |
-| `spliff_cone.bin`, `spliff_vk.bin` | Anyone checking or preparing parameter pages | Deterministic public artifacts. Check [byte counts and digests](WIRE_SPEC.md#key-and-cone-artifacts). |
+| `kernel.smsh`, `spliff_vk.bin` | Anyone checking or preparing parameter pages | Deterministic public artifacts. Check [byte counts and digests](WIRE_SPEC.md#key-and-cone-artifacts). |
 
 The CLI derives `opening = H(0x31 ‖ walletKey ‖ salt ‖ H(Terms.encode))` from 32-byte key and salt values. `export-minismash` checks this derivation. The CLI relay decoder requires lowercase hexadecimal and rejects unexpected JSON fields.
 
@@ -107,7 +107,7 @@ For an A-side DCA that fills to completion, [ChainedProtocolLife](../../lean/Sma
 
 ## From a file to settlement
 
-The uploader derives the program addresses and supplies rent. Prepare sealed key and cone pages once for the selected deployment. Check their hashes against the compiled references. Create a 42,664-byte program-owned scratch account (about 0.2978 SOL refundable at the model rate) with a fresh signer. Send eleven consecutive proof writes and seal. The scratch key signs creation and the first write. Begin `VerifyStage1` with the statement. Check the receipt after each of eight 4,096-row continuations. At status 1, send four `VerifyStage2` calls and check that the completed row count advances through 1, 3, 5 and 7. Status 2 is the guest’s research receipt state. The single-payer Limit plan uses 27 signed v1 transactions after shared setup, 48,495 bytes in total. Its largest packet occupies 4,023 of 4,096 bytes.
+The uploader derives the program addresses and supplies rent. Prepare sealed key and cone pages once for the selected deployment. Check their hashes against the compiled references. Create a 42,664-byte program-owned scratch account (about 0.2978 SOL refundable at the model rate) with a fresh signer. Send eleven consecutive proof writes and seal. The scratch key signs creation and the first write. Begin `VerifyStage1` with the statement. Check the receipt after each continuation. The kernel takes eight calls of 4,096 rows each. Custom matchers take 32 calls of 1,024 rows each. At status 1, send four `VerifyStage2` calls and check that the completed row count advances through 1, 3, 5 and 7. Status 2 is the guest’s research receipt state. The single-payer Limit plan uses 27 signed v1 transactions after shared setup, 48,495 bytes in total. Its largest packet occupies 4,023 of 4,096 bytes.
 
 Use [the account lists and packet sizes](WIRE_SPEC.md#instructions) to build the corresponding settlement instruction. The browser’s unsigned templates reserve signature space. Sign only after independently checking the program, payer, PDAs, accounts, recent blockhash and full payload. Reconcile the transaction result, nullifier records or shard roots, leaf count, output commitments and any reserve changes. Close abandoned scratch using the uploader, including the linked receipt when required. Earlier successful page transactions remain committed if a later call fails.
 
@@ -174,6 +174,29 @@ Check maker eligibility, minimum output and inbox against the same trade as the 
 
 **Partition.** The first mint registers the market key, strike and maturity. The guest fixes collateral to A for all issues and redemptions. Mint before maturity locks collateral and issues matching YES and NO. At or after maturity, redemption checks the live observation. Resolve YES when the entire confidence interval is at or above strike, NO when it is strictly below. Defer when the interval straddles the strike. The winner persists. Only the winning asset is burned for equal collateral in the redemption witness. Two contingent units issued against one collateral unit never imply two guaranteed redemptions.
 
+## Compile a venue guard
+
+Build [smashc](../../lean/Smashies/Tools/Smashc.lean) from the repository root. Use the separately reviewed SHA-256 of the exact bytes you intend to install as the pin. Without a pin, `verify` validates the structure and prints the digest.
+
+```sh
+(cd lean && lake build smashc)
+compiler=./lean/.lake/build/bin/smashc
+"$compiler" list
+"$compiler" compile prop-curve -o target/quote.smsh
+"$compiler" verify target/quote.smsh --sha256 b49024d7a4ab32bb93587bbcc1e25c2b7d7355ee3f599c7f8dfe818bd1edfe9b
+```
+
+The [source](../../lean/Smashies/Lang/SmashLang.lean) gives the exact inputs and assertions. For the three guards, supply these unsigned 64-bit words in order, least significant bit first. Arithmetic additions in financial comparisons reject overflow.
+
+| Target | Inputs and condition |
+|---|---|
+| `kernel` | Full settlement template with the [kernel input schedule](WIRE_SPEC.md#key-and-cone-artifacts). |
+| `prop-curve` | Quantity, knot, quote, floor, ceiling, peak NAV, current NAV, allowed drop, x, y, four table words. Bit x + 16y of the private table selects a bonus of min(quantity, knot). Quote must equal quantity plus bonus, lie in the inclusive band and respect the NAV floor. Both coordinates must be below 16. |
+| `dark-batch-auction` | Price, mark, radius, two ask (limit, quantity) pairs and two bid pairs. At a positive price within mark ± radius, the total qualifying supply must cover positive qualifying demand. |
+| `risk-cone-margin` | Equity, maintenance, long and short stress amounts for X, then long and short for Y. For each of four joint directions, equity plus gains must cover maintenance plus losses. |
+
+The file is public. The publisher must bind each input to the intended market state and arrange witness generation. The stock settlement prover uses the kernel schedule. The three example guards are standalone relations. A successful seal or a Stage 1 diagnostic alone cannot establish the truth of a private quote.
+
 ## Operating a leased or programmable venue
 
 Follow the [market examples](MARKETS_AND_PRIVATE_SYNC.md) and [settlement layouts](WIRE_SPEC.md#settlement-payloads-and-account-order). Pin the registered market key and predecessor digest before proving. Read a fresh Pyth observation, check its age and confirm that the lease or flow window still matches before submission. The public observation must accompany priced covenant spends even on otherwise unpriced routes.
@@ -181,7 +204,7 @@ Follow the [market examples](MARKETS_AND_PRIVATE_SYNC.md) and [settlement layout
 - To use public aggregates, call [`IX_INIT_SERVERLESS_PERP = 34`](WIRE_SPEC.md#public-perpetual-markets) with a fresh 128-byte `SPLFPRP1` signer before the first deposit. Read mode 1 at offset 72. Use [`Aggregates::decode`](../../crates/smashies-keeper/src/settlement.rs) to check the market commitment against the six words at 80 and a zero salt. Append the 48 successor bytes to each ordinary 17–20 payload. Confirm both cash bounds and the new slot. A 72-byte salted market needs a private opening and takes no suffix.
 - For a live perp close or heartbeat, obtain beneficiary authorization on the zero-valued input. For expiry require slot strictly greater than maturity. Recheck the committed position and pay the bound beneficiary. Opening availability is essential even after expiry.
 - On a PropVault fill, advance only the relevant directional accumulator and keep the peak for the full share epoch. Rebase that peak on supply changes. If another fill wins the same state, fetch the new opening and recompute the quote.
-- For a custom matcher, compare `smashies-cli verify-cone matcher.cone` with the registered digest and the sealed page before starting Stage 1. A structural check leaves the economics and completeness of the custom relation to review. Do not disclose a curve, covenant, position or reserve opening in relay files.
+- For a custom matcher, compare `smashc verify matcher.smsh --sha256 HEX` with the registered digest and the sealed page before starting Stage 1. A structural check leaves the economics and completeness of the custom relation to review. Do not disclose a curve, covenant, position or reserve opening in relay files.
 
 ## Blind keepers
 
@@ -198,7 +221,7 @@ Suppose a delegated program can evaluate the predicate for arbitrary hypothetica
 1. **Local proving.** Follow the same uniform public Pyth stream regardless of private policy, evaluate privately and send a witness-free `.smashrelay` only on a qualifying observation. Keep the maker online. A relayer can observe timing, delay or withhold the transaction. Selective RPC polling may itself disclose the policy.
 2. **Maker-controlled remote proving.** Authenticate the maker’s own remote box or verify the identity, measurement, freshness and key binding of an attested SEV-SNP, Nitro or TDX keeper. The registered job path uses DiversifiedStealth delivery and authenticated encryption for one job. Withhold general spending, reserve and cancellation secrets. **[Assumed]** The host must protect the delegated material, erase it as intended and remain available. The current full witness format contains input secrets. Keep that file local until a restricted delegation design is established.
 
-**Custody boundary.** **[Mechanized]** `Coalgebra.compromised_tee_cannot_break_covenant_or_zero_rug` applies to proposals passing `delegatedAccept`. It checks the whole note against the cap and requires the action bit. Clear bit 3 to prohibit withdrawal. Keep unrestricted keys off the remote system. This model relies on authentic inputs and enforcement of the predicate. A keeper can still learn private data or fail to execute.
+**Custody boundary.** **[Mechanized]** `Coalgebra.compromised_tee_cannot_break_covenant_or_zero_rug` applies to proposals passing `delegatedAccept`. It requires the action bit and checks the cap on the whole input or, with bit 30, on the outflow after same-owner, same-asset change. Bit 31 forbids public payout. Clear bit 3 to prohibit withdrawal. Keep unrestricted keys off the remote system. This model relies on authentic inputs and enforcement of the predicate. A keeper can still learn private data or fail to execute.
 
 ## Base assets and fees
 

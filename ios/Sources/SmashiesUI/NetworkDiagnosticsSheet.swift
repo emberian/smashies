@@ -5,6 +5,7 @@ import SwiftUI
 @available(iOS 18, macOS 15, *)
 struct NetworkDiagnosticsSheet: View {
     @EnvironmentObject private var store: SmashiesWalletStore
+    @EnvironmentObject private var browser: BrowserSession
     @State private var transport = false
     @State private var resetting = false
     @State private var slot = ""
@@ -52,6 +53,7 @@ struct NetworkDiagnosticsSheet: View {
                     isPresented: $resetting, titleVisibility: .visible
                 ) {
                     Button("Reset sandbox", role: .destructive) {
+                        browser.reset()
                         store.resetSandboxVault()
                         slot = ""
                         confidence = ""

@@ -28,15 +28,11 @@ final class SmashiesCoreMetalTests: XCTestCase {
             .deletingLastPathComponent() // <repo>
     }
 
-    private static func smashiesCLIURL() -> URL {
-        repoRootURL().appendingPathComponent("lean/.lake/build/bin/smashies-cli")
-    }
-
     @discardableResult
-    private static func runCLI(_ args: [String]) throws -> String {
-        let cli = smashiesCLIURL()
+    private static func runCLI(_ args: [String], tool: String = "smashies-cli") throws -> String {
+        let cli = repoRootURL().appendingPathComponent("lean/.lake/build/bin/\(tool)")
         guard FileManager.default.isExecutableFile(atPath: cli.path) else {
-            throw XCTSkip("smashies-cli binary not built at \(cli.path)")
+            throw XCTSkip("\(tool) binary not built at \(cli.path)")
         }
         let proc = Process()
         proc.executableURL = cli
@@ -49,10 +45,27 @@ final class SmashiesCoreMetalTests: XCTestCase {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         let output = String(decoding: data, as: UTF8.self)
         guard proc.terminationStatus == 0 else {
-            XCTFail("smashies-cli \(args.joined(separator: " ")) failed (\(proc.terminationStatus)): \(output)")
+            XCTFail("\(tool) \(args.joined(separator: " ")) failed (\(proc.terminationStatus)): \(output)")
             return output
         }
         return output
+    }
+
+    @available(macOS 15, iOS 18, *)
+    func testIndexedPrograms() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".smsh")
+        defer { try? FileManager.default.removeItem(at: file) }
+        for name in ["kernel", "prop-curve", "dark-batch-auction", "risk-cone-margin"] {
+            let result = try Self.runCLI(["compile", name, "-o", file.path], tool: "smashc")
+            let bytes = try Data(contentsOf: file)
+            let digest = SmashiesCrypto.hexEncode(try SmshProgram.digest(bytes))
+            XCTAssertTrue(result.contains("sha256=" + digest), name)
+            for i in [0, 4, 6, 8, 12, 8 + SpliffConstants.spliffM * 4] {
+                var bad = bytes
+                bad[i] ^= 1
+                XCTAssertThrowsError(try SmshProgram.digest(bad))
+            }
+        }
     }
 
     // MARK: - 1. Metal Lazy-4 uint64 Arithmetic Edge Cases
@@ -368,6 +381,68 @@ final class SmashiesCoreMetalTests: XCTestCase {
 
     // MARK: - 5. Covenant.Spec, OfflineAgentMinter, SecureEnclaveVault, InboxMemo, .smashdrop, Perps
 
+    func testRecursiveChangeAndPreservedAssets() throws {
+        let flags = Covenant.recursiveChangeFlag | Covenant.assetPreservingFlag
+        func mint(_ mask: UInt32) throws -> DelegatedAgentGrant {
+            try OfflineAgentMinter.mintWithdrawalDisabledGrant(
+                delegatedSecretKey32: Data(repeating: 5, count: 32), maxSpendValue: 250,
+                minSlot: 1, maxSlot: 100, requestedActionMask: mask, maxConfBps: 100,
+                regimeLut: Data(repeating: 255, count: 32), covSalt: Data(repeating: 4, count: 32))
+        }
+        XCTAssertThrowsError(try mint(flags))
+        let mask = flags | 4 | (1 << 16)
+        let grant = try mint(mask)
+        let rule = try Covenant.Spec.decode(grant.spec.encode())
+        XCTAssertEqual(rule.allowedActionMask, mask)
+        XCTAssertEqual(rule.encode().count, 96)
+        func spend(_ change: UInt64, _ owner: Data? = nil, _ asset: UInt8 = 0,
+                   out: UInt64 = 0, balance: UInt64 = 10_000, action: UInt8 = 2) -> Bool {
+            rule.permitsSpend(action: action, inputAsset: 0, inputValue: balance, inputPk: grant.boundOwnerPk,
+                              out0Asset: 1, out1Asset: asset, out1Value: change, out1Pk: owner ?? grant.boundOwnerPk,
+                              amountOut: out, slot: 50, priceE6: 2_000_000, confE6: 100)
+        }
+        XCTAssertTrue(spend(9800))
+        XCTAssertTrue(spend(9750, action: 16))
+        XCTAssertFalse(spend(9749))
+        XCTAssertFalse(spend(9800, Data(count: 32)))
+        XCTAssertFalse(spend(9800, nil, 1))
+        XCTAssertFalse(spend(9800, out: 1))
+        XCTAssertFalse(spend(9800, action: 30))
+        XCTAssertTrue(spend(.max, balance: .max))
+        XCTAssertTrue(spend(0, balance: 250))
+    }
+
+    @available(iOS 18, macOS 15, *)
+    func testRecursiveTransferBuilder() throws {
+        typealias B = WitnessBuilder
+        let pool = Data(1...64), domain = SmashiesCrypto.sha256(pool)
+        let rule = try Covenant.Spec(maxSpendValue: 250, minSlot: 1, maxSlot: 100,
+            allowedActionMask: Covenant.recursiveChangeFlag | 4 | 8, maxConfBps: 100,
+            regimeLut: Data(repeating: 255, count: 32), covSalt: B.random())
+        let a = B.Coin(0, 10_000, rule: rule)
+        let b = B.Coin(0, 10_000, key: a.key, rule: rule)
+        let other = B.Coin(0, 10_000, rule: rule)
+        var tree = MerkleTree4.Sparse()
+        for coin in [a, b, other] { try tree.append(coin.commitment(domain)) }
+        let builder = try B(pool: pool, tree: tree, slot: 42, price: 2_000_000, conf: 100)
+        let left = B.Input(a, index: 0), right = B.Input(b, index: 1)
+        let change = try builder.transfer(left, to: B.Coin(0, 200)).outputs[1]
+        XCTAssertEqual(change.owner, a.owner)
+        XCTAssertNotEqual(change.salt, a.salt)
+        XCTAssertEqual(change.value, 9_800)
+        let next = try builder.transfer(B.Input(B.Coin(0, 0), index: 0), other: right, to: B.Coin(0, 250))
+        XCTAssertEqual(next.outputs[1].owner, b.owner)
+        let both = try builder.transfer(left, other: right, to: B.Coin(0, 500))
+        XCTAssertEqual(both.outputs[1].value, 19_500)
+        XCTAssertEqual(both.outputs[1].rule, rule)
+        XCTAssertThrowsError(try builder.transfer(left, other: right, to: B.Coin(0, 501)))
+        XCTAssertThrowsError(try builder.transfer(left, other: B.Input(other, index: 2), to: B.Coin(0, 500)))
+        let withdrawal = try builder.withdraw(left, amount: 250, context: B.random())
+        XCTAssertEqual(withdrawal.outputs[1].owner, a.owner)
+        XCTAssertEqual(withdrawal.outputs[1].value, 9_750)
+        XCTAssertThrowsError(try builder.withdraw(left, amount: 251, context: B.random()))
+    }
+
     func testCovenantSecureEnclaveSmashdropAndPerps() throws {
         // 5a. Secure Enclave Vault seal/unseal + tamper rejection + isolated agent key minting
         let backend = SoftwareEnclaveBackend()
@@ -437,8 +512,9 @@ final class SmashiesCoreMetalTests: XCTestCase {
         let rootPk = try vault.deriveRootOwnerPk(from: sealedBox, vaultId32: vaultId)
         XCTAssertNotEqual(grant.boundOwnerPk, rootPk)
 
-        // COV1 196-byte suffix round-trip
-        let (leftDec, rightDec) = try Covenant.decodeSuffix(grant.cov1Suffix)
+        XCTAssertEqual(grant.ruleSuffix.count, 196)
+        XCTAssertEqual(grant.ruleSuffix.prefix(4), Data("RULE".utf8))
+        let (leftDec, rightDec) = try Covenant.decodeSuffix(grant.ruleSuffix)
         XCTAssertEqual(leftDec, grant.spec)
         XCTAssertNil(rightDec)
 
@@ -658,7 +734,7 @@ final class SmashiesCoreMetalTests: XCTestCase {
             XCTFail("Unexpected payload variant")
         }
 
-        // 2. Mint withdrawal-disabled COV1 offline agent grant
+        // 2. Mint withdrawal-disabled RULE offline agent grant
         let grant = try vault.mintAgentCovenant(
             from: box,
             vaultId32: vaultId,

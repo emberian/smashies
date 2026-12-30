@@ -1,13 +1,42 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Smashies Native iOS & Apple Silicon Prototype
 
-Native Swift 6 + Apple Silicon Metal (`MSL 3.0+`) implementation of the Smashies post-quantum lattice primitives, 15-action `SPLF` prover and verifier, blind `EpochPIR + vPIR` sync, withdrawal-disabled `COV1` offline agent covenants, `.smashdrop` NFC/iMessage/AirDrop codec, Secure Enclave vault, and SwiftUI iOS 17.4+ interface.
+Native Swift 6 + Apple Silicon Metal (`MSL 3.0+`) implementation of the Smashies post-quantum lattice primitives, 15-action `SPLF` prover and verifier, blind `EpochPIR + vPIR` sync, offline Agent Grants with withdrawals disabled, `.smashdrop` NFC/iMessage/AirDrop codec, Secure Enclave vault, and SwiftUI iOS 17.4+ interface.
 
 The package mirrors the protocol values it uses from the Lean ABI, opening, layout and keeper definitions. The keeper binding tag is `0x3C`. P-256 is confined to local seed wrapping. Simulator and test software wrapping provides no Secure Enclave protection. See the [review notes](AppStore/APP_STORE_REVIEW_NOTES.md) for the hardware boundary.
 
-## Prove and verify
+## Using the sandbox
 
-The app targets iOS 17.4. Native proving uses Swift 6 `Int128` and `UInt128` on iOS 18 or macOS 15 and later. The Vault and Messages views use a public transfer example with fresh randomness. The packet preview uses example addresses and zero signature slots. No transaction is sent by tapping **Prove**.
+iOS 17.4 supports receiving and opening addressed drops. The full wallet and native proving use Swift 6 wide integers on iOS 18 or macOS 15 and later.
+
+- **Vault** starts with 25 wSOL and 2,500 USDC. Enter an amount to spend. The wallet uses an eligible preferred bank, the smallest covering bank, or a pair with the least change. It combines larger sets and prepares exact collateral before the final action. It saves the local change only after every proof succeeds.
+- **Send** creates a shareable Cash Drop by default. This is a bearer ticket. Anyone with the file or link can open it and read its memo. Share it privately. A separate wallet can save the ticket, but only a matching unspent commitment in the same sandbox can credit the amount. Use **Direct Stealth Link** to restrict opening to one recipient.
+- **Trade** compares both dark swap routes. Orders lock only the entered amount. Open the perps sandbox from Trade or Browser.
+- **Browser** opens `smashies://studio` offline. Use the address field for HTTPS, loopback HTTP on 127.0.0.1 or a search. Searches go to DuckDuckGo. Studio can open a local perp position, lock a private limit order, swap, transfer to a stealth address and check a .smsh program. The auction demo places an order without running a matching service. The program check validates structure and computes a fingerprint. It does not execute the submitted program.
+- **Agents** can bind an expiring spending cap to Studio or the current browser site. Trading presets exclude direct transfers unless explicitly enabled. A browser grant authorizes the wallet locally and is separate from a Collared Bank. A recursive Spending Rule on a Collared Bank limits each spend and keeps change collared. Browser grants count cumulative spending, including posted collateral, at the sandbox mark. Withdrawing through Browser is always disabled.
+
+## Browser API
+
+Call `await window.smashies.connect()` from the main page and accept the native prompt. Connections last for the wallet session and are scoped to scheme, host and port. Disconnect from Agents to remove a site's access and its grant. Token values are decimal strings in whole asset units. Use strings for exact input. The wallet also accepts ordinary numeric amounts.
+
+```js
+const wallet = window.smashies
+await wallet.connect()
+const {wSOL, USDC} = await wallet.getBalances()
+const {dropUrl} = await wallet.createStealthAddress()
+const receipt = await wallet.requestTransaction({kind: 'swap', asset: 'USDC', amount: '5'})
+```
+
+| Action | Additional fields |
+| --- | --- |
+| `swap` | Optional `usePropVault` and `minOut`. Omit the route for the higher available quote. |
+| `transfer` | `recipientAddress` as a stealth address link and optional `memoText`. Returns an encrypted delivery link. |
+| `perpOpen` | USDC collateral, optional `side` of long or short, `leverage` and `maxGain`. |
+| `miniOrder` | Minimum received `minOut` and optional `lowerPrice` and `upperPrice` in USDC per wSOL. |
+
+The final action returns its proof digest, measured prove and verify times, byte and packet counts, backend flag and approval mode. Additional preparation proofs have separate receipts in Vault. The wallet uses Metal where available and reports CPU fallback. All settlement here is local. No site receives note secrets.
+
+## Prove and verify
 
 ```swift
 import SmashiesMetal
@@ -28,11 +57,11 @@ Use `proveWithSeed` only for public compatibility tests. The Lean seed is SHA-25
 
 For a private keeper opening, create a `TeeQuoteVerifier` and send its `nonce`. Decode the [quote bundle](../docs/guide/TEE_ATTESTATION.md) as `TeeQuoteVerifier.Bundle` and call `delegateMinismash` with the trusted RPC, program, account, endpoint, image and TCB policy. It returns encrypted file bytes. This API never sends the opening to the RPC.
 
-- Set a session RPC URL and optional keeper base URL in **Vault → RPC and relay settings**. The client accepts HTTPS and loopback HTTP at `127.0.0.1`. **Check latest blockhash** reads the configured RPC. Relay publication is a separate explicit action. Direct HTTP reveals connection metadata to the keeper. The client has no built-in OHTTP gateway or keys.
-- `SolanaV1TransactionBuilder.packetPlan` validates a proof and builds 27 unsigned packets. Supply real account addresses and a bank quote for 42,664 bytes of refundable scratch (about 0.2978 SOL). See the [optional route fields](../docs/guide/WIRE_SPEC.md#optional-order-and-exit-instructions) for delegated cancellation, external fills and redemption tickets. `SolanaRpcClient.submit` refreshes blockhashes, hands each exact message and ordered signer list to the caller’s signer, then waits for confirmation. The callback reports confirmed steps. After an interruption, inspect the on-chain scratch and receipt state before resuming. The receiving RPC and validator must support these v1 packets.
+- Set a session RPC URL and optional keeper base URL in **Vault → RPC and relay settings**. The client accepts HTTPS and loopback HTTP at `127.0.0.1`. **Check latest blockhash** reads the configured RPC. When a relay is configured, verified public proofs are sent after the local change is saved. Direct HTTP reveals connection metadata to the keeper. The client has no built-in OHTTP gateway or keys.
+- The Solana packet planner validates a proof and builds 27 unsigned packets. Supply real account addresses and a bank quote for 42,664 bytes of refundable scratch (about 0.2978 SOL). See the [optional route fields](../docs/guide/WIRE_SPEC.md#optional-order-and-exit-instructions) for delegated cancellation, external fills and redemption tickets. `SolanaRpcClient.submit` refreshes blockhashes, hands each exact message and ordered signer list to the caller’s signer, then waits for confirmation. The callback reports confirmed steps. After an interruption, inspect the on-chain scratch and receipt state before resuming. The receiving RPC and validator must support the signed packet format.
 - A sponsored withdrawal binds the recipient token account, relayer token account and little-endian fee in the 72-byte context before proving. The quote in the app is illustrative. Wallet links use the adapter’s callback and encryption public key. The adapter owns session encryption and transaction signing.
 - `submitRelay` sends only version, statement and proof and checks the returned digest. Keeper acceptance is a publication receipt. `SolanaRpcClient.fetchShard` uses a separate finalized RPC and a pinned program, vault and optional account. It caches one public hint from `/pir/epoch`, sends a fresh query to `/pir/query` and checks the full 1,568-byte record at `first + index` locally. Set `gapShard` for an active gap window or `stateless` for a note page without a hint. See [wire costs](../docs/guide/MARKETS_AND_PRIVATE_SYNC.md#epochpir-and-local-verification).
-- Open a binary `.smashdrop` file, paste `smashies://drop?data=<base64url>` or use the existing `smashies://drop/v1/<base64url>` form. Messages cards use [Apple’s supported data URL format](https://developer.apple.com/documentation/messages/msmessage/url). Claiming validates recipient re-encryption and any memo before storing the encrypted frame. A memo requires the 128-byte context in hex. A successful claim opens local data and conveys no evidence of chain settlement. The app and Messages extension have separate device-only Keychain identities. Open replies in the same target that generated the receiving address.
+- Open a binary `.smashdrop` file or paste `smashies://drop?data=<base64url>`. Messages cards use [Apple’s supported data URL format](https://developer.apple.com/documentation/messages/msmessage/url). Direct deliveries validate recipient re-encryption and any memo. The app reconstructs the memo context for its own deliveries. A successful claim opens local data and conveys no evidence of chain settlement. The app and Messages extension have separate device-only Keychain identities. Open replies in the same target that generated the receiving address.
 
 ## Native Apple Metal (`MSL 3.0+`) Kernels
 
@@ -51,6 +80,7 @@ Unlike baseline WebGPU WGSL (which lacks native 64-bit integers and must emulate
 ### 1. Run Full Swift Release Suite + Live Apple Silicon Metal Benchmarks
 
 ```sh
+(cd lean && lake build smashies-cli smashc)
 cd ios
 swift test -c release
 ```

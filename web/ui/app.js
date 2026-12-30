@@ -402,14 +402,14 @@ bind('checkRelay',async()=>{
 bind('packets',()=>{
   const route={program:unhex(vault.program),vault:unhex(vault.address),order:unhex(last.order),
     venue:last.venue,newState:last.newState};
-  for (const k of ['payer','blockhash','scratch','receipt','cone','vk','nf0','nf1','feed']) route[k]=random(32);
+  for (const k of ['payer','blockhash','scratch','receipt','smsh','vk','nf0','nf1','feed']) route[k]=random(32);
   // Sample rent only. This offline preview never requests a bank quote.
   const scratchLamports=String(D.solanaRentExemptLamports(SCRATCH_LEN));
   const plan=packetPlan(last.statement,last.proof,{...route,scratchLamports});
   const file={unsigned:true,simulation:true,scratchLamports,order:last.order,escrow:last.escrow,
     routing:Object.fromEntries(Object.entries(route).map(([k,v])=>[k,hex(v)]))};
   for (const [k,packet] of Object.entries(plan)) file[k]=Array.isArray(packet)?packet.map(b64):b64(packet);
-  download('local-v1-packets.json',file);
+  download('local-packets.json',file);
 });
 
 function updateQuote() {
@@ -497,7 +497,7 @@ bind('makeDrop',async()=>{
   const input=new Uint8Array(await file.arrayBuffer());
   const payload=input.length===2096?D.sealDrop(input,unhex(val('dropSalt'))):D.decodeSmashdrop(input);
   $('dropSalt').value='';
-  $('dropShare').value=D.encodeSmashdropLink(payload,location.href);
+  $('dropShare').value=D.encodeSmashdropLink(payload);
   $('shareDrop').hidden=false;
   $('dropShare').select();
   text('shareStatus','Copy the selected link. Anyone with the link can keep the encrypted delivery.');

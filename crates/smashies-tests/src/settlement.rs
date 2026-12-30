@@ -19,7 +19,7 @@ pub(super) fn planned(
         vault: Key(h.v()),
         scratch: Key(h.page(h.p(), 3)),
         vk: Key(h.page(h.p(), 1)),
-        cone: Key(h.page(h.p(), 2)),
+        smsh: Key(h.page(h.p(), 2)),
         signing_receipt: None,
         pyth: feed.then_some(Key(h.feed)),
         venue,

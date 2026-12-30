@@ -156,8 +156,19 @@ def template : Ports × Dag := Id.run do
 
 def dag : Dag := template.2
 
+/-- Absolute offsets, including the sentinel at the end of the last row. -/
+def tableEnd (m : Nat) := 8 + 4*(m+1)
+def header (m : Nat) := "SMSH".toUTF8 ++ le 0 2 ++ le m 2
+
+def indexStep (s : ByteArray × Nat) (row : Terms) : ByteArray × Nat :=
+  (putLE s.1 s.2 4, s.2 + 1 + 3*row.length)
+
+def indexedHeader (d : Dag) : ByteArray :=
+  let (index, stop) := d.foldl indexStep (header d.size, tableEnd d.size)
+  putLE index stop 4
+
 def encode (d : Dag) : ByteArray := Id.run do
-  let mut out := "CONE".toUTF8 ++ le 1 2 ++ le d.size 2
+  let mut out := indexedHeader d
   for row in d do
     out := out.push row.length.toUInt8
     for (i,a) in row do

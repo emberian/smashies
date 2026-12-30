@@ -2,6 +2,49 @@
 import Compression
 import Foundation
 
+/// A pin covers the entire indexed program. It does not attest to venue policy.
+@available(iOS 18, macOS 15, *)
+public enum SmshProgram {
+    public static func digest(_ program: Data) throws -> Data {
+        _ = try parse(Array(program))
+        return H.sha256(program)
+    }
+
+    fileprivate static func parse(_ bytes: [UInt8]) throws -> ([Int], [UInt16], [Int8]) {
+        let start = 8 + 4 * (C.spliffM + 1)
+        try requireProof(bytes.count >= start + C.spliffM, "short program")
+        func half(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
+        func offset(_ row: Int) -> Int { half(8 + row * 4) | half(10 + row * 4) << 16 }
+        try requireProof(bytes.starts(with: "SMSH".utf8) && half(4) == 0
+            && half(6) == C.spliffM && offset(0) == start && offset(C.spliffM) == bytes.count,
+            "invalid program header or index")
+        var offsets = [0]
+        var edges: [UInt16] = []
+        var coefficients: [Int8] = []
+        var pos = start
+        for i in 0..<C.spliffM {
+            try requireProof(pos < bytes.count, "missing row")
+            let count = Int(bytes[pos])
+            try requireProof(pos + 1 + count * 3 == offset(i + 1) && offset(i + 1) <= bytes.count,
+                "invalid row boundary")
+            pos += 1
+            var weight = 0
+            for _ in 0..<count {
+                let wire = half(pos)
+                let scale = Int8(bitPattern: bytes[pos + 2])
+                weight += abs(Int(scale))
+                try requireProof((wire == 65535 || wire < C.spliffM + i) && weight <= C.maxConeL1, "cone edge")
+                try requireProof(scale == 1 || scale == -1 || scale == -2 || scale == -4, "coefficient")
+                edges.append(UInt16(wire))
+                coefficients.append(scale)
+                pos += 3
+            }
+            offsets.append(edges.count)
+        }
+        return (offsets, edges, coefficients)
+    }
+}
+
 @available(iOS 18, macOS 15, *)
 public struct ConeEvaluator: Sendable {
     private static let cached = Result { try ConeEvaluator() }
@@ -14,54 +57,25 @@ public struct ConeEvaluator: Sendable {
     let cuts: [UInt128]
 
     private init() throws {
-        guard let url = Bundle.module.url(forResource: "cone", withExtension: "deflate") else {
+        guard let url = Bundle.module.url(forResource: "program", withExtension: "deflate") else {
             throw ProverError.invalid("missing parameters")
         }
         let packed = try Data(contentsOf: url)
-        var bytes = [UInt8](repeating: 0, count: 390121)
+        var bytes = [UInt8](repeating: 0, count: 521197)
         let size = packed.withUnsafeBytes {
             compression_decode_buffer(
-                &bytes, 390121, $0.bindMemory(to: UInt8.self).baseAddress!,
+                &bytes, 521197, $0.bindMemory(to: UInt8.self).baseAddress!,
                 packed.count, nil, COMPRESSION_ZLIB)
         }
         bytes.removeLast()
         try requireProof(
             size == bytes.count
                 && H.hexEncode(H.sha256(Data(bytes)))
-                    == "de5645d56bd6dbd51c827b520b95dfb18dca0079f2078c0140799fe730a18b2d",
+                    == "066197aca7a0456c5c4db73e678ccbddcde18b7dc90538690302e5b287ae7e66",
             "parameter digest")
-        try requireProof(bytes.prefix(8) == [67, 79, 78, 69, 1, 0, 0, 128], "cone header")
-        var offsets = [0]
-        var edges: [UInt16] = []
-        var coefficients: [Int8] = []
-        var pos = 8
+        var pos = 515782
+        (rows, wires, scales) = try SmshProgram.parse(Array(bytes.prefix(pos)))
         func half(_ i: Int) -> Int { Int(bytes[i]) | Int(bytes[i + 1]) << 8 }
-        for i in 0..<C.spliffM {
-            let count = Int(bytes[pos])
-            pos += 1
-            var weight = 0
-            for j in 0..<count {
-                let wire = half(pos)
-                let scale = Int8(bitPattern: bytes[pos + 2])
-                weight += abs(Int(scale))
-                try requireProof((wire == 65535 || wire < C.spliffM + i) && weight <= C.maxConeL1, "cone edge")
-                if j == 0 {
-                    try requireProof(wire == i && (scale == -2 || (scale == -4 && i > 0 && count >= 2)), "carry")
-                } else if j == 1 && coefficients.last == -4 {
-                    try requireProof(wire == i - 1 && scale == -2, "wide carry")
-                } else {
-                    try requireProof(scale == 1 || scale == -1, "coefficient")
-                }
-                edges.append(UInt16(wire))
-                coefficients.append(scale)
-                pos += 3
-            }
-            offsets.append(edges.count)
-        }
-        try requireProof(pos == 384706, "cone length")
-        rows = offsets
-        wires = edges
-        scales = coefficients
         // Digest, product, selected bit, nine 66-bit sums, then the finite CDT cuts.
         ports = (0..<(256 + 80 + 1 + 594)).map { half(pos + 2 * $0) }
         pos += 2 * ports.count

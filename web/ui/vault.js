@@ -5,7 +5,7 @@ import {concat,b64,un64,hex,unhex,check,random,utf8,sha} from '../src/bytes.js';
 import * as C from '../src/constants.js';
 import {marketBytes,marketHash,positionBytes,positionNote,payoff} from '../src/markets.js';
 import {ACT_FILL_ORDER,SPLIFF_TREE_CAPACITY,SPLIFF_ROOT_HISTORY} from '../src/constants.js';
-import {zero,checkWitness,encodeStatement,encodeWitness,delegate,checkOrder,u64,unsigned,ownerPk,noteCommit,nullifier,merkleTree,merkleParent4,pathRoot,balanced,stateMessage} from '../src/spliff-wire.js';
+import {zero,RULE_FLAG_RECURSIVE_CHANGE,checkWitness,encodeStatement,encodeWitness,delegate,checkOrder,u64,unsigned,ownerPk,noteCommit,nullifier,merkleTree,merkleParent4,pathRoot,balanced,stateMessage} from '../src/spliff-wire.js';
 
 export const assets=['A','B','YES','NO','AMM-LP','PERP-POS','PERP-LP','PROP-LP'];
 export const fixture={slot:400000000n,priceE6:164200000n,confE6:110000n};
@@ -180,10 +180,10 @@ export function outcome(v,amount,redeem) {
 const emptyTerms=pk=>({kind:0,lower:0n,upper:0n,altLower:0n,altUpper:0n,maxConfBps:0n,slipBps:0n,
   locked:0n,minOut:0n,expiry:0n,slice:0n,interval:0n,inbox:hex(pk),allow:hex(zero),alternative:hex(zero)});
 function localTransition(v,{observation,action,asset=0,branch=0,leaves,idx,input,key,context,tail,out0,
-                             covenants,authKey=unhex(v.secret)}) {
+                             covenants,authKey=unhex(v.secret),change}) {
   const pool=concat(unhex(v.program),unhex(v.address)),d=sha(pool),pk=ownerPk(unhex(v.secret));
   const dummy=sk=>({asset:0,value:0n,salt:random(32),pk:ownerPk(sk)});
-  const tree=merkleTree(leaves),out1=dummy(authKey);
+  const tree=merkleTree(leaves),out1=change??dummy(authKey);
   function spend(note,sk,idx) {
     const path=[],siblings=tree.path(idx);
     let cm=noteCommit(d,note),at=idx;
@@ -198,7 +198,7 @@ function localTransition(v,{observation,action,asset=0,branch=0,leaves,idx,input
   const nf=sp=>nullifier(d,sp.sk,noteCommit(d,sp.note),sp.idx,!sp.note.value);
   const w={pool,left,right,out0,out1,terms:emptyTerms(pk),opening:random(32),sold:input.value,
     received:out0.value,earliest:0n,context,tail,covenants};
-  const s={...observation,action,asset,branch,domain:sha(pool,context),anchor:tree.anchor,
+  const s={...observation,action,asset,branch,amountOut:0n,domain:sha(pool,context),anchor:tree.anchor,
     nf0:nf(left),nf1:nf(right),cm0:noteCommit(d,out0),cm1:noteCommit(d,out1),terms:zero};
   checkWitness(s,w);
   check(leaves.length+2<=C.SPLIFF_TREE_CAPACITY,'Epoch tree full');
@@ -260,12 +260,14 @@ export function draftPerp(v,desk,op,observation,entry) {
 }
 
 // Issue a synthetic covenant-bound note on a fresh fork. Exercise the
-// actual transfer predicate and private COV1 suffix without exporting it.
-export function draftCovenant(v,c,value,observation) {
+// actual transfer predicate and private RULE suffix without exporting it.
+export function draftCovenant(v,c,value,observation,spend=value) {
   const sk=unhex(v.secret),input={asset:0,value,pk:ownerPk(sk,c),salt:random(32)};
-  const out0={...input,pk:ownerPk(sk),salt:random(32)};
+  const out0={...input,value:spend,pk:ownerPk(sk),salt:random(32)};
+  const change=c && (c.mask & RULE_FLAG_RECURSIVE_CHANGE)
+    ? {...input,value:value-spend,salt:random(32)} : undefined;
   const leaves=v.notes.map(n=>unhex(n.cm)),idx=leaves.length;
   leaves.push(noteCommit(domain(v),input),zero);
   return localTransition(v,{observation,action:C.ACT_SHIELD_TRANSFER,leaves,idx,input,key:sk,
-    context:new Uint8Array(),out0,covenants:[c,null]});
+    context:new Uint8Array(),out0,change,covenants:[c,null]});
 }

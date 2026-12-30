@@ -24,13 +24,6 @@ extension DragonAsset {
 @available(iOS 18, macOS 15, *)
 extension DragonNote {
     var glaze: Color { isCollaredAgent ? Obsidian.violet : asset.glaze }
-    var exactAmount: String { TokenAmount.format(rawValue, decimals: asset.decimals) }
-    func units(_ input: String) -> UInt64? {
-        guard let n = TokenAmount.parse(input, decimals: asset.decimals),
-            n > 0, n <= rawValue
-        else { return nil }
-        return n
-    }
 }
 
 @available(iOS 18, macOS 15, *)
@@ -49,57 +42,97 @@ extension SmashiesWalletStore {
 }
 
 @available(iOS 18, macOS 15, *)
-struct BankPicker: View {
-    @EnvironmentObject private var store: SmashiesWalletStore
-    let notes: [DragonNote]
-    @Binding var selection: UUID?
+struct FundingDraft {
+    var asset = DragonAsset.mintA
+    var preferred: UUID?
+    var text = ""
 
-    var body: some View {
-        if let note = notes.first(where: { $0.id == selection }) ?? notes.first {
-            Menu {
-                ForEach(notes) { item in
-                    Button("#\(item.leafIndex) · \(store.masked(item.exactAmount)) \(item.asset.symbol)") {
-                        selection = item.id
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    DragonBankView(glaze: note.glaze, animated: false, stage: false)
-                        .frame(width: 68, height: 50)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("\(note.asset.symbol)  /  #\(note.leafIndex)").font(.caption.monospaced())
-                            .foregroundStyle(note.glaze)
-                        Text(store.masked(note.formattedAmount)).font(.headline.monospacedDigit())
-                            .foregroundStyle(.white).minimumScaleFactor(0.65).lineLimit(1)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.up.chevron.down").foregroundStyle(Obsidian.dim)
-                }.padding(10).background(Obsidian.void, in: .rect(cornerRadius: 14))
-            }
-            .menuStyle(.button).buttonStyle(.plain)
-        } else {
-            Label("No eligible banks. Forge a bank in Vault to continue.", systemImage: "plus.diamond")
-                .detailStyle()
-        }
+    @MainActor func units(_ store: SmashiesWalletStore) -> UInt64 {
+        let value = TokenAmount.parse(text, decimals: asset.decimals) ?? 0
+        return value <= store.availableBalance(for: asset) ? value : 0
+    }
+
+    static func fraction(_ balance: UInt64, quarters: Int) -> UInt64 {
+        UInt64(UInt128(balance) * UInt128(quarters) / 4)
     }
 }
 
 @available(iOS 18, macOS 15, *)
-struct BankAmount: View {
+struct AmountEntry: View {
     @EnvironmentObject private var store: SmashiesWalletStore
-    var title: String
-    let note: DragonNote
-    @Binding var text: String
+    let title: String
+    @Binding var draft: FundingDraft
+    var fixedAsset = false
+    var fromShelf = false
 
     var body: some View {
-        Field(
-            title: "\(title) · \(note.asset.symbol)", text: $text,
-            maxText: store.hideBalances ? nil : note.exactAmount)
-            .onChange(of: note.id) { _, _ in text = "" }
-        if !text.isEmpty && note.units(text) == nil {
-            Text("Enter an available amount with up to \(note.asset.decimals) decimal places.")
+        let asset = draft.asset
+        let available = store.availableBalance(for: asset)
+        let value = draft.units(store)
+        if !fixedAsset {
+            Picker("Asset", selection: $draft.asset) {
+                ForEach([DragonAsset.mintA, .mintB]) { Text($0.symbol).tag($0) }
+            }.pickerStyle(.segmented)
+            .onChange(of: asset) { draft = FundingDraft(asset: asset) }
+        }
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title).detailStyle()
+            HStack {
+                TextField("0.00", text: $draft.text)
+                    .textFieldStyle(.plain).font(.system(size: 38, weight: .semibold, design: .rounded))
+                    .monospacedDigit().minimumScaleFactor(0.55).accessibilityLabel(title + " " + asset.symbol)
+                    #if os(iOS)
+                    .keyboardType(.decimalPad)
+                    #endif
+                Text(asset.symbol).font(.headline).foregroundStyle(asset.glaze)
+            }
+            Text("Available: " + store.masked(asset.format(available))).detailStyle()
+        }
+        HStack(spacing: 7) {
+            ForEach(1...4, id: \.self) { q in
+                Button(q == 4 ? "MAX" : "\(q * 25)%") {
+                    draft.text = TokenAmount.format(FundingDraft.fraction(available, quarters: q), decimals: asset.decimals)
+                }
+                .font(.subheadline.bold().monospacedDigit())
+                .buttonStyle(QuarterChip(tint: asset.glaze))
+                .disabled(available == 0 || store.hideBalances)
+            }
+        }
+        if let notes = try? store.selectNotes(for: asset, amount: value, preferredNoteId: draft.preferred) {
+            let change = notes.reduce(0) { $0 + $1.rawValue } - value
+            let names = notes.map { "Bank #\($0.leafIndex) (\(store.masked($0.formattedAmount)))" }
+            let prefix = notes.first?.id == draft.preferred ? "Using " : "Auto-selecting "
+            let suffix = change == 0 ? " · Exact amount" : " → " + store.masked(asset.format(change)) + " change bank"
+            Text(prefix + names.joined(separator: " + ") + suffix).detailStyle()
+        } else if !draft.text.isEmpty {
+            Text("Enter an available amount with up to \(asset.decimals) decimal places.")
                 .font(.caption).foregroundStyle(Obsidian.coral)
         }
+        if fromShelf {
+            bankChoice
+        } else {
+            DisclosureGroup("Choose specific bank") { bankChoice }.font(.subheadline)
+        }
+    }
+
+    private var bankChoice: some View {
+        Picker("Prefer", selection: $draft.preferred) {
+            Text("Automatic").tag(UUID?.none)
+            ForEach(store.spendableNotes(for: draft.asset)) { bank in
+                Text("Bank #\(bank.leafIndex) · " + store.masked(bank.formattedAmount)).tag(Optional(bank.id))
+            }
+        }.pickerStyle(.menu)
+    }
+}
+
+private struct QuarterChip: ButtonStyle {
+    let tint: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(tint).frame(maxWidth: .infinity, minHeight: 40)
+            .background(tint.opacity(configuration.isPressed ? 0.25 : 0.09), in: Capsule())
+            .contentShape(Capsule())
     }
 }
 

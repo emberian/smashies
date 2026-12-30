@@ -47,7 +47,7 @@ private struct DropExtensionCompactView: View {
                     .foregroundStyle(Obsidian.void)
                     .font(.caption.weight(.semibold))
 
-                    Button("Send COV1 grant") {
+                    Button("Send Agent Grant") {
                         onSendGrant()
                     }
                     .buttonStyle(.bordered)
@@ -174,7 +174,7 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
                 covSalt: SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
             )
             let payload = SmashdropPayload.agentCovenant(spec: grant.spec, boundOwnerPk: grant.boundOwnerPk)
-            insertPayload(payload, caption: "Offline COV1 Agent Grant", subcaption: "ACT_SHIELD_WITHDRAW Disabled")
+            insertPayload(payload, caption: "Offline Agent Grant", subcaption: "Withdrawals locked")
         } catch {
             statusText = "Error: \(error.localizedDescription)"
             refreshView()

@@ -1,29 +1,10 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-import Smashies.Spliff.SpliffWitness
+import Smashies.Protocol.Covenant
 
 /-! From the executable witness predicate to the per-note and per-venue
 guarantees. Extracting a witness from a receipt is a separate obligation. -/
 namespace Smashies.Spliff
 open SpliffAbi PropAmm
-
-theorem witness_covenants {s : SpliffStatement} {w : Witness} (ok : checkWitness s w) :
-    (∀ c, w.covenants.1 = some c →
-      w.left.note.pk = Covenant.ownerPk w.left.sk (some c) ∧
-      Covenant.permits c s.action w.left.note.value s.slot s.priceE6 s.confE6) ∧
-    (∀ c, w.covenants.2 = some c →
-      w.right.note.pk = Covenant.ownerPk w.right.sk (some c) ∧
-      Covenant.permits c s.action w.right.note.value s.slot s.priceE6 s.confE6) := by
-  simp only [checkWitness,Bool.and_eq_true,and_assoc] at ok
-  obtain ⟨_,cov,_,_,_,_,_,_,_,_,l,r,_⟩ := ok
-  simp only [Spend.valid,Bool.and_eq_true,and_assoc,beq_iff_eq] at l r
-  simp only [Witness.covenantsOK,Bool.and_eq_true] at cov
-  constructor
-  · intro c hc
-    rw [hc] at l cov
-    exact ⟨l.2.2.1.symm,cov.1⟩
-  · intro c hc
-    rw [hc] at r cov
-    exact ⟨r.2.2.1.symm,cov.2⟩
 
 private theorem prop_valid {s : SpliffStatement} {w : Witness} (ok : checkWitness s w)
     (act : s.action = ACT_PROP_AMM) : w.prop s := by

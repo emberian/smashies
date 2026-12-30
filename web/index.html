@@ -69,7 +69,7 @@
       <article>
         <div class="spread"><h2><i data-icon="inbox"></i> Receive a drop</h2><span class="counter" id="dropCount">0 saved</span></div>
         <p>Links open locally. Restore the recipient’s encrypted vault if this is a fresh tab.</p>
-        <label>Delivery link<input id="dropLink" placeholder="#smashdrop=…" autocomplete="off" spellcheck="false"></label>
+        <label>Delivery link<input id="dropLink" placeholder="smashies://drop?data=…" autocomplete="off" spellcheck="false"></label>
         <div class="actions"><button class="primary" id="claimDrop">Open delivery</button>
           <button id="dropBackup">Backup or restore</button></div>
         <output id="dropStatus" role="status"></output>
@@ -125,7 +125,7 @@
     </article>
     <article class="exports">
       <h2>Settle a proof</h2>
-      <p>Use a proof for a live vault. Wallet submission requires v1 signing and a route JSON with base58 vault, vk and cone addresses. For fills, include order, venue, feed and newState. For cash, include wallet. Keep this tab open through confirmation.</p>
+      <p>Use a proof for a live vault. Wallet submission requires a compatible signer and a route JSON with base58 vault, vk and smsh addresses. For fills, include order, venue, feed and newState. For cash, include wallet. Keep this tab open through confirmation.</p>
       <div class="pair">
         <label>Public route · also used for wallet withdrawals<input id="liveRoute" type="file" accept=".json"></label>
         <label>Proof-only file<input id="liveProof" type="file" accept=".smashrelay"></label>
@@ -198,7 +198,7 @@
       <p id="orderId"></p>
       <p class="help">The prover runs the 32,768-row positive-cone circuit verified in Lean. This preview uses a local AMM simulation and test notes. A verified transcript alone cannot authorize spending.</p>
       <div class="actions"><button id="relay" class="primary"><i data-icon="down"></i>Proof only · .smashrelay</button>
-        <button id="packets">Unsigned v1 packets</button><button id="delegate">Delegate · .minismash</button></div>
+        <button id="packets">Unsigned packets</button><button id="delegate">Delegate · .minismash</button></div>
       <p class="help">Proof only includes the public statement and proof. Delegation encrypts amounts, price bands and tables for a verified keeper.</p>
     </article>
     <article class="exports">
@@ -234,7 +234,7 @@
           <div class="actions"><button id="cashPerp">Close to cash</button><button id="expirePerp">Settle expired lease</button></div>
         </div>
         <output id="perpResult" aria-live="polite"></output>
-        <div class="actions" id="perpExports" hidden><button id="perpRelay">Export relay</button><button id="perpPackets">Unsigned v1 packets</button></div>
+        <div class="actions" id="perpExports" hidden><button id="perpRelay">Export relay</button><button id="perpPackets">Unsigned packets</button></div>
       </article>
       <article class="payoff">
         <div class="spread"><h2>Reserved payoff</h2><small>Cash · A</small></div>
@@ -304,10 +304,10 @@
       <p class="help">Timings include transfers and decoding. A trial result still needs a full delivery check.</p>
     </article>
     <article class="exports">
-      <div class="spread"><h2><i data-icon="lock"></i> Pay to a secret program</h2><span class="chip">Agent covenant</span></div>
-      <p>Bind an agent’s note to an action, the whole-note cap, an inclusive slot window and the first <a href="#studio">Studio regime table</a>.</p>
+      <div class="spread"><h2><i data-icon="lock"></i> Spending Rule</h2><span class="chip">Agent Grant</span></div>
+      <p>Choose a permitted action, a spending cap, a slot window and the first <a href="#studio">Studio regime table</a>.</p>
       <div class="pair"><label>Allowed action<select id="covAction"></select></label><label>Confidence limit · bps<input id="covConf" value="15" inputmode="numeric"></label>
-        <label>Spend cap · A<input id="covCap" inputmode="decimal" value="3"></label><label>Test note · A<input id="covValue" inputmode="decimal" value="2"></label>
+        <label>Spend cap · A<input id="covCap" inputmode="decimal" value="3"></label><label>Test bank · A<input id="covValue" inputmode="decimal" value="2"></label>
         <label>First slot<input id="covFirst" inputmode="numeric" value="400000000"></label><label>Last slot<input id="covLast" inputmode="numeric" value="400216000"></label></div>
       <div class="actions"><button class="primary" id="covMake">Build &amp; check</button><button id="covProve">Prove test transfer</button></div>
       <output id="covResult"></output>
@@ -363,9 +363,9 @@
     </div>
     <article class="exports">
       <h2>Custom matcher</h2>
-      <p>Check the row layout, wires and signed weights of a local .cone file. Pin its SHA-256 digest for a sample PropVault configuration.</p>
-      <label>Matcher file<input id="coneFile" type="file" accept=".bin,.cone"></label>
-      <div class="actions"><button id="pinCone" class="primary">Validate &amp; pin</button><button id="defaultCone">Save reference .cone</button><button id="configSave" disabled>Save 56-byte config</button></div>
+      <p>Check the row layout, wires and signed weights of a local .smsh file. Pin its SHA-256 digest for a sample PropVault configuration.</p>
+      <label>Matcher file<input id="coneFile" type="file" accept=".smsh"></label>
+      <div class="actions"><button id="pinCone" class="primary">Validate &amp; pin</button><button id="defaultCone">Save reference .smsh</button><button id="configSave" disabled>Save 56-byte config</button></div>
       <output id="pinStatus"></output>
       <p class="help">A digest identifies the matcher bytes. It cannot establish safe trading behavior. The proof worker uses the reference circuit.</p>
     </article>

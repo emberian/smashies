@@ -45,7 +45,7 @@ fn route(venue: Venue, priced: bool, payload: Vec<u8>) -> Route {
         vault: key(3),
         scratch: key(4),
         vk: key(5),
-        cone: key(6),
+        smsh: key(6),
         signing_receipt: None,
         pyth: priced.then(|| key(7)),
         venue,
@@ -130,7 +130,13 @@ fn dispatch_and_stage_layouts() -> Result<()> {
             if a == 15 {
                 assert_eq!(ix.accounts[4].pubkey, key(8).0);
             }
-            let settle = &plan[26].instruction;
+            let stride = if a == 15 {
+                CUSTOM_STAGE1_ROWS
+            } else {
+                STAGE1_ROWS
+            };
+            assert_eq!(plan.len(), 14 + SPLIFF_M / stride + STAGE2_PARTS + 1);
+            let settle = &plan.last().unwrap().instruction;
             assert_eq!(settle.data[0], 6 + a);
             let count = [12, 8, 13, 9, 10, 9, 15, 9, 9, 9, 9, 10, 10, 10, 9][a as usize - 1];
             assert_eq!(settle.accounts.len(), count);
@@ -366,29 +372,34 @@ fn custom_matcher_resume() -> Result<()> {
     let src = include_str!("../../../web/src/constants.js");
     let base64 = src
         .lines()
-        .find_map(|s| s.strip_prefix("export const CONE_BASE64 = '"))
+        .find_map(|s| s.strip_prefix("export const SMSH_BASE64 = '"))
         .unwrap()
         .trim_end_matches("';");
-    let mut cone = STANDARD.decode(base64)?;
-    let first = (8..cone.len()).find(|&i| cone[i] != 0).unwrap();
+    let mut smsh = STANDARD.decode(base64)?;
+    let first = (8 + 4 * (SPLIFF_M + 1)..smsh.len())
+        .find(|&i| smsh[i] != 0)
+        .unwrap();
     let weight = first + 3;
-    cone[weight] = 0;
-    assert!(validate_matcher(&cone).is_err());
-    cone[weight] = 1;
-    let pin = validate_matcher(&cone)?;
+    smsh[weight] = 0;
+    assert!(validate_matcher(&smsh).is_err());
+    smsh[weight] = 1;
+    let pin = validate_matcher(&smsh)?;
     let program = key(1).0;
     let payer = key(2).0;
     let mut data = vec![0; SCRATCH_HEADER_LEN];
     data[..8].copy_from_slice(&MAGIC_SCRATCH_U64.to_le_bytes());
     data[8..40].copy_from_slice(payer.as_ref());
     for i in [40, 44] {
-        data[i..i + 4].copy_from_slice(&(cone.len() as u32).to_le_bytes());
+        data[i..i + 4].copy_from_slice(&(smsh.len() as u32).to_le_bytes());
     }
     data[PAGE_KIND] = 2;
     data[PAGE_HASH..PAGE_HASH + 8].copy_from_slice(&(17u64 * 512).to_le_bytes());
-    data.extend(&cone);
+    data.extend(&smsh);
     for (account, expected) in [
-        (serde_json::Value::Null, 169),
+        (
+            serde_json::Value::Null,
+            1 + smsh.len().div_ceil(UPLOAD_CHUNK) + 64,
+        ),
         (
             json!({"owner":program.to_string(),"lamports":111,"executable":false,"data":[STANDARD.encode(&data),"base64"]}),
             47,
@@ -406,7 +417,7 @@ fn custom_matcher_resume() -> Result<()> {
             Ok(json!({"id":q["id"],"jsonrpc":"2.0","result":result}))
         });
         assert_eq!(
-            resume_matcher(&mut rpc, program, payer, &cone, pin)?,
+            resume_matcher(&mut rpc, program, payer, &smsh, pin)?,
             Outcome::Emitted
         );
         let batch = rpc.batch.unwrap();

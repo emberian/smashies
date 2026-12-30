@@ -1218,24 +1218,42 @@ private theorem rows_size (b : ByteArray) (ts : List Cone.Terms) (n : Nat) :
     simp only [List.foldl_cons, List.length_cons, rowBytes, terms_size, ByteArray.size_push] at h ⊢
     omega
 
+private theorem offset_size (b : ByteArray) (n : Nat) : (putLE b n 4).size = b.size + 4 := by
+  simp [putLE, show List.range' 0 4 = [0,1,2,3] by decide]
+
+private theorem index_size (ts : List Cone.Terms) (s : ByteArray × Nat) :
+    (ts.foldl Cone.indexStep s).1.size = s.1.size + 4*ts.length := by
+  induction ts generalizing s with
+  | nil => simp
+  | cons t ts ih =>
+    rw [List.foldl_cons, ih, List.length_cons]
+    simp only [Cone.indexStep, offset_size]
+    omega
+
 theorem cone_encoded_size (d : Cone.Dag) :
-    (Cone.encode d).size = 8+d.size+3*Cone.edgeCount d := by
-  have h := rows_size ("CONE".toUTF8 ++ le 1 2 ++ le d.size 2) d.toList 0
-  have header : ("CONE".toUTF8 ++ le 1 2 ++ le d.size 2).size = 8 := by
-    rw [ByteArray.size_append, ByteArray.size_append, le, le, word_size, word_size]
+    (Cone.encode d).size = Cone.tableEnd d.size+d.size+3*Cone.edgeCount d := by
+  have header : (Cone.header d.size).size = 8 := by
+    rw [Cone.header, ByteArray.size_append, ByteArray.size_append, le, le, word_size, word_size]
     rfl
-  rw [header, Array.length_toList, Array.foldl_toList, Array.foldl_toList, Nat.add_zero] at h
+  have index : (Cone.indexedHeader d).size = Cone.tableEnd d.size := by
+    have h := index_size d.toList (Cone.header d.size, Cone.tableEnd d.size)
+    rw [Array.length_toList, Array.foldl_toList] at h
+    simp only [Cone.indexedHeader, offset_size, h, header]
+    unfold Cone.tableEnd
+    omega
+  have h := rows_size (Cone.indexedHeader d) d.toList 0
+  rw [index, Array.length_toList, Array.foldl_toList, Array.foldl_toList, Nat.add_zero] at h
   simp [Cone.encode, Cone.edgeCount]
   exact h
 
 /-- Numeric specialization for a measured template. -/
 theorem cone_binary_bytes_exact (d : Cone.Dag) (rows : d.size = SPLIFF_M)
-    (edges : Cone.edgeCount d = 117310) : (Cone.encode d).size = 384706 := by
+    (edges : Cone.edgeCount d = 117310) : (Cone.encode d).size = 515782 := by
   rw [cone_encoded_size, rows, edges]
   rfl
 
 #guard Cone.dag.size == SPLIFF_M && Cone.edgeCount Cone.dag == 117310 &&
-  (Cone.dag.filter List.isEmpty).size == 8113 && (Cone.encode Cone.dag).size == 384706
+  (Cone.dag.filter List.isEmpty).size == 8113 && (Cone.encode Cone.dag).size == 515782
 
 /-- Ordinary, zero-extended convolution, before the binomial reduction. -/
 def convolution (a b : SlotPoly) (k : Nat) := sumRange 32 fun j =>

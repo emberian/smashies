@@ -142,7 +142,7 @@ final class WalletStoreTests: XCTestCase {
         try check(w, collar, 2)
         let agent = try XCTUnwrap(collar.forgedNotes.first)
         XCTAssertEqual(agent.ownerPk, grant.boundOwnerPk)
-        XCTAssertEqual(agent.covenant, try Covenant.decodeSuffix(grant.cov1Suffix).left)
+        XCTAssertEqual(agent.covenant, try Covenant.decodeSuffix(grant.ruleSuffix).left)
         let root = w.merkleAnchorHex
         do {
             _ = try await w.executeWithCollaredBank(noteId: agent.id, attemptIllegalWithdraw: true)
@@ -369,5 +369,105 @@ extension WalletStoreTests {
         XCTAssertNotNil(locked.lastError)
         XCTAssertTrue(locked.notes.isEmpty)
         XCTAssertEqual(defaults.data(forKey: key), ciphertext)
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+extension WalletStoreTests {
+    func testAmountSelectionConsumesBothBanksInOneProof() async throws {
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let w = try wallet()
+        let sol = w.spendableNotes(for: .mintA)
+        let dollars = w.spendableNotes(for: .mintB)
+        XCTAssertThrowsError(try w.selectNotes(for: .mintA, amount: 0))
+        XCTAssertThrowsError(try w.selectNotes(for: .mintB, amount: .max))
+        XCTAssertEqual(try w.selectNotes(for: .mintA, amount: 1), [sol[1]])
+        XCTAssertEqual(try w.selectNotes(for: .mintA, amount: 1, preferredNoteId: sol[0].id), [sol[0]])
+        XCTAssertEqual(try w.selectNotes(for: .mintA, amount: 1, preferredNoteId: dollars[0].id), [sol[1]])
+        XCTAssertEqual(try w.selectNotes(for: .mintA, amount: 11_000_000_000, preferredNoteId: sol[1].id), [sol[0]])
+        XCTAssertEqual(try w.selectNotes(for: .mintA, amount: 18_000_000_000), sol)
+        let send = try await w.sendAmount(asset: .mintA, rawAmount: 18_000_000_000, memoText: "Gift")
+        try check(w, send, 2)
+        XCTAssertEqual(w.smashedShards.count, 1)
+        XCTAssertEqual(try SpliffStatement.decode(XCTUnwrap(w.lastTranscript).statement).nf1, sol[1].nullifier)
+        XCTAssertEqual(send.shard.secondBurnedNullifierHex, sol[1].nullifierHex)
+        XCTAssertTrue(w.notes.allSatisfy { !sol.contains($0) })
+        XCTAssertEqual(w.availableBalance(for: .mintA), 7_000_000_000)
+        let link = SmashdropCodec.encodeURL(try XCTUnwrap(send.dropPayload))
+        XCTAssertTrue(link.absoluteString.hasPrefix("smashies://drop?data="))
+        let payload = try SmashdropCodec.decodeURL(link)
+        XCTAssertEqual(try wallet(w.enclave).pendingCashDrops.first?.payload, payload)
+        let other = try wallet()
+        let saved = try await other.claimDrop(payload)
+        XCTAssertTrue(saved.contains("Gift"))
+        XCTAssertEqual(other.availableBalance(for: .mintA), 25_000_000_000)
+        let claimed = try await w.claimDrop(payload)
+        XCTAssertTrue(claimed.contains("Gift"))
+        XCTAssertTrue(w.pendingCashDrops.isEmpty)
+        XCTAssertEqual(w.availableBalance(for: .mintA), 25_000_000_000)
+        do { _ = try await w.claimDrop(payload); XCTFail("Duplicate claim") } catch {}
+        let exit = try await w.unshieldAmount(asset: .mintB, rawAmount: 2_500_000_000,
+            recipientTokenBase58: Base58.encode(Data(1...32)), sponsoredPaymaster: true)
+        try check(w, exit, 3)
+        XCTAssertEqual(w.smashedShards.count, 2)
+        XCTAssertEqual(try SpliffStatement.decode(XCTUnwrap(w.lastTranscript).statement).nf1, dollars[1].nullifier)
+        XCTAssertEqual(exit.shard.secondBurnedNullifierHex, dollars[1].nullifierHex)
+        XCTAssertEqual(w.availableBalance(for: .mintB), 0)
+    }
+
+    func testAmountConsolidationAndExactOrder() async throws {
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let w = try wallet()
+        _ = try await w.forgeDeposit(asset: .mintA, rawAmount: 1_000_000_000)
+        XCTAssertEqual(try w.selectNotes(for: .mintA, amount: 16_000_000_000).map(\.rawValue),
+                       [15_000_000_000, 1_000_000_000])
+        let sell: UInt64 = 25_500_000_000
+        XCTAssertEqual(try w.selectNotes(for: .mintA, amount: sell).count, 3)
+        let old = w.notes
+        do {
+            _ = try await w.createMiniOrder(sellAsset: .mintA, sellAmount: sell, kind: .limit,
+                minOutAmount: 1, lowerPriceE6: 2, upperPriceE6: 1)
+            XCTFail("Invalid order accepted")
+        } catch {}
+        XCTAssertEqual(w.notes, old)
+        XCTAssertEqual(w.smashedShards.count, 1)
+        let swap = try await w.swapAmount(sellAsset: .mintA, sellAmount: sell, usePropVault: false)
+        try check(w, swap, 8)
+        XCTAssertEqual(w.smashedShards.map(\.actionCode), [8, 2, 2, 1])
+        XCTAssertEqual(w.availableBalance(for: .mintA), 500_000_000)
+        XCTAssertEqual(swap.forgedNotes.count, 2)
+        let order = try await w.createMiniOrder(sellAsset: .mintA, sellAmount: 400_000_000, kind: .limit,
+            minOutAmount: 1, lowerPriceE6: 150_000_000, upperPriceE6: 180_000_000)
+        try check(w, order, 4)
+        XCTAssertEqual(w.orders.first?.lockedAmount, 400_000_000)
+        XCTAssertEqual(w.availableBalance(for: .mintA), 100_000_000)
+        XCTAssertThrowsError(try w.selectNotes(for: .mintA, amount: 100_000_001, preferredNoteId: w.orders.first?.noteId))
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+extension WalletStoreTests {
+    func testRecursiveAllowanceKeepsChangeOutOfAutoSelection() async throws {
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let w = try wallet()
+        let (mint, grant) = try await w.collarAgentBank(asset: .mintB, carveAmount: 100_000_000,
+            maxSpendCap: 25_000_000, windowSlots: 20, maxConfBps: 50,
+            actionMask: Covenant.defaultAgentActionMask | Covenant.recursiveChangeFlag)
+        let agent = try XCTUnwrap(mint.forgedNotes.first)
+        XCTAssertTrue(grant.spec.recursiveChange)
+        XCTAssertEqual(w.availableBalance(for: .mintB), 2_400_000_000)
+        XCTAssertNotEqual(try w.selectNotes(for: .mintB, amount: 1, preferredNoteId: agent.id).first?.id, agent.id)
+        do {
+            _ = try await w.smashAmmSwap(noteId: agent.id, sellAmount: 25_000_001, usePropVault: false)
+            XCTFail("Exceeded the swap cap")
+        } catch {}
+        let swap = try await w.executeWithCollaredBank(noteId: agent.id, attemptIllegalWithdraw: false)
+        try check(w, swap, 8)
+        let change = try XCTUnwrap(swap.forgedNotes.first { $0.isCollaredAgent })
+        XCTAssertEqual(change.rawValue, 75_000_000)
+        XCTAssertEqual(change.ownerPk, agent.ownerPk)
+        XCTAssertEqual(change.covenant, grant.spec)
+        XCTAssertEqual(w.availableBalance(for: .mintB), 2_400_000_000)
+        XCTAssertFalse(w.spendableNotes(for: .mintB).contains(change))
     }
 }

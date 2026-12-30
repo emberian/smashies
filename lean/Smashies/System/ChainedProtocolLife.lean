@@ -1497,7 +1497,8 @@ private theorem perp_check_extract {s : SpliffStatement} {w : Witness}
       rw [h] at hpred ⊢
       exact band_r hpred
     }
-  exact ⟨hres', hctx', hc0, hp⟩
+  have noProp : s.action ≠ ACT_PROP_AMM := by unfold ACT_PROP_AMM; omega
+  exact ⟨hres', hctx', by simpa [Witness.out0Domain, noProp] using hc0, hp⟩
 
 private theorem map_replace_key_fst (xs : List (ByteArray × Perp.Position))
     (target : ByteArray) (q : Perp.Position) :

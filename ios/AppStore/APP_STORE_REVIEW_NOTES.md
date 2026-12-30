@@ -1,23 +1,25 @@
 <!-- SPDX-License-Identifier: AGPL-3.0-only -->
 # Smashies iOS — App Store Review & Compliance Notes
 
-> **Scope & Research Notice:** Smashies iOS is an open-source (`GNU AGPL-3.0-only`) non-custodial research wallet, stealth delivery codec (`.smashdrop`), offline covenant builder, and `SPLF` transcript prover and verifier. It does not custody user funds, operate an exchange, or unlock paid features via tokens. The `SPLF` verifier checks the public transcript; full end-to-end private relation soundness remains an open research scope documented in the main repository audit ledger.
+> **Scope & Research Notice:** Smashies iOS is an open-source (`GNU AGPL-3.0-only`) non-custodial research wallet, stealth delivery codec (`.smashdrop`), Spending Rule builder, and `SPLF` transcript prover and verifier. It does not custody user funds, operate an exchange, or unlock paid features via tokens. The `SPLF` verifier checks the public transcript; full end-to-end private relation soundness remains an open research scope documented in the main repository audit ledger.
 
 ---
 
-## 1. Guideline 3.1.5(a)(i) vs. 3.1.5(a)(ii) — Non-Custodial Wallet Architecture
+## 1. Wallet and sandbox review
 
-Smashies iOS falls strictly under **App Store Review Guideline 3.1.5(a)(i) (Cryptocurrency Wallets)** and does **not** operate as an exchange or custodial intermediary under **3.1.5(a)(ii)**:
+The iOS 18 wallet demonstrates local balances, orders, positions and proof generation. App Review determines classification. The four primary tabs are Vault, Trade, Browser and Agents.
 
 - **Local seed protection.** On a supported device the app requests an Apple Secure Enclave P-256 key with `.biometryCurrentSet`, `.privateKeyUsage` and `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`. P-256 serves only to wrap the local 32-byte post-quantum master seed. The on-chain protocol, guest, SPLF proofs, stealth delivery and PIR wire use zero elliptic curves. The enclave protects the wrapping key. The wallet handles the unsealed seed in process memory during local derivations.
 - **Simulator and test behavior.** The Simulator and the extension memory test use software P-256. `SecureEnclaveVault.makeDefault` also falls back to software if hardware key creation fails or hardware is disabled. This path provides no hardware isolation or biometric guarantee.
 - **No Exchange / No Fiat Custody / No Order Matching Service:** The app constructs local cryptographic objects (2,096-byte `DiversifiedStealth` addresses, 3,088-byte sealed `.smashdrop` deliveries, 1,568-byte authenticated `EpochPIR` records, 96-byte `Covenant.Spec` delegations, and local perpetuals health simulations). The app does not accept deposits, operate a matching engine, custody counterparties' assets, or transmit fiat currency.
-- **Hard Withdrawal Lock on Offline Delegations (`COV1`):** Offline agent covenants minted through `OfflineAgentMinter` and `SecureEnclaveVault.mintAgentCovenant` derive an isolated domain-separated subkey and permanently refuse bit 3 (`ACT_SHIELD_WITHDRAW = 3`). The grant omits root withdrawal authority and `AgentCovenantCarverView` displays the restriction.
-- **Reviewer Demo Flow (No External Account or Real Funds Required):**
-  1. In **Vault**, tap **Create a fresh stealth address**. Share it, or paste a link into **Import or claim .smashdrop**. Claim replies in the same app or extension that generated the address. On iOS 18 or later, **Prove 40,520-B Shielded Transfer on Metal** runs a public example and shows a local unsigned packet preview. Network settings are optional. Checking a blockhash contacts the configured RPC, and sending the public proof contacts the configured relay.
-  2. Open the **Agents** tab — verify that **ACT_SHIELD_WITHDRAW (Action 3)** is permanently locked off and tap **Carve Withdrawal-Disabled COV1 Grant** to inspect the `TAG_COV_SPEC` (`0x25`) and `TAG_COVENANT` (`0x24`) digests.
-  3. Open the **Perps** tab — adjust the mark-price slider to exercise local maintenance-margin math and tap **Run Blind EpochPIR + 16-Level vPIR Sync** to verify a local 256-note epoch retrieval against its pinned root.
-  4. Open the **Metal** tab — tap **Run On-Device Metal Benchmark** to observe local GPU compute latency and live Mach memory footprint.
+- **Spending Rules** isolate an offline Agent Grant in a Collared Bank. Withdrawals are disabled. Browser grants are separate, temporary permissions enforced by the native app.
+- **Review without a network account or real funds**
+  1. In **Vault**, open **Send**, enter 18 wSOL, and check the two selected banks and 7 wSOL change. Make a Cash Drop and open the share card. Anyone holding the ticket can open it. Credit depends on a matching commitment in the local ledger.
+  2. In **Trade**, compare the two swap quotes. **Open Perps Sandbox Desk** shows simulated positions and a local price control. The same desk is available from Browser.
+  3. In **Browser**, connect to the built-in Studio. Review or cancel a swap. The native prompt identifies the site and amounts. External pages are optional.
+  4. In **Agents**, bind a Micro-Bot grant to Studio. A small swap now runs without another approval until the cap or time limit is reached. Try the withdrawal check and revoke the grant. A user can also disconnect a site.
+  5. Network settings are optional. A configured relay receives public proof material, including proofs generated through Browser. The wallet builds unsigned transaction packets. Local receipts do not establish on-chain settlement.
+
 
 ---
 
@@ -29,9 +31,9 @@ Smashies iOS falls strictly under **App Store Review Guideline 3.1.5(a)(i) (Cryp
 
 ---
 
-## 3. Guideline 2.5.2 — Zero `MAP_JIT` and Zero Downloaded Executable Code
+## 3. Native code and browser content
 
-- **Ahead-of-Time Native Code Only:** All Swift targets (`SmashiesMetal`, `SmashiesCore`, `SmashiesUI`) compile AOT into signed ARM64 Mach-O binaries via Xcode. The app never allocates `PROT_EXEC` / `MAP_JIT` pages, embeds no JavaScript/WebAssembly JIT engines, and never downloads executable scripts or plugins at runtime.
+- **Embedded browser** uses system WebKit for built-in Studio and user-selected web pages. Studio is bundled in the app. Remote pages can run JavaScript in WebKit. The wallet accepts a limited set of requests from connected main frames. Studio can validate a selected venue file and show its fingerprint. It does not install the file or execute it as native code.
 - **Precompiled Metal Shader Pipeline (`.metallib`):** All 8 GPU compute kernels live statically in `Sources/SmashiesMetal/Shaders/SmashiesPLS.metal` (MSL 3.0+, standard `uint64_t` integer arithmetic, zero runtime code generation).
   - `SmashiesMetalEngine.loadLibrary` first loads a precompiled signed `default.metallib` from `Bundle.module` when built inside an App Store Xcode Archive (`xcrun -sdk iphoneos metal` -> `xcrun -sdk iphoneos metallib`).
   - For Swift Package Manager CLI tests where `default.metallib` is not pre-built, it compiles the static bundled `.metal` file via Apple's system `MTLDevice.makeLibrary(source:options:)`, and falls back to bit-identical Swift CPU arithmetic whenever Metal is unavailable.
@@ -57,8 +59,8 @@ The release tests used the software enclave backend on macOS. The Metal run used
 - **Chunked Stealth Scanning:** Full 16,384-announcement batches occupy `50.59 MiB` and belong strictly in the foreground container app (with its own measured memory budget). Inside an iMessage Extension or App Clip, cap `scanStealthBatch` calls to `<= 1,024` announcements (`3.16 MiB`) per Metal submission.
 - **Lazy Static Key Buffers:** `SmashiesMetalEngine` allocates the `1.835 MiB` `A_blk` Metal buffer lazily only when `blockCommitBatch` is invoked, and exposes `purgeCachedBuffers()` for immediate cleanup in `didReceiveMemoryWarning()` and `viewDidDisappear(_:)`.
 - **Compact `.smashdrop` Payloads:**
-  - `COV1` offline agent grant — `148` B binary (`180` B NFC NDEF, `217` chars `smashies://drop/v1/...` URL).
-  - `MiniSmashie` order policy — `237` B binary (`269` B NFC NDEF, `335` chars URL).
+  - Offline Agent Grant — `148` B binary, `180` B NFC NDEF. Share links use `smashies://drop?data=<base64url>`.
+  - `MiniSmashie` order policy — `237` B binary (`269` B NFC NDEF).
   - `DiversifiedStealth` address — `2,116` B binary (`2,151` B NFC NDEF).
   - `DiversifiedStealth` sealed delivery (+ optional 48-B `InboxMemo`): `3,108` B (`3,156` B with memo) binary — well within NFC Type 4/5 tag capacity and AirDrop / iMessage attachment budgets.
 

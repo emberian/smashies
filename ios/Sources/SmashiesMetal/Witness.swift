@@ -118,6 +118,16 @@ public struct Witness: Sendable {
         }
     }
 
+    // Explicitly pinned venues keep their LP commitments separate even
+    // when two independent registrations select the same program.
+    static func noteDomains(pool: Data, context: Data, action: UInt8, asset: UInt8, branch: UInt8)
+        -> (pool: Data, left: Data, out0: Data) {
+        let d = H.sha256(pool)
+        guard action == C.actPropAmm, branch == 0, context.field(120).present else { return (d, d, d) }
+        let shares = H.sha256(pool, context.field(0))
+        return (d, asset == C.assetPropLP ? shares : d, asset == 0 ? shares : d)
+    }
+
     func schedule(_ s: SpliffStatement) throws -> CompressionSchedule {
         guard let spec = ActionSpec.forAction(s.action) else { throw ProverError.invalid("action") }
         let perp = spec.venue == .perpMarket
@@ -127,13 +137,14 @@ public struct Witness: Sendable {
         let notes = [left.note, right.note, out0, out1]
         try requireProof(perp || notes.allSatisfy { $0.asset != C.assetPerpPos }, "unleased position")
         try requireProof(s.domain == H.sha256(pool, context), "action domain")
-        let d = domain
+        let domains = Self.noteDomains(pool: pool, context: context, action: s.action, asset: s.asset, branch: s.branch)
         let base = spec.venue == .propVault && s.branch == 1 ? tail.field(152) : terms.field(s.branch == 1 ? 153 : 121)
         var tables = [base, rules[0]?.regimeLut ?? base, rules[1]?.regimeLut ?? base]
         if cross { tables.append(tail.field(152)) }
         var budget = spec.covenantBudget(s, contextBytes: context.count)
         var ms: [Data] = []
         let omitRight = spec.omitRightPath(s)
+        var requiredChange: UInt128 = 0
         for (side, spend) in [left, right].enumerated() {
             let rule = rules[side]
             let sk = spend.key
@@ -141,9 +152,13 @@ public struct Witness: Sendable {
             try requireProof(Covenant.ownerPk(sk32: sk, spec: rule) == n.pk, "owner")
             if let rule {
                 try requireProof(
-                    rule.permits(
-                        action: s.action, value: UInt64(n.value), slot: s.slot,
-                        priceE6: s.priceE6, confE6: s.confE6), "covenant")
+                    rule.permitsSpend(
+                        action: s.action, inputAsset: n.asset, inputValue: UInt64(n.value), inputPk: n.pk,
+                        out0Asset: out0.asset, out1Asset: out1.asset, out1Value: UInt64(out1.value), out1Pk: out1.pk,
+                        amountOut: s.amountOut, slot: s.slot, priceE6: s.priceE6, confE6: s.confE6), "covenant")
+                if rule.recursiveChange && n.value > UInt128(rule.maxSpendValue) {
+                    requiredChange += n.value - UInt128(rule.maxSpendValue)
+                }
             }
             if let rule, budget > 0 {
                 ms.append(Data([C.tagCovenant]) + sk + rule.commit())
@@ -152,6 +167,7 @@ public struct Witness: Sendable {
             } else {
                 ms.append(Data([C.tagOwnerPk]) + sk)
             }
+            let d = side == 0 ? domains.left : domains.pool
             let pre = n.message(d)
             var node = H.sha256(pre)
             var index = Int(spend.index)
@@ -173,7 +189,8 @@ public struct Witness: Sendable {
             }
             try requireProof(n.value == 0 || node == s.anchor, "Merkle path")
         }
-        for (note, cm) in [(out0, s.cm0), (out1, s.cm1)] {
+        try requireProof(requiredChange <= out1.value, "combined change")
+        for (note, cm, d) in [(out0, s.cm0, domains.out0), (out1, s.cm1, domains.pool)] {
             let msg = note.message(d)
             try requireProof(H.sha256(msg) == cm, "output commitment")
             ms.append(msg)

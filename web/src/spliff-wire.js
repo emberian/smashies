@@ -145,6 +145,10 @@ export function encodeCovenant(c) {
 }
 export const covenantCommit=c=>sha([C.TAG_COV_SPEC],encodeCovenant(c));
 export const ownerPk=(sk,c)=>c?sha([C.TAG_COVENANT],asKey(sk),covenantCommit(c)):sha([C.TAG_OWNER_PK],asKey(sk));
+export const RULE_FLAG_RECURSIVE_CHANGE=1n<<30n;
+export const RULE_FLAG_ASSET_PRESERVING=1n<<31n;
+
+// This checks a charged amount. Use checkCovenant for a note spend.
 export function permits(c,s,value) {
   encodeCovenant(c);
   const i=regimeIndex(s);
@@ -152,10 +156,23 @@ export function permits(c,s,value) {
     unsigned(value)<=c.cap && s.slot>=c.minSlot && s.slot<=c.maxSlot &&
     s.confE6*10000n<=s.priceE6*c.conf && !!(c.lut[i>>>3]&(1<<(i&7)));
 }
-const covMagic=utf8('COV1');
+export function checkCovenant(c,s,input,out0,out1) {
+  if (c.mask & RULE_FLAG_ASSET_PRESERVING) {
+    const shielded=n=>Number.isInteger(n.asset) && n.asset>=0 && n.asset<C.NUM_SHIELDED_ASSETS;
+    if (s.amountOut!==0n || !shielded(out0) || !shielded(out1)) return false;
+  }
+  let charged=unsigned(input.value);
+  if (c.mask & RULE_FLAG_RECURSIVE_CHANGE) {
+    if (out1.asset!==input.asset || hex(asKey(out1.pk))!==hex(asKey(input.pk))) return false;
+    const change=unsigned(out1.value);
+    charged=charged>change ? charged-change : 0n;
+  }
+  return permits(c,s,charged);
+}
+const ruleMagic=utf8('RULE');
 function covenantSuffix([left,right]=[]) {
   const record=c=>c?encodeCovenant(c):new Uint8Array(96);
-  return left||right?concat(covMagic,record(left),record(right)):new Uint8Array();
+  return left||right?concat(ruleMagic,record(left),record(right)):new Uint8Array();
 }
 export function noteMessage(domain,{asset,value,pk,salt}) {
   check(Number.isInteger(asset) && asset>=0 && asset<C.NUM_SHIELDED_ASSETS,'Unknown asset');
@@ -239,7 +256,7 @@ export function decodeWitness(bytes) {
   const reserves=fill?[word(),word()]:undefined,tail=take(fill?0:layout.tailBytes);
   let covenants;
   if (base!==bytes.length) {
-    check(hex(take(4))===hex(covMagic),'Invalid covenant marker');
+    check(hex(take(4))===hex(ruleMagic),'Invalid covenant marker');
     covenants=Array.from({length:2},()=>{
       if (!bytes.subarray(pos,pos+96).some(Boolean)) {take(96);return null;}
       const small=()=>BigInt(v.getUint32((pos+=4)-4,true));
@@ -261,8 +278,16 @@ export function spendNodes(d,spend) {
   }
   return {root:node,nodes};
 }
-export function checkWitness(s,w) {
+// Registered LP shares use a venue-specific domain. All cash notes and
+// shares of the default zero-digest venue retain the pool domain.
+export function noteDomains(s,w) {
   const d=sha(w.pool);
+  const lp=s.action===C.ACT_PROP_AMM && s.branch===0 && w.context.subarray(120,152).some(Boolean);
+  const shares=lp ? sha(w.pool,w.context.subarray(0,32)) : d;
+  return {d,left:s.asset===C.ASSET_PROP_LP?shares:d,out0:s.asset===C.ASSET_MINT_A?shares:d};
+}
+export function checkWitness(s,w) {
+  const {d,left,out0}=noteDomains(s,w);
   const same=(x,y)=>check(hex(x)===hex(y),'Opening mismatch');
   const spec=getActionSpec(s.action);
   check(spec?.contexts.includes(w.context.length),'Invalid domain context');
@@ -277,15 +302,20 @@ export function checkWitness(s,w) {
   same(s.domain,sha(w.pool,w.context));
   if (escrow)
     same(w.context.subarray(32,64),noteCommit(d,w.left.note));
-  for (const [spend,nf,c] of [[w.left,s.nf0,w.covenants?.[0]],[w.right,s.nf1,w.covenants?.[1]]]) {
+  let requiredChange=0n;
+  for (const [spend,nf,c,domain] of [[w.left,s.nf0,w.covenants?.[0],left],[w.right,s.nf1,w.covenants?.[1],d]]) {
     const {sk,note,idx}=spend;
     check(idx<C.SPLIFF_TREE_CAPACITY);
     same(ownerPk(sk,c),note.pk);
-    if (c) check(permits(c,s,note.value),'Covenant refused this spend');
-    same(nullifier(d,sk,noteCommit(d,note),idx,note.value===0n),nf);
-    if (note.value) same(spendNodes(d,spend).root,s.anchor);
+    if (c) {
+      check(checkCovenant(c,s,note,w.out0,w.out1),'Covenant refused this spend');
+      if ((c.mask & RULE_FLAG_RECURSIVE_CHANGE) && note.value>c.cap) requiredChange+=note.value-c.cap;
+    }
+    same(nullifier(domain,sk,noteCommit(domain,note),idx,note.value===0n),nf);
+    if (note.value) same(spendNodes(domain,spend).root,s.anchor);
   }
-  same(noteCommit(d,w.out0),s.cm0);
+  check(requiredChange<=w.out1.value,'Insufficient combined change');
+  same(noteCommit(out0,w.out0),s.cm0);
   same(noteCommit(d,w.out1),s.cm1);
   const a=s.asset,t=w.terms,inputs=[w.left.note,w.right.note],outputs=[w.out0,w.out1];
   const primary=inputs[0].asset===a && !inputs[1].value;

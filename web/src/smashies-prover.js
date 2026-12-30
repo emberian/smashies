@@ -58,7 +58,7 @@ export function blockKeyCopy() {
 export function prepare() {
   leafKey??=deriveKey('A_leaf',L);
   blockKey??=deriveKey('A_blk',BLOCK);
-  cone??=parseCone(un64(C.CONE_BASE64));
+  cone??=parseCone(un64(C.SMSH_BASE64));
 }
 export function verificationKey() {
   prepare();

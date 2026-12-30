@@ -7,6 +7,7 @@ full Smashies environment in auditEnvironmentAxioms, including both proof
 modules and all dependencies, and link just the runtime checks here. -/
 import Smashies.Tools.SpliffTests
 import Smashies.Lang.Registry
+import Smashies.Lang.SmashLang
 import Smashies.Guest.CompactScratch
 import Smashies.Guest.GuestRefinement
 import Smashies.Protocol.CancelAndUnwind
@@ -14,6 +15,7 @@ import Smashies.Protocol.CrossVenueAndDiscovery
 import Smashies.Protocol.ExternalDexAndDecimals
 import Smashies.Spliff.ConeSemantics
 import Smashies.Spliff.PlsUnitsAndDerived
+import Smashies.Protocol.VenuePorts
 import Smashies.Protocol.Inbox
 import Smashies.Protocol.TeeAttestation
 
@@ -144,6 +146,13 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.PropAmm.fill_balances
   , ``Smashies.PropAmm.lp_balances
   , ``Smashies.PropAmm.quote_floor
+  , ``Smashies.VenuePorts.custom_venue_isolation_and_conservation
+  , ``Smashies.Covenant.recursive_treasury_single_step_conservation
+  , ``Smashies.Covenant.recursive_treasury_k_step_outflow_bounded
+  , ``Smashies.Covenant.capability_bits
+  , ``Smashies.Covenant.combined_change_bound
+  , ``Smashies.Covenant.spend_checks
+  , ``Smashies.Program.venue_dispatch
   , ``Smashies.Covenant.owner_domains
   , ``Smashies.Covenant.permits_iff
   , ``Smashies.Covenant.action_mask_enforced
@@ -398,6 +407,8 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.Lang.covenantBudget_eq
   , ``Smashies.Lang.omitRightPath_eq
   , ``Smashies.Spliff.SpliffStatement.valid_eq
+  , ``Smashies.SmashLang.compile_iff
+  , ``Smashies.SmashLang.compile_eval_sound
   , ``Smashies.ConeSemantics.gate_parity_forces_carry
   , ``Smashies.ConeSemantics.gate_sum_le_three_unique
   , ``Smashies.ConeSemantics.choose_pair_disjoint_and_exact
@@ -619,7 +630,7 @@ def auditEnvironmentAxioms : IO Unit := do
   let pkg := lake / "packages" / "PositiveConeGram" / "lean" / ".lake" / "build" / "lib" / "lean"
   initSearchPath (← findSysroot) [lib,pkg]
   let mains := [`Smashies.Tools.Audit, `Smashies.Tools.Cli, `Smashies.Tools.Emit,
-    `Smashies.Tools.WebParams, `Smashies.Tools.ActionSpecs]
+    `Smashies.Tools.WebParams, `Smashies.Tools.ActionSpecs, `Smashies.Tools.Smashc]
   let mut imports : Array Import := #[{module := `Smashies}]
   -- Enumerate current sources. Incremental builds retain stale objects for deleted modules.
   let src := lake / ".."

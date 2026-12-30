@@ -11,7 +11,7 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 
 const dir='Sources/SmashiesMetal/Resources/';
-const cone=Buffer.from(C.CONE_BASE64,'base64');
+const smsh=Buffer.from(C.SMSH_BASE64,'base64');
 const ports=Buffer.from(new Uint16Array([...C.PORT_DIGEST,...C.PORT_PRODUCT,...C.PORT_SELECTED,...C.PORT_SUMS]).buffer);
 const cuts=C.CDT128.filter(x=>x<2n**128n).map(x=>{
   const bytes=Buffer.alloc(16);
@@ -19,9 +19,9 @@ const cuts=C.CDT128.filter(x=>x<2n**128n).map(x=>{
   bytes.writeBigUInt64LE(x>>64n,8);
   return bytes;
 });
-const params=Buffer.concat([cone,ports,...cuts]);
+const params=Buffer.concat([smsh,ports,...cuts]);
 console.log(params.length,createHash('sha256').update(params).digest('hex'));
-writeFileSync(dir+'cone.deflate',deflateRawSync(params));
+writeFileSync(dir+'program.deflate',deflateRawSync(params));
 writeFileSync(dir+'limit.bin',Buffer.concat([C.TEST_STATEMENT,C.TEST_WITNESS].map(x=>Buffer.from(x,'base64'))));
 const path='.build/fixtures/transfer';
 if (!process.argv.includes('--reuse')) execFileSync('../lean/.lake/build/bin/smashies-cli',['fixture-spliff',path,'transfer']);
@@ -38,7 +38,7 @@ if (process.argv.includes('--tests')) {
       execFileSync('../lean/.lake/build/bin/smashies-cli',['fixture-spliff',folder,name]);
     const read = k => readFileSync(folder+'/'+k+'.bin');
     const statement = read('statement'), witness = read('witness'), proof = read('proof');
-    const keys = ['program','payer','vault','scratch','receipt','vk','cone','nf0','nf1','wallet','reserve',
+    const keys = ['program','payer','vault','scratch','receipt','vk','smsh','nf0','nf1','wallet','reserve',
       'mint','authority','token','order','feed','venue','newState','payer2','receipt2','scratch2','nf20',
       'nf21','order2','lot','lease','beneficiary','sellReserve','buyReserve','sellDestination','buyInventory','ticket'];
     const route = Object.fromEntries(keys.map((key,i)=>[key,new Uint8Array(32).fill(i+1)]));

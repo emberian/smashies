@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Covenant.Spec (`TAG_COVENANT = 0x24`, `TAG_COV_SPEC = 0x25`), withdrawal-disabled offline
-// agent minter, COV1 witness suffix codec, and MiniSmashie order policy commitments.
+// agent minter, RULE witness suffix codec, and MiniSmashie order policy commitments.
 
 import CryptoKit
 import Foundation
@@ -18,24 +18,27 @@ public enum CovenantError: Error, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .invalidRegimeLutLength: return "Regime LUT must be exactly 32 bytes (256 bits)"
-        case .invalidSalt: return "Covenant salt must be 32 nonzero bytes"
-        case .invertedSlotWindow: return "Covenant minSlot must not exceed maxSlot"
-        case .confidenceOutOfRange: return "Covenant maxConfBps must be <= 10,000"
-        case .withdrawalActionForbidden: return "ACT_SHIELD_WITHDRAW (action 3) is permanently forbidden on offline agent covenants"
-        case .emptyActionMask: return "Agent covenant must authorize at least one non-withdrawal action"
-        case .invalidSuffixMagic: return "Invalid COV1 covenant suffix framing"
+        case .invalidSalt: return "Invalid Spending Rule data."
+        case .invertedSlotWindow: return "The Spending Rule must end after it starts."
+        case .confidenceOutOfRange: return "Maximum price uncertainty must be at most 100%."
+        case .withdrawalActionForbidden: return "Agent Grants cannot withdraw funds."
+        case .emptyActionMask: return "Choose at least one trading action."
+        case .invalidSuffixMagic: return "Invalid Spending Rule format"
         case .invalidPolicyTerms: return "Invalid MiniSmashie order policy terms"
         }
     }
 }
 
 public enum Covenant {
-    public static let covMagic = Data("COV1".utf8)
+    public static let ruleMagic = Data("RULE".utf8)
     public static let encodedSpecBytes: Int = 96
-    public static let suffixBytes: Int = 196 // 4 ("COV1") + 96 + 96
+    public static let suffixBytes: Int = 196 // 4 ("RULE") + 96 + 96
 
     /// Bitmask for `ACT_SHIELD_WITHDRAW = 3` (`1 << 3 = 0x08`).
     public static let withdrawActionBit: UInt32 = 1 << UInt32(SpliffConstants.actShieldWithdraw)
+
+    public static let recursiveChangeFlag: UInt32 = 1 << 30
+    public static let assetPreservingFlag: UInt32 = 1 << 31
 
     /// Default safe trading mask for offline agents: FillOrder (5), AmmSwap (8), PerpSettle (13), PropAmm (15).
     /// Explicitly excludes `ACT_SHIELD_WITHDRAW` (3) and `ACT_SHIELD_TRANSFER` (2).
@@ -80,6 +83,26 @@ public enum Covenant {
 
         public var isWithdrawalDisabled: Bool {
             (allowedActionMask & Covenant.withdrawActionBit) == 0
+        }
+
+        public var recursiveChange: Bool { (allowedActionMask & Covenant.recursiveChangeFlag) != 0 }
+        public var assetPreserving: Bool { (allowedActionMask & Covenant.assetPreservingFlag) != 0 }
+
+        public func permitsSpend(
+            action: UInt8, inputAsset: UInt8, inputValue: UInt64, inputPk: Data,
+            out0Asset: UInt8, out1Asset: UInt8, out1Value: UInt64, out1Pk: Data,
+            amountOut: UInt64, slot: UInt64, priceE6: UInt64, confE6: UInt64
+        ) -> Bool {
+            if assetPreserving {
+                guard amountOut == 0, out0Asset < SpliffConstants.numShieldedAssets,
+                      out1Asset < SpliffConstants.numShieldedAssets else { return false }
+            }
+            var charged = inputValue
+            if recursiveChange {
+                guard out1Asset == inputAsset, out1Pk == inputPk else { return false }
+                charged = inputValue > out1Value ? inputValue - out1Value : 0
+            }
+            return permits(action: action, value: charged, slot: slot, priceE6: priceE6, confE6: confE6)
         }
 
         public var isValid: Bool {
@@ -130,7 +153,7 @@ public enum Covenant {
             SmashiesCrypto.sha256Tagged(SpliffConstants.tagCovSpec, encode())
         }
 
-        /// Exact predicate matching `Covenant.permits` in `Covenant.lean`.
+        /// Checks an already charged amount. Use permitsSpend for a note spend.
         public func permits(
             action: UInt8,
             value: UInt64,
@@ -138,7 +161,7 @@ public enum Covenant {
             priceE6: UInt64,
             confE6: UInt64
         ) -> Bool {
-            guard isValid, action < 32 else { return false }
+            guard isValid, action >= 1, action <= SpliffConstants.actCrossMiniProp else { return false }
             guard (allowedActionMask & (1 << UInt32(action))) != 0 else { return false }
             guard value <= maxSpendValue, slot >= minSlot, slot <= maxSlot else { return false }
             guard priceE6 > 0, SmashiesCrypto.mulLE(confE6, 10_000, priceE6, UInt64(maxConfBps)) else {
@@ -161,18 +184,18 @@ public enum Covenant {
         return SmashiesCrypto.ownerPk(sk32)
     }
 
-    /// Encodes optional `COV1` 196-byte witness suffix (`"COV1" || left:96 || right:96`).
+    /// Encodes optional `RULE` 196-byte witness suffix (`"RULE" || left:96 || right:96`).
     public static func encodeSuffix(left: Spec?, right: Spec?) -> Data {
         guard left != nil || right != nil else { return Data() }
         var out = Data(capacity: suffixBytes)
-        out.append(covMagic)
+        out.append(ruleMagic)
         out.append(left?.encode() ?? Data(repeating: 0, count: encodedSpecBytes))
         out.append(right?.encode() ?? Data(repeating: 0, count: encodedSpecBytes))
         return out
     }
 
     public static func decodeSuffix(_ data: Data) throws -> (left: Spec?, right: Spec?) {
-        guard data.count == suffixBytes, data.prefix(4) == covMagic else {
+        guard data.count == suffixBytes, data.prefix(4) == ruleMagic else {
             throw CovenantError.invalidSuffixMagic
         }
         let leftRaw = data.subdata(in: 4..<100)
@@ -192,7 +215,7 @@ public struct DelegatedAgentGrant: Sendable, Equatable, Codable {
     public let spec: Covenant.Spec
     public let specCommitment: Data      // 32-byte `TAG_COV_SPEC` hash
     public let boundOwnerPk: Data        // 32-byte `TAG_COVENANT` hash
-    public let cov1Suffix: Data          // 196-byte `COV1` wire record (left slot populated)
+    public let ruleSuffix: Data          // 196-byte `RULE` wire record (left slot populated)
 
     public var isWithdrawalBlocked: Bool {
         spec.isWithdrawalDisabled
@@ -217,10 +240,11 @@ public enum OfflineAgentMinter {
         guard (requestedActionMask & Covenant.withdrawActionBit) == 0 else {
             throw CovenantError.withdrawalActionForbidden
         }
-        // Strip bit 0 and bits > 15 defensively as well as withdraw bit.
-        let validActionBits: UInt32 = 0x0000_FFF6 // bits 1..15 excluding bit 3 (withdraw)
-        let sanitizedMask = requestedActionMask & validActionBits
-        guard sanitizedMask != 0 else {
+        // Keep the two rule flags, but require an actual action as well.
+        let validActionBits: UInt32 = 0x0001_FFF6 // actions 1 through 16 except withdrawal
+        let flags = Covenant.recursiveChangeFlag | Covenant.assetPreservingFlag
+        let sanitizedMask = requestedActionMask & (validActionBits | flags)
+        guard sanitizedMask & validActionBits != 0 else {
             throw CovenantError.emptyActionMask
         }
 
@@ -240,7 +264,7 @@ public enum OfflineAgentMinter {
             spec: spec,
             specCommitment: commit,
             boundOwnerPk: owner,
-            cov1Suffix: suffix
+            ruleSuffix: suffix
         )
     }
 }

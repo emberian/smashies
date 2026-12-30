@@ -6,7 +6,8 @@
 //   [4]       Version = 1
 //   [5]       PayloadKind (1 = StealthAddress 2096 B, 2 = StealthDelivery 3088 B + optional 48 B memo,
 //                          3 = AgentCovenantGrant 96 B spec + 32 B boundOwnerPk,
-//                          4 = MiniSmashiePolicy 185 B + 32 B commit)
+//                          4 = MiniSmashiePolicy 185 B + 32 B commit,
+//                          5 = Cash Drop (asset, amount, 32 B bearer ticket, optional memo))
 //   [6..<8]   Flags (u16 LE; bit 0 = hasInboxMemo48)
 //   [8..<12]  BodyLength (u32 LE)
 //   [12..<12+len] Body bytes
@@ -45,6 +46,7 @@ public enum SmashdropError: Error, LocalizedError, Sendable {
 public enum SmashdropPayload: Sendable, Equatable {
     case stealthAddress(DiversifiedStealth.Address)
     case stealthDelivery(ciphertext: DiversifiedStealth.Ciphertext, inboxMemo48: Data?)
+    case cashDrop(asset: DragonAsset, amount: UInt64, ticket: Data, inboxMemo48: Data?)
     case agentCovenant(spec: Covenant.Spec, boundOwnerPk: Data)
     case miniSmashiePolicy(policyBytes185: Data, policyCommit32: Data)
 
@@ -52,6 +54,7 @@ public enum SmashdropPayload: Sendable, Equatable {
         switch self {
         case .stealthAddress: return 1
         case .stealthDelivery: return 2
+        case .cashDrop: return 5
         case .agentCovenant: return 3
         case .miniSmashiePolicy: return 4
         }
@@ -60,8 +63,9 @@ public enum SmashdropPayload: Sendable, Equatable {
     public var displayTitle: String {
         switch self {
         case .stealthAddress: return "Post-Quantum Stealth Address"
-        case .stealthDelivery: return "Shielded Stealth Drop"
-        case .agentCovenant: return "Offline COV1 Agent Grant"
+        case .stealthDelivery: return "Private delivery"
+        case .cashDrop: return "Cash Drop"
+        case .agentCovenant: return "Offline Agent Grant"
         case .miniSmashiePolicy: return "MiniSmashie Order Policy"
         }
     }
@@ -70,7 +74,7 @@ public enum SmashdropPayload: Sendable, Equatable {
 public enum SmashdropCodec {
     public static let magic = Data("SMDR".utf8)
     public static let version: UInt8 = 1
-    public static let urlPrefix = "smashies://drop/v1/"
+    public static let urlPrefix = "smashies://drop?data="
     public static let mimeType = "application/vnd.smashies.drop"
     public static let fileExtension = "smashdrop"
 
@@ -86,6 +90,14 @@ public enum SmashdropCodec {
             body.append(ct.bytes)
             if let memo, memo.count == SpliffConstants.inboxEnvelopeBytes {
                 flags |= 1
+                body.append(memo)
+            }
+        case .cashDrop(let asset, let amount, let ticket, let memo):
+            body.append(asset.rawValue)
+            body.append(SmashiesCrypto.le64(amount))
+            body.append(ticket)
+            if let memo {
+                flags = 1
                 body.append(memo)
             }
         case .agentCovenant(let spec, let boundOwnerPk):
@@ -120,7 +132,7 @@ public enum SmashdropCodec {
         }
         let kind = data[data.startIndex + 5]
         let flags = UInt16(data[data.startIndex + 6]) | (UInt16(data[data.startIndex + 7]) << 8)
-        guard flags == 0 || (kind == 2 && flags == 1) else { throw SmashdropError.invalidLength }
+        guard flags == 0 || ((kind == 2 || kind == 5) && flags == 1) else { throw SmashdropError.invalidLength }
         let bodyLen = Int(SmashiesCrypto.readLE32(data, at: 8))
         guard data.count == 12 + bodyLen + 8 else { throw SmashdropError.invalidLength }
 
@@ -147,6 +159,13 @@ public enum SmashdropCodec {
             }
             let memo: Data? = hasMemo ? body.subdata(in: SpliffConstants.stealthCiphertextBytes..<expectedLen) : nil
             return .stealthDelivery(ciphertext: ct, inboxMemo48: memo)
+        case 5:
+            guard body.count == (flags == 0 ? 41 : 89), let asset = DragonAsset(rawValue: body[0]),
+                  asset == .mintA || asset == .mintB else { throw SmashdropError.invalidLength }
+            let amount = SmashiesCrypto.readLE64(body, at: 1)
+            guard amount > 0 else { throw SmashdropError.invalidDelivery }
+            return .cashDrop(asset: asset, amount: amount, ticket: body.subdata(in: 9..<41),
+                             inboxMemo48: flags == 0 ? nil : body.subdata(in: 41..<89))
         case 3:
             guard body.count == Covenant.encodedSpecBytes + 32 else {
                 throw SmashdropError.invalidLength
@@ -165,7 +184,7 @@ public enum SmashdropCodec {
         }
     }
 
-    // MARK: - URL-Safe Base64url (`smashies://drop/v1/<b64url>`) for iMessage & Universal Links
+    // MARK: - URL-Safe Base64url (`smashies://drop?data=<b64url>`) for iMessage & Universal Links
 
     public static func encodeURL(_ payload: SmashdropPayload) -> URL {
         let bin = encodeBinary(payload)
@@ -191,16 +210,14 @@ public enum SmashdropCodec {
     }
 
     public static func queryURL(_ payload: SmashdropPayload) -> URL {
-        URL(string: "smashies://drop?data=" + base64URLEncode(encodeBinary(payload)))!
+        encodeURL(payload)
     }
 
     public static func decodeURL(_ url: URL) throws -> SmashdropPayload {
         let str = url.absoluteString
         guard str.utf8.count <= 4300 else { throw SmashdropError.invalidURL }
-        let query = "smashies://drop?data="
-        let prefix = str.hasPrefix(urlPrefix) ? urlPrefix : query
-        guard str.hasPrefix(prefix) else { throw SmashdropError.invalidURL }
-        let encoded = String(str.dropFirst(prefix.count))
+        guard str.hasPrefix(urlPrefix) else { throw SmashdropError.invalidURL }
+        let encoded = String(str.dropFirst(urlPrefix.count))
         guard let bin = base64URLDecode(encoded), base64URLEncode(bin) == encoded else {
             throw SmashdropError.invalidBase64URL
         }

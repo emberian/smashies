@@ -48,7 +48,9 @@ public enum DepositWallet: String, CaseIterable, Sendable {
     private func url(_ method: String, _ fields: [(String, String)], customScheme: Bool) throws -> URL {
         let host = self == .phantom ? "phantom.app" : "solflare.com"
         let prefix = customScheme ? rawValue + "://" : "https://" + host + "/"
-        guard var c = URLComponents(string: prefix + "ul/v1/" + method) else {
+        // Phantom and Solflare specify a versioned universal-link endpoint.
+        let apiVersion = 1
+        guard var c = URLComponents(string: prefix + "ul/v\(apiVersion)/" + method) else {
             throw TransportError.invalid("Invalid wallet URL")
         }
         c.queryItems = fields.map { URLQueryItem(name: $0.0, value: $0.1) }
@@ -200,7 +202,7 @@ public struct SolanaRpcClient: Sendable {
         guard (118...4096).contains(raw.count), raw[0] == 129, (1...12).contains(raw[1]),
             raw.count >= 54 + 32 * Int(raw[41]) + 64 * Int(raw[1])
         else {
-            throw TransportError.invalid("Invalid v1 transaction")
+            throw TransportError.invalid("Invalid transaction")
         }
         let first = raw.count - 64 * Int(raw[1])
         for i in stride(from: first, to: raw.count, by: 64) {

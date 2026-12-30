@@ -61,15 +61,18 @@ export function stage(proof,route) {
   }
   return writes;
 }
-export const sealMatcher=route=>tx(route,[rw(route.cone)],Uint8Array.of(IX_SEAL,1));
+export const sealMatcher=route=>tx(route,[rw(route.smsh)],Uint8Array.of(IX_SEAL,1));
 export const seal=route=>tx(route,[rw(route.scratch)],Uint8Array.of(IX_SEAL));
 export const abort=(route,started=false)=>tx(route,[rw(route.scratch),...(started?[rw(route.receipt)]:[])],
   Uint8Array.of(IX_ABORT));
-export function verifyStage1(statement,route) {
+function usesMatcher(statement) {
   const s=decodeStatement(statement);
-  const custom=[C.ACT_PROP_AMM,C.ACT_CROSS_MINI_PROP].includes(s.action) && s.terms.some(Boolean);
+  return [C.ACT_PROP_AMM,C.ACT_CROSS_MINI_PROP].includes(s.action) && s.terms.some(Boolean);
+}
+export function verifyStage1(statement,route) {
+  const custom=usesMatcher(statement);
   const receipt=route.preallocatedReceipt?payer(route.receipt):rw(route.receipt);
-  const accounts=[rw(route.scratch),ro(route.cone),receipt];
+  const accounts=[rw(route.scratch),ro(route.smsh),receipt];
   if (custom) accounts.push(ro(route.venue));
   if (!route.preallocatedReceipt) accounts.push(system);
   return tx(route,accounts,concat([IX_STAGE1],statement));
@@ -207,14 +210,14 @@ export function marketRoute(statement,ctx) {
   return route;
 }
 export function continueStage1(route) {
-  return tx(route,[rw(route.scratch),ro(route.cone),rw(route.receipt)],Uint8Array.of(IX_STAGE1));
+  return tx(route,[rw(route.scratch),ro(route.smsh),rw(route.receipt)],Uint8Array.of(IX_STAGE1));
 }
 export function packetPlan(statement,proof,route) {
   check(verifySpliff(statement,proof),'Refusing invalid proof');
   const writes=stage(proof,route);
   return {createScratch:createScratch(route),writes,seal:seal(route),
     stage1:verifyStage1(statement,route),
-    continueStage1:Array.from({length:Math.ceil(C.SPLIFF_M/C.STAGE1_ROWS)},()=>continueStage1(route)),
+    continueStage1:Array.from({length:C.SPLIFF_M/(usesMatcher(statement)?C.CUSTOM_STAGE1_ROWS:C.STAGE1_ROWS)},()=>continueStage1(route)),
     stage2:verifyStage2(route),continueStage2:Array.from({length:C.STAGE2_PARTS-1},()=>verifyStage2(route)),
     settlement:settlement(statement,route)};
 }

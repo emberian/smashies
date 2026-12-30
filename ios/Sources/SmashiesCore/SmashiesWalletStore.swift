@@ -35,7 +35,7 @@ public enum DragonAsset: UInt8, CaseIterable, Codable, Identifiable, Sendable {
         return asset
     }
 
-    fileprivate func format(_ value: UInt64) -> String {
+    public func format(_ value: UInt64) -> String {
         let scale: UInt64 = self == .mintA ? 1_000_000_000 : 1_000_000
         var fraction = String(String(value % scale + scale).dropFirst())
         while fraction.count > 2 && fraction.last == "0" { fraction.removeLast() }
@@ -70,6 +70,7 @@ public struct SmashedShardRecord: Identifiable, Codable, Equatable, Sendable {
     public let asset: DragonAsset
     public let rawValue: UInt64
     public let burnedNullifierHex: String
+    public private(set) var secondBurnedNullifierHex: String?
     public let mintedCommitmentsHex: [String]
     public let proofDigestHex: String
     public let proveMs: Double
@@ -344,6 +345,39 @@ public final class SmashiesWalletStore: ObservableObject {
             && !state.locked($0.id) }
     }
 
+    public func availableBalance(for asset: DragonAsset) -> UInt64 {
+        spendableNotes(for: asset).reduce(0) { $0 + $1.rawValue }
+    }
+
+    /// Choose the fewest liquid banks. Among pairs prefer the least change.
+    /// Ledger.credit bounds the total for each asset to UInt64.max.
+    public func selectNotes(for asset: DragonAsset, amount: UInt64,
+                            preferredNoteId: UUID? = nil) throws -> [DragonNote] {
+        guard amount > 0 else { throw TransportError.invalid("Enter a positive amount.") }
+        let banks = spendableNotes(for: asset).sorted { ($0.rawValue, $0.leafIndex) < ($1.rawValue, $1.leafIndex) }
+        if let preferred = banks.first(where: { $0.id == preferredNoteId && $0.rawValue >= amount }) {
+            return [preferred]
+        }
+        if let single = banks.first(where: { $0.rawValue >= amount }) { return [single] }
+        var low = 0, high = banks.count - 1
+        var best: (sum: UInt64, notes: [DragonNote])?
+        while low < high {
+            let sum = banks[low].rawValue + banks[high].rawValue
+            if sum < amount { low += 1; continue }
+            if best.map({ sum < $0.sum }) ?? true { best = (sum, [banks[low], banks[high]]) }
+            high -= 1
+        }
+        if let best { return best.notes.sorted { $0.leafIndex < $1.leafIndex } }
+        var sum: UInt64 = 0
+        var picked: [DragonNote] = []
+        for note in banks.reversed() {
+            picked.append(note)
+            sum += note.rawValue
+            if sum >= amount { return picked }
+        }
+        throw TransportError.invalid("Not enough available " + asset.symbol + ".")
+    }
+
     public func createStealthAddress() throws -> SmashdropPayload {
         guard let viewingKey, unlocked else { throw SecureEnclaveVaultError.authenticationFailed }
         return .stealthAddress(DiversifiedStealth.address(sk: viewingKey, diversifier16: Builder.random().prefix(16)))
@@ -371,6 +405,8 @@ private struct PendingDrop: Codable {
     let amount, slot: UInt64
     let index: UInt32
     let commitment: Data
+    // Stored inside the encrypted ledger so closing the share card cannot lose a ticket.
+    var cashFrame: Data?
 }
 
 @available(iOS 18, macOS 15, *)
@@ -488,6 +524,7 @@ private struct Step: Sendable {
         let packets = try Tx.packetPlan(statement: run.statement, proof: run.proof, route: route)
         let record = SmashedShardRecord(id: UUID(), actionCode: s.action, actionName: request.name,
             asset: asset, rawValue: amount, burnedNullifierHex: Crypto.hexEncode(s.nf0),
+            secondBurnedNullifierHex: request.spentNullifiers.count == 2 ? Crypto.hexEncode(s.nf1) : nil,
             mintedCommitmentsHex: [s.cm0, s.cm1].map(Crypto.hexEncode), proofDigestHex: run.digest,
             proveMs: run.proveMs, verifyMs: run.verifyMs, packetCount: packets.count,
             maxPacketBytes: packets.map { $0.bytes.count }.max() ?? 0, usedGPU: run.usedGPU, timestamp: Date())
@@ -510,8 +547,8 @@ private struct Plan {
                         continuation: UUID? = nil) throws -> [DragonNote] {
         let s = request.statement
         guard s.anchor == ledger.tree.root else { throw ProverError.invalid("stale anchor") }
-        if s.action != SpliffConstants.actShieldDeposit {
-            guard let i = ledger.notes.firstIndex(where: { $0.nullifier == s.nf0 }) else {
+        for nullifier in request.spentNullifiers {
+            guard let i = ledger.notes.firstIndex(where: { $0.nullifier == nullifier }) else {
                 throw ProverError.invalid("spent input")
             }
             ledger.notes.remove(at: i)
@@ -522,9 +559,10 @@ private struct Plan {
             let cm = offset == 0 ? s.cm0 : s.cm1
             try ledger.tree.append(cm)
             guard coin.value > 0 else { continue }
-            if offset == 0 && drop != nil {
-                ledger.pending[coin.owner] = PendingDrop(asset: asset, amount: coin.value, slot: s.slot,
-                    index: index, commitment: cm)
+            if offset == 0, let drop {
+                var pending = PendingDrop(asset: asset, amount: coin.value, slot: s.slot, index: index, commitment: cm)
+                if case .cashDrop = drop { pending.cashFrame = SmashdropCodec.encodeBinary(drop) }
+                ledger.pending[coin.owner] = pending
                 continue
             }
             let id = offset == 1 ? continuation ?? UUID() : UUID()
@@ -539,15 +577,37 @@ private struct Plan {
         return created
     }
 
-    /// These relations consume an entire collateral note and have no change
-    /// output. A separately verified transfer creates the exact input first.
-    mutating func collateral(_ id: UUID, amount: UInt64) throws -> DragonNote {
-        let n = try ledger.note(id)
-        guard n.asset == .mintB && !n.isCollaredAgent && amount > 0 && amount <= n.rawValue
-        else { throw ProverError.invalid("USDC collateral") }
-        if n.rawValue == amount { return n }
-        let split = try ledger.builder().transfer(n.input, to: Builder.Coin(0, amount))
-        return try stage(split, asset: .mintB, amount: amount)[0]
+    /// Cash actions accept a pair directly. Larger sets and single-input venues
+    /// consolidate first. The final merge prepares exact collateral or escrow.
+    mutating func fund(_ ids: [UUID], amount: UInt64, pair: Bool = false,
+                       exact: Bool = false) throws -> (DragonNote, Builder.Input?) {
+        guard let first = ids.first, amount > 0 else { throw ProverError.invalid("amount") }
+        var n = try ledger.note(first)
+        var rest = ids.dropFirst()
+        while let id = rest.popFirst() {
+            let next = try ledger.note(id)
+            guard n.asset == next.asset, !n.isCollaredAgent, !next.isCollaredAgent else {
+                throw ProverError.invalid("incompatible banks")
+            }
+            if pair && ids.count == 2 { return (n, next.input) }
+            let total = try Builder.add(n.rawValue, next.rawValue)
+            let value = exact && rest.isEmpty ? amount : total
+            let merge = try ledger.builder().transfer(n.input, other: next.input, to: Builder.Coin(n.asset.wire, value))
+            n = try stage(merge, asset: n.asset, amount: value)[0]
+        }
+        guard n.rawValue >= amount else { throw TransportError.invalid("Insufficient bank balance.") }
+        if exact && n.rawValue != amount {
+            guard !n.isCollaredAgent else { throw ProverError.invalid("restricted bank") }
+            let split = try ledger.builder().transfer(n.input, to: Builder.Coin(n.asset.wire, amount))
+            n = try stage(split, asset: n.asset, amount: amount)[0]
+        }
+        return (n, nil)
+    }
+
+    mutating func collateral(_ ids: [UUID], amount: UInt64) throws -> DragonNote {
+        let n = try fund(ids, amount: amount, exact: true).0
+        guard n.asset == .mintB && !n.isCollaredAgent else { throw ProverError.invalid("USDC collateral") }
+        return n
     }
 }
 
@@ -641,12 +701,23 @@ extension SmashiesWalletStore {
 
     public func smashAndUnshield(noteId: UUID, withdrawAmount: UInt64, recipientTokenBase58: String,
                                  sponsoredPaymaster: Bool) async throws -> SmashOutcome {
+        try await unshield([noteId], withdrawAmount, recipientTokenBase58, sponsoredPaymaster)
+    }
+
+    public func unshieldAmount(asset: DragonAsset, rawAmount: UInt64, recipientTokenBase58: String,
+                               sponsoredPaymaster: Bool, preferredNoteId: UUID? = nil) async throws -> SmashOutcome {
+        try await unshield(selectNotes(for: asset, amount: rawAmount, preferredNoteId: preferredNoteId).map(\.id),
+                           rawAmount, recipientTokenBase58, sponsoredPaymaster)
+    }
+
+    private func unshield(_ ids: [UUID], _ withdrawAmount: UInt64, _ recipientTokenBase58: String,
+                          _ sponsoredPaymaster: Bool) async throws -> SmashOutcome {
         try await transact { plan in
-            let n = try plan.ledger.note(noteId)
+            let (n, right) = try plan.fund(ids, amount: withdrawAmount, pair: true)
             let quote = sponsoredPaymaster ? try paymasterQuote(withdrawAmount: withdrawAmount,
                 recipientTokenBase58: recipientTokenBase58) : nil
             let ctx = try quote?.context ?? Base58.decode(recipientTokenBase58)
-            let request = try plan.ledger.builder().withdraw(n.input, amount: withdrawAmount, context: ctx)
+            let request = try plan.ledger.builder().withdraw(n.input, other: right, amount: withdrawAmount, context: ctx)
             try plan.stage(request, asset: n.asset, amount: withdrawAmount, sponsor: quote)
         }
     }
@@ -662,45 +733,97 @@ extension SmashiesWalletStore {
 
     public func smashAndSend(noteId: UUID, sendAmount: UInt64, recipientAddress: SmashdropPayload?,
                              memoText: String = "") async throws -> SmashOutcome {
+        try await send([noteId], sendAmount, recipientAddress ?? createStealthAddress(), memoText)
+    }
+
+    public func sendAmount(asset: DragonAsset, rawAmount: UInt64, recipientAddress: SmashdropPayload? = nil,
+                           memoText: String = "", preferredNoteId: UUID? = nil) async throws -> SmashOutcome {
+        try await send(selectNotes(for: asset, amount: rawAmount, preferredNoteId: preferredNoteId).map(\.id),
+                       rawAmount, recipientAddress, memoText)
+    }
+
+    private func send(_ ids: [UUID], _ sendAmount: UInt64, _ recipientAddress: SmashdropPayload?,
+                      _ memoText: String) async throws -> SmashOutcome {
         try await transact { plan in
-            let n = try plan.ledger.note(noteId)
-            guard case let .stealthAddress(addr) = try recipientAddress ?? createStealthAddress(),
-                  let address = DiversifiedStealth.Address.parse(addr.bytes)
-            else { throw SmashdropError.invalidDelivery }
+            let (n, right) = try plan.fund(ids, amount: sendAmount, pair: true)
+            let address: DiversifiedStealth.Address?
+            if let recipientAddress {
+                guard case let .stealthAddress(addr) = recipientAddress,
+                      let parsed = DiversifiedStealth.Address.parse(addr.bytes)
+                else { throw SmashdropError.invalidDelivery }
+                address = parsed
+            } else {
+                guard n.asset.wire <= 1 else { throw SmashdropError.invalidDelivery }
+                address = nil
+            }
             let secret = Builder.random()
             let keys = Self.deliveryKeys(secret)
             let coin = Builder.Coin(n.asset.wire, sendAmount, key: keys.key, salt: keys.salt)
-            let request = try plan.ledger.builder().transfer(n.input, to: coin)
+            let request = try plan.ledger.builder().transfer(n.input, other: right, to: coin)
+            let context = address.map { Self.memoContext($0, coin.owner) } ?? (Ledger.pool + request.statement.cm0 + coin.owner)
             var memo: Data?
             if !memoText.isEmpty {
                 let bytes = Data(memoText.utf8)
                 guard bytes.count <= SpliffConstants.inboxMemoBytes,
                       let sealed = InboxMemo.seal(deliveryKey32: secret, nonce12: Builder.random().prefix(12),
-                        context128: Self.memoContext(address, coin.owner),
+                        context128: context,
                         message20: bytes + Data(count: SpliffConstants.inboxMemoBytes - bytes.count))
                 else { throw SmashdropError.invalidMemo }
                 memo = sealed
             }
-            plan.drop = .stealthDelivery(ciphertext: DiversifiedStealth.seal(address: address, secret32: secret),
-                                         inboxMemo48: memo)
+            if let address {
+                plan.drop = .stealthDelivery(ciphertext: DiversifiedStealth.seal(address: address, secret32: secret),
+                                             inboxMemo48: memo)
+            } else {
+                plan.drop = .cashDrop(asset: n.asset, amount: sendAmount, ticket: secret, inboxMemo48: memo)
+            }
             try plan.stage(request, asset: n.asset, amount: sendAmount)
         }
+    }
+
+    public var pendingCashDrops: [(index: UInt32, payload: SmashdropPayload)] {
+        state.pending.values.compactMap { item in
+            guard let frame = item.cashFrame, let payload = try? SmashdropCodec.decodeBinary(frame)
+            else { return nil }
+            return (item.index, payload)
+        }.sorted { $0.index > $1.index }
     }
 
     public func claimDrop(_ payload: SmashdropPayload, contextHex: String = "") async throws -> String {
         try begin("Opening private delivery")
         defer { busyMessage = nil }
         do {
-            guard let viewingKey, case let .stealthDelivery(ciphertext, envelope) = payload,
-                  let opened = DiversifiedStealth.open(sk: viewingKey, ciphertext: ciphertext)
-            else { throw SmashdropError.invalidDelivery }
-            let keys = Self.deliveryKeys(opened.secret32)
+            let secret: Data
+            let envelope: Data?
+            let address: DiversifiedStealth.Address?
+            switch payload {
+            case .stealthDelivery(let ciphertext, let memo):
+                guard let viewingKey, let opened = DiversifiedStealth.open(sk: viewingKey, ciphertext: ciphertext)
+                else { throw SmashdropError.invalidDelivery }
+                secret = opened.secret32
+                address = DiversifiedStealth.address(sk: viewingKey, diversifier16: opened.diversifier)
+                envelope = memo
+            case .cashDrop(let asset, let amount, let ticket, let memo):
+                guard ticket.count == 32, asset.wire <= 1, amount > 0 else { throw SmashdropError.invalidDelivery }
+                secret = ticket
+                address = nil
+                envelope = memo
+            default: throw SmashdropError.invalidDelivery
+            }
+            let keys = Self.deliveryKeys(secret)
             let owner = Crypto.ownerPk(keys.key)
             var text = ""
+            var ctx: Data?
+            if case let .cashDrop(asset, amount, _, _) = payload {
+                let coin = Builder.Coin(asset.wire, amount, key: keys.key, salt: keys.salt)
+                let cm = coin.commitment(Ledger.domain)
+                if let pending = state.pending[owner], pending.commitment != cm { throw SmashdropError.invalidDelivery }
+                ctx = Ledger.pool + cm + owner
+            } else if let address {
+                ctx = contextHex.isEmpty ? Self.memoContext(address, owner) : Crypto.hexDecode(contextHex)
+            }
             if let envelope {
-                let address = DiversifiedStealth.address(sk: viewingKey, diversifier16: opened.diversifier)
-                let ctx = contextHex.isEmpty ? Self.memoContext(address, owner) : Crypto.hexDecode(contextHex)
-                guard let ctx, let message = InboxMemo.open(deliveryKey32: opened.secret32, context128: ctx,
+                guard let ctx, let message = InboxMemo.open(deliveryKey32: secret, context128: ctx,
                                                               envelope48: envelope)
                 else { throw SmashdropError.invalidMemo }
                 text = " " + String(decoding: message.prefix { $0 != 0 }, as: UTF8.self)
@@ -708,7 +831,7 @@ extension SmashiesWalletStore {
             var next = state
             guard next.inbox[owner] == nil else { throw TransportError.invalid("Delivery already claimed.") }
             next.inbox[owner] = SmashdropCodec.encodeBinary(payload)
-            var status = "Delivery authenticated. Awaiting a matching ledger commitment."
+            var status = "Drop saved. Awaiting a matching ledger commitment."
             if let pending = next.pending.removeValue(forKey: owner) {
                 let coin = Builder.Coin(pending.asset.wire, pending.amount, key: keys.key, salt: keys.salt)
                 let note = try DragonNote.make(coin, domain: Ledger.domain, index: pending.index, slot: pending.slot)
@@ -740,8 +863,18 @@ extension SmashiesWalletStore {
     }
 
     public func smashAmmSwap(noteId: UUID, sellAmount: UInt64, usePropVault: Bool) async throws -> SmashOutcome {
+        try await swap([noteId], sellAmount, usePropVault)
+    }
+
+    public func swapAmount(sellAsset: DragonAsset, sellAmount: UInt64, usePropVault: Bool,
+                           preferredNoteId: UUID? = nil) async throws -> SmashOutcome {
+        try await swap(selectNotes(for: sellAsset, amount: sellAmount, preferredNoteId: preferredNoteId).map(\.id),
+                       sellAmount, usePropVault)
+    }
+
+    private func swap(_ ids: [UUID], _ sellAmount: UInt64, _ usePropVault: Bool) async throws -> SmashOutcome {
         try await transact { plan in
-            let n = try plan.ledger.note(noteId)
+            let n = try plan.fund(ids, amount: sellAmount).0
             let builder = try plan.ledger.builder(spot: usePropVault)
             let request: Builder.Request
             if usePropVault {
@@ -754,7 +887,8 @@ extension SmashiesWalletStore {
     }
 
     public func createMiniOrder(
-        noteId: UUID, kind: MiniOrderKind, minOutAmount: UInt64,
+        noteId: UUID? = nil, sellAsset: DragonAsset? = nil, sellAmount: UInt64? = nil,
+        preferredNoteId: UUID? = nil, kind: MiniOrderKind, minOutAmount: UInt64,
         lowerPriceE6: UInt64, upperPriceE6: UInt64,
         altLowerPriceE6: UInt64 = 0, altUpperPriceE6: UInt64 = 0,
         slices: Int = 4, intervalSlots: UInt64 = 30, ttlSlots: UInt64 = 900,
@@ -764,7 +898,13 @@ extension SmashiesWalletStore {
             guard !sealForTeeKeeper else {
                 throw TransportError.invalid("Keeper sealing requires an attested keeper and a trusted image policy.")
             }
-            let n = try plan.ledger.note(noteId)
+            let n: DragonNote
+            if let noteId {
+                n = try plan.ledger.note(noteId)
+            } else if let asset = sellAsset, let amount = sellAmount {
+                let ids = try selectNotes(for: asset, amount: amount, preferredNoteId: preferredNoteId).map(\.id)
+                n = try plan.fund(ids, amount: amount, exact: true).0
+            } else { throw TransportError.invalid("Enter a sell amount.") }
             let dca = kind == .twapDca
             guard let policyKind = MiniSmashiePolicy.Kind(rawValue: kind.rawValue),
                   lowerPriceE6 <= upperPriceE6, altLowerPriceE6 <= altUpperPriceE6, ttlSlots > 0,
@@ -832,10 +972,12 @@ extension SmashiesWalletStore {
         }
     }
 
-    public func mintOutcomePair(usdcNoteId: UUID, amount: UInt64) async throws -> SmashOutcome {
+    public func mintOutcomePair(usdcNoteId: UUID? = nil, preferredNoteId: UUID? = nil, amount: UInt64) async throws -> SmashOutcome {
         try await transact { plan in
             guard plan.ledger.winner == 0 else { throw ProverError.invalid("market already resolved") }
-            let n = try plan.collateral(usdcNoteId, amount: amount)
+            let ids = try usdcNoteId.map { [$0] } ?? selectNotes(for: .mintB, amount: amount,
+                preferredNoteId: preferredNoteId).map(\.id)
+            let n = try plan.collateral(ids, amount: amount)
             let (request, next) = try plan.ledger.builder().partition(n.input, book: plan.ledger.partition, winner: 0)
             plan.ledger.partition = next
             try plan.stage(request, asset: n.asset, amount: amount)
@@ -870,19 +1012,23 @@ private extension PerpPositionRecord {
 
 @available(iOS 18, macOS 15, *)
 extension SmashiesWalletStore {
-    public func providePerpLP(usdcNoteId: UUID, amount: UInt64) async throws -> SmashOutcome {
+    public func providePerpLP(usdcNoteId: UUID? = nil, preferredNoteId: UUID? = nil, amount: UInt64) async throws -> SmashOutcome {
         try await transact { plan in
-            let n = try plan.collateral(usdcNoteId, amount: amount)
+            let ids = try usdcNoteId.map { [$0] } ?? selectNotes(for: .mintB, amount: amount,
+                preferredNoteId: preferredNoteId).map(\.id)
+            let n = try plan.collateral(ids, amount: amount)
             let (request, next) = try plan.ledger.builder().liquidity(n.input, market: plan.ledger.market)
             plan.ledger.market = next
             try plan.stage(request, asset: n.asset, amount: amount)
         }
     }
 
-    public func openPerpPosition(usdcNoteId: UUID, isLong: Bool, collateral: UInt64,
+    public func openPerpPosition(usdcNoteId: UUID? = nil, preferredNoteId: UUID? = nil, isLong: Bool, collateral: UInt64,
                                  leverageX: Double, maxGainCap: UInt64) async throws -> SmashOutcome {
         try await transact { plan in
-            let n = try plan.collateral(usdcNoteId, amount: collateral)
+            let ids = try usdcNoteId.map { [$0] } ?? selectNotes(for: .mintB, amount: collateral,
+                preferredNoteId: preferredNoteId).map(\.id)
+            let n = try plan.collateral(ids, amount: collateral)
             let (request, next, lease) = try plan.ledger.builder().open(n.input, market: plan.ledger.market,
                 long: isLong, leverage: leverageX, gain: maxGainCap)
             plan.ledger.market = next
@@ -927,7 +1073,7 @@ extension SmashiesWalletStore {
 @available(iOS 18, macOS 15, *)
 extension SmashiesWalletStore {
     public func collarAgentBank(
-        noteId: UUID, carveAmount: UInt64, maxSpendCap: UInt64, windowSlots: UInt64,
+        noteId: UUID? = nil, asset: DragonAsset = .mintB, preferredNoteId: UUID? = nil, carveAmount: UInt64, maxSpendCap: UInt64, windowSlots: UInt64,
         maxConfBps: UInt32, actionMask: UInt32
     ) async throws -> (SmashOutcome, DelegatedAgentGrant) {
         let key = Builder.random()
@@ -936,12 +1082,15 @@ extension SmashiesWalletStore {
             requestedActionMask: actionMask, maxConfBps: maxConfBps, regimeLut: Data(repeating: 255, count: 32),
             covSalt: Builder.random())
         let result = try await transact { plan in
-            let n = try plan.ledger.note(noteId)
-            guard n.asset.wire <= 1, !n.isCollaredAgent, carveAmount <= maxSpendCap, windowSlots > 0 else {
+            let ids = try noteId.map { [$0] } ?? selectNotes(for: asset, amount: carveAmount,
+                preferredNoteId: preferredNoteId).map(\.id)
+            let (n, right) = try plan.fund(ids, amount: carveAmount, pair: true)
+            guard n.asset.wire <= 1, !n.isCollaredAgent, maxSpendCap > 0,
+                  (grant.spec.recursiveChange || carveAmount <= maxSpendCap), windowSlots > 0 else {
                 throw ProverError.invalid("agent grant amount or duration")
             }
             let coin = Builder.Coin(n.asset.wire, carveAmount, key: key, rule: grant.spec)
-            let request = try plan.ledger.builder().transfer(n.input, to: coin)
+            let request = try plan.ledger.builder().transfer(n.input, other: right, to: coin)
             try plan.stage(request, asset: n.asset, amount: carveAmount, label: "Collared Rune Dragon")
         }
         return (result, grant)
@@ -951,12 +1100,13 @@ extension SmashiesWalletStore {
         let n = try state.note(noteId)
         guard n.isCollaredAgent else { throw ProverError.invalid("missing covenant") }
         if attemptIllegalWithdraw {
-            // Exercise the committed owner and COV1 predicate, even if the UI
+            // Exercise the committed owner and spending rule, even if the UI
             // already knows that the action mask excludes withdrawals.
             return try await smashAndUnshield(noteId: noteId, withdrawAmount: n.rawValue,
                 recipientTokenBase58: Base58.encode(Builder.random()), sponsoredPaymaster: false)
         }
-        return try await smashAmmSwap(noteId: noteId, sellAmount: n.rawValue, usePropVault: false)
+        let limit = n.covenant?.maxSpendValue ?? 0
+        return try await smashAmmSwap(noteId: noteId, sellAmount: min(limit, n.rawValue), usePropVault: false)
     }
 
     /// Pin independently of the relay. A network retrieval never imports

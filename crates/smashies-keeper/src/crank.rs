@@ -20,9 +20,7 @@ const VK_BYTES: usize = SPLIFF_NSIS * (SPLIFF_BLK_RINGS + SPLIFF_LEAF_RINGS) * 4
 const MATCHER_BATCH: usize = 512;
 const PAGE_TOTAL: usize = 40;
 const PAGE_WRITTEN: usize = 44;
-fn cone_offset(row: usize) -> usize {
-    dword(PINS, 64 + 4 * row)
-}
+const ROW_START: usize = 8 + (SPLIFF_M + 1) * 4;
 pub(crate) fn ro(a: Address) -> AccountMeta {
     AccountMeta::new_readonly(a, false)
 }
@@ -120,7 +118,7 @@ pub struct Route {
     pub vault: Key,
     pub scratch: Key,
     pub vk: Key,
-    pub cone: Key,
+    pub smsh: Key,
     pub signing_receipt: Option<Key>,
     pub pyth: Option<Key>,
     pub venue: Venue,
@@ -530,14 +528,14 @@ pub struct Crank<'a> {
     receipt: Address,
     matcher: Option<Address>,
     spent: [Address; 2],
-    cone_hash: Digest,
+    smsh_hash: Digest,
 }
 impl<'a> Crank<'a> {
     pub fn new(route: &'a Route, relay: &'a Relay) -> Result<Self> {
         let matcher = route.matcher(relay)?;
         let receipt = route.receipt();
         route.settlement(relay)?;
-        let cone_hash = if matcher.is_some() {
+        let smsh_hash = if matcher.is_some() {
             relay.policy()
         } else {
             bytes(PINS, 32)
@@ -548,7 +546,7 @@ impl<'a> Crank<'a> {
                 route.payer.0,
                 route.scratch.0,
                 receipt,
-                route.cone.0,
+                route.smsh.0,
                 route.vk.0,
                 route.program.0,
                 route.vault.0,
@@ -565,8 +563,15 @@ impl<'a> Crank<'a> {
             receipt,
             matcher,
             spent: route.spent(relay),
-            cone_hash,
+            smsh_hash,
         })
+    }
+    fn stride(&self) -> usize {
+        if self.matcher.is_some() {
+            CUSTOM_STAGE1_ROWS
+        } else {
+            STAGE1_ROWS
+        }
     }
     fn page(&self) -> Page<'_> {
         let r = self.route;
@@ -585,7 +590,7 @@ impl<'a> Crank<'a> {
         let mut accounts = vec![
             sign(r.payer.0),
             rw(r.scratch.0),
-            ro(if terminal { r.vk.0 } else { r.cone.0 }),
+            ro(if terminal { r.vk.0 } else { r.smsh.0 }),
             AccountMeta::new(self.receipt, begin && r.signing_receipt.is_some()),
         ];
         let mut data = vec![if terminal { IX_STAGE2 } else { IX_STAGE1 } as u8];
@@ -630,8 +635,8 @@ impl<'a> Crank<'a> {
                 (SPLIFF_M, 0)
             }
         };
-        for row in (1..=cursor / STAGE1_ROWS).rev() {
-            steps.push(self.stage(Phase::Continue(row * STAGE1_ROWS)));
+        for row in (1..=cursor / self.stride()).rev() {
+            steps.push(self.stage(Phase::Continue(row * self.stride())));
         }
         for j in parts..STAGE2_PARTS {
             steps.push(self.stage(Phase::Terminal(j + 1)));
@@ -713,12 +718,12 @@ impl<'a> Crank<'a> {
         let cursor = word(d, RC_CURSOR) as usize;
         if status == 0 || (status == 1 && cursor == 0) {
             require(
-                bytes::<32>(d, RC_LINEAR) == self.cone_hash,
-                "receipt cone mismatch",
+                bytes::<32>(d, RC_LINEAR) == self.smsh_hash,
+                "receipt smsh mismatch",
             )?;
         }
         let (cursor, parts) = match (status, cursor) {
-            (0, c) if c > 0 && c <= SPLIFF_M && c % STAGE1_ROWS == 0 => (c, 0),
+            (0, c) if c > 0 && c <= SPLIFF_M && c % self.stride() == 0 => (c, 0),
             (1, 0) => (0, 0),
             (1, c) if c % 2 == 1 && c < SPLIFF_KAPPA => (0, c.div_ceil(2)),
             (2, SPLIFF_KAPPA) => (0, STAGE2_PARTS),
@@ -774,19 +779,16 @@ impl<'a> Crank<'a> {
         if let Progress::Verifying { cursor: 0, .. } = state {
             return Ok(());
         }
-        artifact(
-            s.get(&r.cone.0),
-            program,
-            2,
-            cone_offset(SPLIFF_M),
-            self.cone_hash,
-        )?;
+        let page = s.get(&r.smsh.0).ok_or("missing program page")?;
+        let len = page.data.len().saturating_sub(SCRATCH_HEADER_LEN);
+        require(len >= ROW_START + SPLIFF_M, "truncated program page")?;
+        artifact(Some(page), program, 2, len, self.smsh_hash)?;
         if let Some(key) = self.matcher {
             let prop = s.get(&key).ok_or("missing PropVault")?;
             require(
                 typed(prop, program, PROP_LEN, MAGIC_PROP)
-                    && bytes::<32>(&prop.data, PROP_CONE) == self.cone_hash
-                    && bytes::<32>(&v.data, V_PROP) == key.to_bytes()
+                    && bytes::<32>(&prop.data, PROP_SMSH) == self.smsh_hash
+                    && bytes::<32>(&prop.data, VENUE_STATE) != [0; 32]
                     && bytes::<32>(&prop.data, 8) == r.vault.0.to_bytes(),
                 "PropVault pin mismatch",
             )?;
@@ -808,7 +810,7 @@ pub fn resume_crank(chain: &mut impl ChainTransport, job: &Crank<'_>) -> Result<
     let r = job.route;
     let keys = [r.scratch.0, job.receipt, job.spent[0], job.spent[1]];
     let mut initial = keys.to_vec();
-    initial.extend([r.vault.0, r.vk.0, r.cone.0]);
+    initial.extend([r.vault.0, r.vk.0, r.smsh.0]);
     initial.extend(job.matcher);
     let mut previous = usize::MAX;
     loop {
@@ -872,14 +874,19 @@ pub fn resume_crank(chain: &mut impl ChainTransport, job: &Crank<'_>) -> Result<
 
 pub fn validate_matcher(data: &[u8]) -> Result<Digest> {
     require(
-        data.len() == cone_offset(SPLIFF_M)
-            && &data[..4] == b"CONE"
-            && data[4..6] == 1u16.to_le_bytes()
+        data.len() >= ROW_START + SPLIFF_M
+            && &data[..4] == b"SMSH"
+            && data[4..6] == 0u16.to_le_bytes()
             && data[6..8] == (SPLIFF_M as u16).to_le_bytes(),
-        "invalid cone header or size",
+        "invalid smsh header or size",
     )?;
+    let mut start = ROW_START;
+    require(dword(data, 8) == start, "invalid program index")?;
     for i in 0..SPLIFF_M {
-        let row = &data[cone_offset(i)..cone_offset(i + 1)];
+        let end = dword(data, 12 + 4 * i);
+        require(start < end && end <= data.len(), "invalid row boundary")?;
+        let row = &data[start..end];
+        start = end;
         require(
             row.len() == 1 + 3 * row[0] as usize,
             "wrong matcher row arity",
@@ -897,6 +904,7 @@ pub fn validate_matcher(data: &[u8]) -> Result<Digest> {
         }
         require(weight <= SPLIFF_MAX_CONE_L1, "excessive matcher row norm")?;
     }
+    require(start == data.len(), "trailing program data")?;
     Ok(sha(&[data]))
 }
 

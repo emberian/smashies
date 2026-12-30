@@ -228,8 +228,10 @@ def Witness.crossMiniProp (w : Witness) (s : SpliffStatement) : Bool :=
 
 def Witness.covenantsOK (w : Witness) (s : SpliffStatement) : Bool :=
   let check := fun (n : Note) (spec : Option Covenant.Spec) =>
-    spec.all (fun c => Covenant.permits c s.action n.value s.slot s.priceE6 s.confE6)
-  check w.left.note w.covenants.1 && check w.right.note w.covenants.2
+    spec.all (fun c => Covenant.permitsSpend c s.action n w.out0 w.out1 s.amountOut s.slot s.priceE6 s.confE6)
+  check w.left.note w.covenants.1 && check w.right.note w.covenants.2 &&
+    Covenant.requiredChange w.left.note w.covenants.1 +
+      Covenant.requiredChange w.right.note w.covenants.2 ≤ w.out1.value
 
 def Witness.predicate (w : Witness) (s : SpliffStatement) : Bool :=
   let a := s.asset
@@ -294,9 +296,9 @@ def checkWitness (s : SpliffStatement) (w : Witness) : Bool :=
   [w.terms.allow,w.terms.alternative,w.terms.inbox].all (·.size == 32) &&
   w.pool.size == 64 && s.domain == sha256 (frame #[w.pool,w.context]) &&
   w.opening.size == 32 && [w.sold,w.received,w.earliest].all (· < 2^64) &&
-  w.left.valid d s.anchor w.covenants.1 && w.right.valid d s.anchor w.covenants.2 &&
-  w.out0.valid && w.out1.valid && w.left.nf d == s.nf0 && w.right.nf d == s.nf1 &&
-  w.out0.cm d == s.cm0 && w.out1.cm d == s.cm1 && w.predicate s
+  w.left.valid (w.leftDomain s) s.anchor w.covenants.1 && w.right.valid d s.anchor w.covenants.2 &&
+  w.out0.valid && w.out1.valid && w.left.nf (w.leftDomain s) == s.nf0 && w.right.nf d == s.nf1 &&
+  w.out0.cm (w.out0Domain s) == s.cm0 && w.out1.cm d == s.cm1 && w.predicate s
 
 def noteBytes := 1 + 8 + 2*32
 def spendBytes := noteBytes + 32 + 4 + SPLIFF_TREE_DEPTH*128
@@ -322,7 +324,7 @@ def Witness.encode (w : Witness) : ByteArray :=
     return frame #[note s.note,s.sk,le s.idx 4,path]
   let record := fun (c : Option Covenant.Spec) => (c.map Covenant.Spec.encode).getD (le 0 96)
   let extra := if w.covenants.1.isNone && w.covenants.2.isNone then ByteArray.empty
-    else frame #["COV1".toUTF8,record w.covenants.1,record w.covenants.2]
+    else frame #["RULE".toUTF8,record w.covenants.1,record w.covenants.2]
   w.pool ++ spend w.left ++ spend w.right ++ note w.out0 ++ note w.out1 ++ w.terms.encode ++
     w.opening ++ le w.sold 8 ++ le w.received 8 ++ le w.earliest 8 ++ w.context ++ w.reserves ++ extra
 
@@ -349,7 +351,7 @@ def Witness.decode (b : ByteArray) : Option Witness := do
     some (Covenant.Spec.mk (u j) (u (j+8)) (u (j+16)) (getLE b (j+24) 4) (getLE b (j+28) 4)
       (h (j+32)) (h (j+64)))
   let pair ← if base == b.size then pure (none,none) else do
-    guard (b.extract base (base+4) == "COV1".toUTF8)
+    guard (b.extract base (base+4) == "RULE".toUTF8)
     let l := record (base+4)
     let r := record (base+100)
     guard (l.isSome || r.isSome)

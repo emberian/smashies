@@ -33,7 +33,9 @@ def fixture (name : String) (price conf slot : Nat) (preimage : ByteArray) :
   let note := fun i a v => Note.mk a v (ownerPk (sk i)) (sk (i+32))
   let x := {note 1 asset sold with pk := Covenant.ownerPk (sk 1) spec}
   let y := note 2 1 (if initial then received else 0)
-  let some (root,path) := appendPairPure Tree.emptyFrontier 0 (x.cm d) (y.cm d) | throw "prop path"
+  let leftDomain := if asset == ASSET_PROP_LP then shareDomain pool ctx else d
+  let outDomain := if initial then shareDomain pool ctx else d
+  let some (root,path) := appendPairPure Tree.emptyFrontier 0 (x.cm leftDomain) (y.cm d) | throw "prop path"
   let l : Spend := ⟨x,sk 1,0,path⟩
   let r : Spend := ⟨y,sk 2,1,path⟩
   let out0 := if initial then note 3 ASSET_PROP_LP shares else if fill then note 3 1 received else note 3 0 sold
@@ -45,7 +47,7 @@ def fixture (name : String) (price conf slot : Nat) (preimage : ByteArray) :
     reserves := frame #[before.encode,curve.encode,sk 22,le shares 8] }
   let s : SpliffStatement := {
     action := ACT_PROP_AMM, asset, branch := fill.toNat, domain := sha256 (pool ++ ctx), anchor := root
-    nf0 := l.nf d, nf1 := r.nf d, cm0 := out0.cm d, cm1 := out1.cm d
+    nf0 := l.nf leftDomain, nf1 := r.nf d, cm0 := out0.cm outDomain, cm1 := out1.cm d
     policyCommit := if initial then zero32 else ctx.extract 120 152
     priceE6 := price, confE6 := conf, slot }
   unless checkWitness s w do throw "invalid PropVault witness"
@@ -85,6 +87,30 @@ def refusals : IO Unit := do
   for bad in [{c with minSlot := s.slot+1},{c with maxSlot := s.slot-1},
       {c with maxSpendValue := 103},{c with maxConfBps := 0},{c with regimeLut := zero32}] do
     test (!Covenant.permits bad s.action 104 s.slot s.priceE6 s.confE6) "covenant rule"
+  -- A fully authenticated large treasury pays only the 104-atom quote.
+  let rule := {c with allowedActionMask := c.allowedActionMask |||
+    Covenant.RULE_FLAG_RECURSIVE_CHANGE ||| Covenant.RULE_FLAG_ASSET_PRESERVING}
+  let treasury := {w.left.note with value := 10000, pk := Covenant.ownerPk w.left.sk (some rule)}
+  let change := {w.out1 with value := treasury.value - w.sold, pk := treasury.pk}
+  let some (anchor,path) := appendPairPure Tree.emptyFrontier 0 (treasury.cm w.domain) (w.right.note.cm w.domain)
+    | throw (IO.userError "treasury path")
+  let input := {w.left with note := treasury, path}
+  let spend := {w with left := input, out1 := change, covenants := (some rule,none)}
+  let stmt := {s with anchor, nf0 := input.nf w.domain, cm1 := change.cm w.domain}
+  let some decoded := Witness.decode spend.encode | throw (IO.userError "treasury encoding")
+  test (rule.encode.size == 96 && checkWitness stmt decoded) "treasury spend"
+  let diverted := {change with pk := w.out0.pk}
+  test (!checkWitness {stmt with cm1 := diverted.cm w.domain} {spend with out1 := diverted})
+    "diverted change"
+  let allow := fun (c : Covenant.Spec) (n y : Note) (withdraw : Nat) =>
+    Covenant.permitsSpend c s.action n w.out0 y withdraw s.slot s.priceE6 s.confE6
+  test (!allow c treasury change 0 && !allow rule treasury {change with value := change.value-1} 0 &&
+    !allow rule treasury {change with asset := 1} 0 && !allow rule treasury change 1 &&
+    allow rule {treasury with value := 2^64-1} {change with value := 2^64-1} 0)
+    "treasury limits"
+  let both := {spend with right := input, covenants := (some rule,some rule)}
+  test (!both.covenantsOK s && ({both with out1 := {change with value := 2*change.value}}).covenantsOK s)
+    "combined change"
   test (!riskCheck 500 1000 1000 1000 980 80 100 && !riskCheck 500 1000 1200 1000 1000 100 100)
     "fairness and historical drawdown"
   let a := w.propState
@@ -124,7 +150,7 @@ def refusals : IO Unit := do
   let some parsed := Witness.decode add.encode | throw (IO.userError "LP add decoding")
   test (checkWitness stmt parsed && (parsed.propNext stmt).cumSellFlow == a.cumSellFlow &&
     !checkWitness stmt {parsed with covenants := (none,none)}) "LP add and second covenant"
-  test ((Witness.decode (lp.encode ++ "COV1".toUTF8 ++ le 0 192)).isNone)
+  test ((Witness.decode (lp.encode ++ "RULE".toUTF8 ++ le 0 192)).isNone)
     "noncanonical empty covenant extension"
 
 end Smashies.PropFixtures

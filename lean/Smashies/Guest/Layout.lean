@@ -153,13 +153,13 @@ def propSchema : RecordSchema where
   name := "prop"
   magic := some "SPLFPRM1"
   fields := venueFields ++ [
-    ⟨"fairness", .u64⟩, ⟨"drawdown", .u64⟩, ⟨"stale", .u64⟩, ⟨"cone", .bytes 32⟩]
+    ⟨"fairness", .u64⟩, ⟨"drawdown", .u64⟩, ⟨"stale", .u64⟩, ⟨"smsh", .bytes 32⟩]
 
 def MAGIC_PROP := strToU64LE (propSchema.magic.get (by decide))
 def PROP_FAIRNESS := propSchema.offsetOf "fairness"
 def PROP_DRAWDOWN := propSchema.offsetOf "drawdown"
 def PROP_STALE := propSchema.offsetOf "stale"
-def PROP_CONE := propSchema.offsetOf "cone"
+def PROP_SMSH := propSchema.offsetOf "smsh"
 def PROP_LEN := propSchema.byteSize
 
 def perpSchema : RecordSchema where
@@ -396,7 +396,7 @@ theorem deployed_layout_exact :
     [VENUE_STATE, POOL_LEN] = [40, 72] ∧
     [M_STRIKE, M_END, M_WIN, MARKET_LEN] =
       [72, 80, 88, 96] ∧
-    [PROP_FAIRNESS, PROP_DRAWDOWN, PROP_STALE, PROP_CONE, PROP_LEN] =
+    [PROP_FAIRNESS, PROP_DRAWDOWN, PROP_STALE, PROP_SMSH, PROP_LEN] =
       [72, 80, 88, 96, 128] ∧
     PERP_LEN = 72 ∧
     [P_PUBLIC, P_AGGREGATES, PUBLIC_PERP_LEN] =

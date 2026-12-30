@@ -546,7 +546,7 @@ theorem sealed_epoch_spendable_after_any_rollovers
     SealedEpochRoot id W k vaultKey sealedEpoch sealedRoot ∧
     checkAnchorWithEpoch ring vaultKey curEpoch (readEpochRoot id W k) s.anchor = true ∧
     (0 < w.left.note.value →
-      Tree.authenticate (w.left.note.cm w.domain) w.left.idx w.left.path = sealedRoot) ∧
+      Tree.authenticate (w.left.note.cm (w.leftDomain s)) w.left.idx w.left.path = sealedRoot) ∧
     (0 < w.right.note.value →
       Tree.authenticate (w.right.note.cm w.domain) w.right.idx w.right.path = sealedRoot) := by
   have now := epoch_root_irreversible_across_life writes life k vaultKey sealedEpoch sealedRoot e he sealed

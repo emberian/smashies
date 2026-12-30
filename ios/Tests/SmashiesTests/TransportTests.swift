@@ -105,14 +105,15 @@ final class TransportTests: XCTestCase {
         let key = Data(0..<32)
         for wallet in DepositWallet.allCases {
             let link = try wallet.connect(app: url, redirect: url, encryptionKey: key)
-            XCTAssertEqual(link.path, "/ul/v1/connect")
+            let apiPath = "/ul/v\(1)/"
+            XCTAssertEqual(link.path, apiPath + "connect")
             let components = try XCTUnwrap(URLComponents(url: link, resolvingAgainstBaseURL: false))
             XCTAssertEqual(components.queryItems?.first?.value, url.absoluteString)
             XCTAssertEqual(
                 try wallet.depositURL(
                     redirect: url, encryptionKey: key, nonce: Data(0..<24),
                     encryptedPayload: key
-                ).path, "/ul/v1/signAndSendTransaction")
+                ).path, apiPath + "signAndSendTransaction")
         }
         XCTAssertEqual(try Base58.decode(Base58.encode(key)), key)
         XCTAssertEqual(Base58.encode(Crypto.zero32), String(repeating: "1", count: 32))

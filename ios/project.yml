@@ -55,6 +55,10 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         NSFaceIDUsageDescription: "Authenticate Apple Secure Enclave access for shielded Smashies keys."
         NFCReaderUsageDescription: "Read and write compact .smashdrop payloads via NFC tags."
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            "127.0.0.1":
+              NSExceptionAllowsInsecureHTTPLoads: true
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

@@ -17,6 +17,7 @@ import {m61,fpAdd,fpSub,fpMul,mul,matVec,ntt,digits,normOK,sampleLevel9,entropyB
   baseDraw,acceptShift,expNeg192} from '../src/spliff-field.js';
 import {matcherDigest,parseCone,buildTrace,evaluateCone,gram,fold,packColumns} from '../src/spliff-cone.js';
 import {witnessPrefixBytes,spendBytes,decimalE6,formatE6,regimeIndex,encodeDelegate,decodeStatement,encodeStatement,
+  RULE_FLAG_RECURSIVE_CHANGE,RULE_FLAG_ASSET_PRESERVING,checkCovenant,noteDomains,
   permits,checkWitness,noteCommit,decodeWitness,encodeWitness,balanced,merkleTree,pathRoot,ownerPk,nullifier} from '../src/spliff-wire.js';
 import {createPool,prepare,verificationKey,proveSpliff,verifySpliff,proofRelay,verifyRelay,offsets,stream,runJob} from '../src/smashies-prover.js';
 import {marketRoute,sealMatcher,verifyStage1,packetPlan,compareElf,packet,settlement} from '../src/solana-tx.js';
@@ -60,7 +61,7 @@ test('Lean parameter emitter, public matrices and cone bytes',async t=>{
   run('emit-spliff-artifacts',dir);
   duration('Worker setup (keys and DAG)',prepare);
   same(verificationKey(),await bytes(join(dir,'spliff_vk.bin')));
-  same(un64(C.CONE_BASE64),await bytes(join(dir,'spliff_cone.bin')));
+  same(un64(C.SMSH_BASE64),await bytes(join(dir,'kernel.smsh')));
 });
 
 test('M61 / Fp3, eight degree-32 slots, negacyclic product and balanced radix 15',()=>{
@@ -205,7 +206,7 @@ test('Decimal u64, 2D regimes, OCO selection, DCA schedule and denial checks',()
 
 test('128-column cone trace, Gram, INT8 fold and Bin1 against scalar dot products',()=>{
   const v=V.newVault(),{statement,witness}=V.draftFill(v,policy(v),V.fixture);
-  const cone=parseCone(un64(C.CONE_BASE64));
+  const cone=parseCone(un64(C.SMSH_BASE64));
   const weights=Int8Array.from(stream(Uint8Array.of(8),K*TAU),x=>x%255-127);
   const {g,z,trace}=duration('Full cone + Gram + fold',()=>{
     const trace=buildTrace(cone,decodeStatement(statement),decodeWitness(witness));
@@ -505,7 +506,7 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
   const route=Object.fromEntries(['program','blockhash','payer','vault','receipt','scratch','nf0','nf1',
     'wallet','reserve','mint','authority','token','order','feed','payer2','receipt2','scratch2',
     'nf20','nf21','order2','lot','venue','newState'].map(k=>[k,random(32)]));
-  const cone=parseCone(un64(C.CONE_BASE64));
+  const cone=parseCone(un64(C.SMSH_BASE64));
   const scheduledByAction=[0,118,118,118,116,78,117,118,118,117,118,79,81,81,81];
   const propSchedule={'prop-mint':117,'prop-fill':80,'prop-redeem':78};
   const actions=['deposit','transfer','withdraw','create','oco0','oco1','dca','cancel','cross','cross1',
@@ -523,7 +524,7 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
     assert(trace.used<=trace.scheduled && trace.scheduled<=K,action);
     same(encodeWitness(opening),w);same(encodeStatement(decoded),s);
     if (decoded.action>=C.ACT_PERP_LP) {
-      const r={...route,...marketRoute(s,opening.context),vk:random(32),cone:random(32),scratchLamports:D.solanaRentExemptLamports(C.SCRATCH_LEN)};
+      const r={...route,...marketRoute(s,opening.context),vk:random(32),smsh:random(32),scratchLamports:D.solanaRentExemptLamports(C.SCRATCH_LEN)};
       const plan=packetPlan(s,proof,r);
       assert.equal(Object.values(plan).flat().length,27);
       const open=decoded.action===C.ACT_PERP_OPEN;
@@ -554,9 +555,10 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
       }
       if (action==='prop-fill') {
         assert(opening.covenants[0]);
+        same(w.slice(-196,-192),new TextEncoder().encode('RULE'));
         assert.throws(()=>proveSpliff(s,w.slice(0,-196),seed));
         assert.throws(()=>proveSpliff(s,edited(w,w.length-196),seed));
-        const custom=encodeStatement({...decoded,terms:sha(un64(C.CONE_BASE64))});
+        const custom=encodeStatement({...decoded,terms:sha(un64(C.SMSH_BASE64))});
         for (const preallocatedReceipt of [true,false]) {
           const p=verifyStage1(custom,{...r,preallocatedReceipt});
           const config=42+p[41]*32;
@@ -582,7 +584,7 @@ test('Other cash, order, cross and venue fixtures reproduce Lean bytes and fit s
 });
 
 function checkPackets(statement,proof,w) {
-  const r=Object.fromEntries(['program','blockhash','payer','vault','scratch','receipt','vk','cone',
+  const r=Object.fromEntries(['program','blockhash','payer','vault','scratch','receipt','vk','smsh',
     'order','feed','nf0','nf1'].map(k=>[k,random(32)]));
   r.venue=w.context.slice(80,112);
   r.newState=w.context.slice(144,176);
@@ -747,8 +749,103 @@ test('Perp fork handles adverse marks, maintenance, expiry and shielded cash',()
   assert.equal(payoff(dust,{fundL:-1n,fundS:1n},11n).pnl,-1n);
 });
 
+test('Recursive change stays bound to the same key and asset, including at the cap',()=>{
+  const c={cap:250n,minSlot:1n,maxSlot:400000000n,mask:4n|RULE_FLAG_RECURSIVE_CHANGE|RULE_FLAG_ASSET_PRESERVING,
+    conf:10n,lut:new Uint8Array(32).fill(255),salt:random(32)};
+  const v=V.newVault(),draft=amount=>V.draftCovenant(v,c,10000n,V.fixture,amount);
+  const {statement,witness}=draft(200n),s=decodeStatement(statement),w=decodeWitness(witness);
+  assert.equal(w.covenants[0].mask,c.mask);
+  assert(checkWitness(s,w));
+  assert.equal(w.out1.value,9800n);
+  same(w.left.note.pk,w.out1.pk);
+  assert.doesNotThrow(()=>draft(250n));
+  assert.throws(()=>draft(251n),/Covenant refused/);
+  const spend=(change,stmt=s,rule=c,n=w.left.note)=>checkCovenant(rule,stmt,n,w.out0,change);
+  assert(!spend({...w.out1,asset:1}));
+  assert(!spend({...w.out1,pk:w.out0.pk}));
+  assert(!spend(w.out1,s,{...c,mask:4n}));
+  assert(!spend(w.out1,{...s,amountOut:1n,action:3},{...c,mask:c.mask|8n}));
+  assert(!spend(w.out1,{...s,action:30}));
+  assert(!checkCovenant(c,s,w.left.note,{...w.out0,asset:8},w.out1));
+  const max=(1n<<64n)-1n;
+  assert(spend({...w.out1,value:max},s,c,{...w.left.note,value:max}));
+  assert(spend({...w.out1,value:0n},s,c,{...w.left.note,value:250n}));
+  assert(!spend({...w.out1,value:0n,pk:w.out0.pk},s,c,{...w.left.note,value:250n}));
+  for (const patch of [{pk:w.out0.pk},{value:9749n}]) {
+    const out1={...w.out1,...patch},out0={...w.out0,value:10000n-out1.value},d=sha(w.pool);
+    assert.throws(()=>checkWitness({...s,cm0:noteCommit(d,out0),cm1:noteCommit(d,out1)},
+      {...w,out0,out1}),/Covenant refused/);
+  }
+});
+
+function treasuryInput(tree,idx,note,sk) {
+  const siblings=tree.path(idx),path=[];
+  for (let level=0;level<C.SPLIFF_TREE_DEPTH;level++) {
+    const quad=siblings.slice(3*level,3*level+3);
+    quad.splice((idx>>>(2*level))&3,0,new Uint8Array(32));
+    path.push(quad);
+  }
+  return {note,sk,idx,path};
+}
+
+test('Two funded treasury inputs cannot count the same change twice',()=>{
+  const c={cap:250n,minSlot:1n,maxSlot:400000000n,mask:4n|RULE_FLAG_RECURSIVE_CHANGE,
+    conf:10n,lut:new Uint8Array(32).fill(255),salt:random(32)};
+  const draft=V.draftCovenant(V.newVault(),c,10000n,V.fixture,200n);
+  const w=decodeWitness(draft.witness),s=decodeStatement(draft.statement),d=sha(w.pool);
+  const {note,sk}=w.left,other={...note,salt:random(32)};
+  const leaves=[noteCommit(d,note),noteCommit(d,other)],tree=merkleTree(leaves);
+  const left=treasuryInput(tree,0,note,sk),right=treasuryInput(tree,1,other,sk);
+  const pay=value=>{
+    const out0={...w.out0,value},out1={...w.out1,value:20000n-value};
+    return checkWitness({...s,anchor:tree.anchor,nf0:nullifier(d,sk,leaves[0],0,false),
+      nf1:nullifier(d,sk,leaves[1],1,false),cm0:noteCommit(d,out0),cm1:noteCommit(d,out1)},
+      {...w,left,right,out0,out1,covenants:[c,c]});
+  };
+  assert(pay(500n));
+  assert.throws(()=>pay(501n),/Insufficient combined change/);
+});
+
+test('A second checked transfer spends the previous treasury change on the right',async t=>{
+  const c={cap:250n,minSlot:1n,maxSlot:400000000n,mask:4n|RULE_FLAG_RECURSIVE_CHANGE|RULE_FLAG_ASSET_PRESERVING,
+    conf:10n,lut:new Uint8Array(32).fill(255),salt:random(32)};
+  const first=V.draftCovenant(V.newVault(),c,10000n,V.fixture,200n);
+  const w=decodeWitness(first.witness),s=decodeStatement(first.statement),d=sha(w.pool);
+  const idx=first.leaves.length-1,tree=merkleTree(first.leaves);
+  const right=treasuryInput(tree,idx,w.out1,w.left.sk);
+  const left={...w.right,note:{...w.right.note,salt:random(32)}};
+  const out0={...w.out0,value:250n,salt:random(32)},out1={...right.note,value:9550n,salt:random(32)};
+  const next={...w,left,right,out0,out1,covenants:[null,c],sold:250n,received:250n};
+  const nextS={...s,anchor:tree.anchor,nf0:nullifier(d,left.sk,noteCommit(d,left.note),left.idx,true),
+    nf1:nullifier(d,right.sk,s.cm1,idx,false),cm0:noteCommit(d,out0),cm1:noteCommit(d,out1)};
+  assert(checkWitness(nextS,next));
+  assert.equal(s.amountOut+nextS.amountOut,0n);
+  const dir=await mkdtemp(join(tmpdir(),'treasury-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const statement=encodeStatement(nextS),witness=encodeWitness(next);
+  const stmt=join(dir,'statement'),input=join(dir,'witness'),proof=join(dir,'proof');
+  await writeFile(stmt,statement);await writeFile(input,witness);
+  run('prove-spliff',input,stmt,proof);
+  assert(verifySpliff(statement,await bytes(proof)));
+  await writeFile(stmt,first.statement);await writeFile(proof,proveSpliff(first.statement,first.witness));
+  assert.match(run('verify-spliff',stmt,proof),/verified/i);
+});
+
+test('Registered venue LP notes bind the venue even when the matcher digest is shared',()=>{
+  const pool=random(64),context=random(160);
+  const s={action:C.ACT_PROP_AMM,asset:0,branch:0};
+  const minted=noteDomains(s,{pool,context});
+  same(minted.left,sha(pool));
+  const burn={...s,asset:C.ASSET_PROP_LP};
+  same(minted.out0,noteDomains(burn,{pool,context}).left);
+  context[0]^=1;
+  assert.notDeepEqual(minted.out0,noteDomains(burn,{pool,context}).left);
+  context.fill(0,120,152);
+  same(noteDomains(burn,{pool,context}).left,sha(pool));
+});
+
 test('Priced transfers reserve the same work for zero, one or two covenants',()=>{
-  const cone=parseCone(un64(C.CONE_BASE64)),v=V.newVault();
+  const cone=parseCone(un64(C.SMSH_BASE64)),v=V.newVault();
   const c={cap:10n,minSlot:1n,maxSlot:400000000n,mask:4n,conf:10n,lut:new Uint8Array(32).fill(255),salt:random(32)};
   for (const [left,right] of [[null,null],[c,null],[null,c],[c,c]]) {
     const {statement,witness}=V.draftCovenant(v,left,10n,V.fixture);
@@ -770,7 +867,7 @@ test('Priced transfers reserve the same work for zero, one or two covenants',()=
   }
 });
 
-test('Covenant commitment, window impact, maker protection and custom .cone pin',async t=>{
+test('Covenant commitment, window impact, maker protection and custom .smsh pin',async t=>{
   assert.deepEqual(V.assets,['A','B','YES','NO','AMM-LP','PERP-POS','PERP-LP','PROP-LP']);
   const c={cap:10n,minSlot:1n,maxSlot:400000000n,mask:4n,conf:10n,lut:new Uint8Array(32).fill(255),salt:random(32)};
   const v=V.newVault(),{statement,witness}=V.draftCovenant(v,c,10n,V.fixture);
@@ -787,16 +884,29 @@ test('Covenant commitment, window impact, maker protection and custom .cone pin'
   assert.throws(()=>quote(31n));
   assert(!propRisk(500n,1000n,1200n,1000n,1000n,100n,100n).allowed);
   assert(!propRisk(500n,1000n,1000n,1000n,1020n,120n,100n).allowed);
-  const cone=un64(C.CONE_BASE64),dag=parseCone(cone),digest=matcherDigest(cone);
+  const cone=un64(C.SMSH_BASE64),dag=parseCone(cone),digest=matcherDigest(cone);
   same(digest,sha(cone));
   const dir=await mkdtemp(join(tmpdir(),'cone-check-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
-  const file=join(dir,'test.cone');
+  const file=join(dir,'test.smsh');
   await writeFile(file,cone);
-  assert(run('verify-cone',file).includes(hex(digest)));
+  assert(run('verify-smsh',file).includes(hex(digest)));
+  const compiler=path('../lean/.lake/build/bin/smashc');
+  for (const target of ['kernel','prop-curve','dark-batch-auction','risk-cone-margin']) {
+    const output=execFileSync(compiler,['compile',target,'-o',file],{encoding:'utf8'});
+    const program=await bytes(file);
+    assert(output.includes('sha256='+hex(matcherDigest(program))));
+    if (target==='kernel') same(program,cone);
+    else assert.notEqual(program.length,cone.length);
+  }
   const bad=cone.slice(),first=dag.rows.findIndex(n=>n>0)-1;
-  bad[8+first+3]=0;
-  assert.throws(()=>matcherDigest(bad));await writeFile(file,bad);reject('verify-cone',file);
+  const index=new DataView(cone.buffer,cone.byteOffset,cone.length);
+  bad[index.getUint32(8+first*4,true)+3]=0;
+  for (const byte of [0,4,6,8,12,8+4*C.SPLIFF_M]) {
+    const corrupt=cone.slice();corrupt[byte]^=1;
+    assert.throws(()=>matcherDigest(corrupt));
+  }
+  assert.throws(()=>matcherDigest(bad));await writeFile(file,bad);reject('verify-smsh',file);
 });
 
 test('Diversified stealth address and delivery match the Lean files',async t=>{
@@ -884,7 +994,7 @@ test('Compact scratch ABI and measured virtual-wire frontier',()=>{
   assert.equal((Number(cost)/1e9).toFixed(4),'0.2978');
   assert.equal(C.SCRATCH_LEN,C.SCRATCH_HEADER_LEN+C.WIRE_SIZE+C.WORKSPACE_LEN);
   assert(382n*cost<10n*D.solanaRentExemptLamports(1638680));
-  const {rows,wires}=parseCone(un64(C.CONE_BASE64)),live=new Set();
+  const {rows,wires}=parseCone(un64(C.SMSH_BASE64)),live=new Set();
   let peak=0;
   for (let i=M-1;i>=0;i--) {
     live.delete(i);
@@ -908,7 +1018,8 @@ test('SMDR v1 delivery, optional Inbox envelope, URL fragment and rejection',()=
     const url=D.encodeSmashdropLink(drop,'https://local.invalid/studio/?private=1#vault');
     assert.match(url,/^https:\/\/local\.invalid\/studio\/#smashdrop=[A-Za-z0-9_-]+$/);
     assert.deepEqual(D.decodeSmashdropLink(url),drop);
-    assert.deepEqual(D.decodeSmashdropLink('smashies://drop/v1/'+url.split('=')[1]),drop);
+    assert.equal(D.encodeSmashdropLink(drop),'smashies://drop?data='+url.split('=')[1]);
+    assert.deepEqual(D.decodeSmashdropLink(D.encodeSmashdropLink(drop)),drop);
     assert.throws(()=>D.decodeSmashdropLink(url+'='));
     assert.throws(()=>D.decodeSmashdropLink(url.slice(0,-1)));
     const last=url.endsWith('A')?'B':'A';
@@ -1000,7 +1111,7 @@ test('Devnet RPC simulation verifies 27 v1 signatures, distinct continuations an
   const wallet=await D.connectInjectedWallet('Phantom',{phantom:{solana:provider}});
   const {statement,witness}=D.draftWithdrawal(vault,record,{payer:pub});
   const proof=proveSpliff(statement,witness,un64(C.TEST_SEED));
-  const route={program:opening.program,vault:opening.vault,cone:D.base58(sha([61])),
+  const route={program:opening.program,vault:opening.vault,smsh:D.base58(sha([61])),
     vk:D.base58(sha([62])),wallet:D.base58(sha([63]))};
   const data=new Uint8Array(C.V_HISTORY+32*C.SPLIFF_ROOT_HISTORY);
   data.set(Buffer.from('SPLFVLT1'));
@@ -1082,7 +1193,7 @@ test('Devnet RPC simulation verifies 27 v1 signatures, distinct continuations an
   assert.deepEqual(events.filter(x=>x.state==='confirmed').map(x=>x.step),Array.from({length:27},(_,i)=>i+1));
   assert(block>=8);
   provider.signAllTransactions=async txs=>txs.map(tx=>edited(tx.serialize(),8));
-  await assert.rejects(D.submitStagedSettlement({wallet,statement,proof,route}),/changed the v1/);
+  await assert.rejects(D.submitStagedSettlement({wallet,statement,proof,route}),/changed the transaction/);
   assert.equal(signatures.size,27);
   delete provider.signAllTransactions;
   let recovery,sendCount=0;

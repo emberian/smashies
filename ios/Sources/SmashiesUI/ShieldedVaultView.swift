@@ -40,9 +40,22 @@ struct BankVault: View {
         hero
         HStack(alignment: .top, spacing: 8) {
             action("Forge Bank", "plus", Obsidian.lime, .deposit)
-            action("Smash & Send", "bolt.fill", Obsidian.gold, .send(nil, nil))
+            action("Send", "bolt.fill", Obsidian.gold, .send(nil, nil))
             action("Unshield", "arrow.up.right", Obsidian.mint, .withdraw(nil))
             action("Crack Drop", "envelope.open.fill", Obsidian.violet, .receive(nil))
+        }
+        let drops = store.pendingCashDrops
+        if !drops.isEmpty {
+            DisclosureGroup("Pending Cash Drops · \(drops.count)") {
+                ForEach(drops, id: \.index) { item in
+                    if case let .cashDrop(asset, amount, _, _) = item.payload {
+                        MineralCard(accent: asset.glaze) {
+                            Reading("Drop #\(item.index)", store.masked(asset.format(amount)))
+                            ShareDrop(payload: item.payload)
+                        }
+                    }
+                }
+            }
         }
         HStack {
             Text("Dragon banks").font(.title3.bold())
@@ -66,7 +79,7 @@ struct BankVault: View {
                         HStack {
                             Text(
                                 store.restingOrder(note) != nil
-                                    ? "ORDER" : note.isCollaredAgent ? "COV1" : note.asset.symbol
+                                    ? "ORDER" : note.isCollaredAgent ? "Collared" : note.asset.symbol
                             ).tagStyle(store.glaze(for: note))
                             Spacer()
                             Text("#\(note.leafIndex)").font(.caption.monospaced()).foregroundStyle(Obsidian.dim)
@@ -78,7 +91,7 @@ struct BankVault: View {
                         .frame(height: 94)
                         Text(store.masked(note.formattedAmount))
                             .font(.subheadline.monospaced().bold()).lineLimit(1).minimumScaleFactor(0.55)
-                        Text("cm  \(note.commitmentHex.prefix(12))…")
+                        Text(note.isCollaredAgent ? "Agent Grant" : note.asset.dragonTitle)
                             .font(.caption2.monospaced()).foregroundStyle(Obsidian.dim)
                     }
                     .padding(12)
@@ -100,11 +113,11 @@ struct BankVault: View {
                     ShardReceipt(shard: shard)
                 }
             } label: {
-                Label("Smashed shards · \(store.smashedShards.count)", systemImage: "bolt.horizontal.fill")
+                Label("Activity · \(store.smashedShards.count)", systemImage: "bolt.horizontal.fill")
                     .font(.headline)
             }
         }
-        Text("Research sandbox · Local proofs and unsigned packets. No funds move on chain.")
+        Text("Sandbox · No funds move on chain.")
             .detailStyle()
     }
 
@@ -149,30 +162,7 @@ struct BankVault: View {
                     }
                 }.frame(height: 214).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityLabel(bank == nil ? "Forge a bank" : "Inspect featured bank")
-            Divider()
-            ViewThatFits(in: .horizontal) {
-                HStack {
-                    anchor
-                    Spacer()
-                    rent
-                }
-                VStack(alignment: .leading) {
-                    anchor
-                    rent
-                }
-            }
-            Text("Merkle root  \(store.merkleAnchorHex.prefix(18))…  ·  \(store.leafCount) leaves")
-                .font(.caption2.monospaced()).foregroundStyle(Obsidian.dim).lineLimit(1).minimumScaleFactor(0.7)
         }
-    }
-
-    private var anchor: some View {
-        Text("Depth \(SpliffConstants.treeDepth) · 4.29B notes").tagStyle()
-    }
-
-    private var rent: some View {
-        Text(String(format: "%.3f SOL refundable", Double(SpliffConstants.scratchRentEstimate) / 1e9))
-            .tagStyle(Obsidian.dim).accessibilityLabel("0.298 SOL refundable scratch")
     }
 
     private func action(_ title: String, _ icon: String, _ color: Color, _ drawer: WalletFlow.Drawer) -> some View {
@@ -197,19 +187,19 @@ struct BankInspector: View {
     @EnvironmentObject private var flow: WalletFlow
     @EnvironmentObject private var store: SmashiesWalletStore
     let note: DragonNote
-    @State private var xray = true
+    @State private var xray = false
 
     var body: some View {
         MineralCard(accent: store.glaze(for: note)) {
-            Toggle("X-ray · Leaf #\(note.leafIndex)", isOn: $xray).tint(store.glaze(for: note))
+            Toggle("X-ray · Bank #\(note.leafIndex)", isOn: $xray).tint(store.glaze(for: note))
             DragonBankView(glaze: store.glaze(for: note), collared: note.isCollaredAgent, xray: xray).frame(
                 height: 210)
             Text(note.asset.dragonTitle).font(.headline)
             Text(store.masked(note.formattedAmount)).font(.title2.monospaced().bold()).foregroundStyle(
                 store.glaze(for: note))
             if xray {
-                HexReading(label: "Commitment · cm", hex: note.commitmentHex)
-                HexReading(label: "Nullifier · nf", hex: note.nullifierHex)
+                HexReading(label: "Commitment", hex: note.commitmentHex)
+                HexReading(label: "Nullifier", hex: note.nullifierHex)
             }
         }
         if let order = store.restingOrder(note) {
@@ -227,7 +217,7 @@ struct BankInspector: View {
                 Button("Unshield") { flow.drawer = .withdraw(note.id) }
             }.buttonStyle(GlazeButton(filled: false))
         } else {
-            Text("View positions and pool totals in Perps, or redeem winning shares in Trade.").detailStyle()
+            Text("Open the perps desk or redeem winning shares in Trade.").detailStyle()
         }
     }
 }
@@ -244,7 +234,10 @@ private struct ShardReceipt: View {
                 Text(shard.timestamp, style: .time).foregroundStyle(Obsidian.dim)
             }
             if shard.actionCode != SpliffConstants.actShieldDeposit && !shard.burnedNullifierHex.isEmpty {
-                HexReading(label: "Burned nf", hex: shard.burnedNullifierHex).foregroundStyle(Obsidian.coral)
+                HexReading(label: "Spent bank", hex: shard.burnedNullifierHex).foregroundStyle(Obsidian.coral)
+                if let other = shard.secondBurnedNullifierHex {
+                    HexReading(label: "Second bank", hex: other).foregroundStyle(Obsidian.coral)
+                }
             }
             HexReading(label: "Proof SHA-256", hex: shard.proofDigestHex)
             Text(

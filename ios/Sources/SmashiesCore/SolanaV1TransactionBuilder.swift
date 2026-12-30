@@ -30,10 +30,10 @@ public struct PaymasterQuote: Sendable {
     }
 }
 
-/// Single-instruction v1 messages. Signatures follow the message in signer order.
+/// Single-instruction messages. Signatures follow the message in signer order.
 public enum SolanaV1TransactionBuilder {
     public enum Key: String, CaseIterable, Sendable {
-        case program, payer, vault, scratch, receipt, vk, cone, nf0, nf1, wallet, reserve, mint, authority, token
+        case program, payer, vault, scratch, receipt, vk, smsh, nf0, nf1, wallet, reserve, mint, authority, token
         case order, feed, venue, newState, payer2, receipt2, scratch2, nf20, nf21, order2, lot, lease, beneficiary
         case sellReserve, buyReserve, sellDestination, buyInventory, ticket
     }
@@ -174,7 +174,7 @@ public enum SolanaV1TransactionBuilder {
     }
 
     public static func sealMatcher(_ r: Route) throws -> Packet {
-        try tx(r, [Account(r.key(.cone), write: true)], Data([3, 1]))
+        try tx(r, [Account(r.key(.smsh), write: true)], Data([3, 1]))
     }
 
     public static func abort(_ r: Route, started: Bool) throws -> Packet {
@@ -191,7 +191,7 @@ public enum SolanaV1TransactionBuilder {
         let scratch = Account(try r.key(.scratch), write: true)
         let fresh = Account(scratch.key, signer: true, write: true)
         let receipt = Account(try r.key(.receipt), write: true)
-        let cone = Account(try r.key(.cone))
+        let smsh = Account(try r.key(.smsh))
         let create = try le(0) + word(r.scratchLamports) + word(UInt64(SpliffConstants.scratchLen)) + r.key(.program)
         var plan = [
             try packet(program: system.key, blockhash: r.blockhash, accounts: [payer, fresh], data: create)
@@ -202,14 +202,16 @@ public enum SolanaV1TransactionBuilder {
             plan.append(try tx(r, [offset == 0 ? fresh : scratch, system], data))
         }
         plan.append(try tx(r, [scratch], Data([3])))
-        var first = [scratch, cone, Account(receipt.key, signer: r.preallocatedReceipt, write: true)]
-        if [SpliffConstants.actPropAmm, SpliffConstants.actCrossMiniProp].contains(s.action) && s.terms != system.key {
+        var first = [scratch, smsh, Account(receipt.key, signer: r.preallocatedReceipt, write: true)]
+        let custom = [SpliffConstants.actPropAmm, SpliffConstants.actCrossMiniProp].contains(s.action) && s.terms != system.key
+        if custom {
             first.append(Account(try r.key(.venue)))
         }
         if !r.preallocatedReceipt { first.append(system) }
         plan.append(try tx(r, first, Data([5]) + statement))
-        let step = try tx(r, [scratch, cone, receipt], Data([5]))
-        plan += Array(repeating: step, count: (SpliffConstants.spliffM + 4095) / 4096)
+        let step = try tx(r, [scratch, smsh, receipt], Data([5]))
+        let rows = custom ? SpliffConstants.customStage1Rows : SpliffConstants.stage1Rows
+        plan += Array(repeating: step, count: SpliffConstants.spliffM / rows)
         plan += Array(repeating: try tx(r, [scratch, Account(r.key(.vk)), receipt], Data([6])), count: 4)
         plan.append(try settlement(statement: statement, route: r))
         return plan

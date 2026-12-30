@@ -21,61 +21,57 @@ struct DarkVenuesTradeView: View {
         case .orders: OrdersDesk()
         case .outcomes: OutcomeDesk()
         }
+        PerpLaunch()
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+struct SpotRoutes {
+    let pool, prop: UInt64?
+    var best: Bool { (prop ?? 0) > (pool ?? 0) }
+    subscript(_ useProp: Bool) -> UInt64? { useProp ? prop : pool }
+
+    @MainActor init(store: SmashiesWalletStore, asset: DragonAsset, amount: UInt64) {
+        pool = try? store.swapQuote(sellAsset: asset, sellAmount: amount, usePropVault: false)
+        prop = try? store.swapQuote(sellAsset: asset, sellAmount: amount, usePropVault: true)
     }
 }
 
 @available(iOS 18, macOS 15, *)
 struct SwapForm: View {
     @EnvironmentObject private var store: SmashiesWalletStore
-    @State var selection: UUID?
-    @State private var amount = ""
-    @State private var prop = false
+    @State private var draft: FundingDraft
+    @State private var override: Bool?
+    private let fromShelf: Bool
+
+    init(bank: DragonNote? = nil) {
+        _draft = State(initialValue: FundingDraft(asset: bank?.asset ?? .mintA, preferred: bank?.id))
+        fromShelf = bank != nil
+    }
 
     var body: some View {
-        let banks = store.liquidBanks
+        let asset = draft.asset
+        let units = draft.units(store)
+        let routes = SpotRoutes(store: store, asset: asset, amount: units)
+        let prop = override ?? routes.best
         let reserveA = prop ? store.propReserveA : store.ammReserveA
         let reserveB = prop ? store.propReserveB : store.ammReserveB
-        MineralCard(accent: Obsidian.mint) {
-            Label("Dark Swap", systemImage: "arrow.left.arrow.right").font(.title3.bold())
-            Picker("Pricing", selection: $prop) {
-                Text("AMM pool").tag(false)
-                Text("PropVault").tag(true)
-            }.pickerStyle(.segmented)
-            if prop {
-                Text("Hidden curve · Sandbox safeguards").detailStyle()
-                HStack {
-                    Text("Fairness bound").tagStyle(Obsidian.mint)
-                    Text("Drawdown limit").tagStyle(Obsidian.gold)
-                }
-            } else {
-                Text("Constant product · Shielded liquidity").detailStyle()
+        MineralCard(accent: asset.glaze) {
+            AmountEntry(title: "You sell", draft: $draft, fromShelf: fromShelf)
+            Divider()
+            Button { override = nil } label: {
+                Label("Best Dark Route (Auto)", systemImage: override == nil ? "checkmark.circle.fill" : "circle")
+            }.buttonStyle(.plain).font(.subheadline.bold()).foregroundStyle(override == nil ? asset.glaze : Obsidian.dim)
+            HStack(spacing: 8) {
+                route(false, routes, prop)
+                route(true, routes, prop)
             }
-            BankPicker(notes: banks, selection: $selection)
-            if let note = banks.first(where: { $0.id == selection }) ?? banks.first {
-                let units = note.units(amount) ?? 0
-                BankAmount(title: "Sell", note: note, text: $amount)
-                let output =
-                    units > 0
-                    ? try? store.swapQuote(
-                        sellAsset: note.asset, sellAmount: units,
-                        usePropVault: prop) : nil
-                HStack {
-                    DragonBankView(glaze: note.asset.opposite.glaze, animated: false, stage: false)
-                        .frame(width: 84, height: 63)
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text("You receive").detailStyle()
-                        Text(output.map { note.asset.opposite.amount($0) } ?? "— \(note.asset.opposite.symbol)")
-                            .font(.headline.monospaced()).foregroundStyle(note.asset.opposite.glaze)
-                            .minimumScaleFactor(0.7).lineLimit(1)
-                    }
-                }
-                if units > 0 && (output ?? 0) == 0 {
-                    Text("No quote for this amount. Try a different size or pool.").detailStyle()
-                }
-                SmashButton(title: "Smash to Swap", color: note.glaze, source: note) {
-                    try await store.smashAmmSwap(noteId: note.id, sellAmount: units, usePropVault: prop)
-                }.disabled((output ?? 0) == 0)
-            }
+            Reading("You receive", routes[prop].map { asset.opposite.amount($0) } ?? "—", color: asset.opposite.glaze)
+            if units > 0 && routes[prop] == nil { Text("No quote. Try a different size or route.").detailStyle() }
+            SmashButton(title: "Hold to Smash & Swap", color: asset.glaze, hold: true) {
+                try await store.swapAmount(sellAsset: asset, sellAmount: units, usePropVault: prop,
+                                           preferredNoteId: draft.preferred)
+            }.disabled(routes[prop] == nil)
         }
         MineralCard {
             Text("Pool reserves").font(.headline)
@@ -87,12 +83,28 @@ struct SwapForm: View {
             }
         }
     }
+    private func route(_ prop: Bool, _ quotes: SpotRoutes, _ selected: Bool) -> some View {
+        let tint = draft.asset.opposite.glaze
+        return Button { override = prop } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(prop ? "PropVault" : "Shielded AMM").font(.subheadline.bold())
+                Text(quotes[prop].map { draft.asset.opposite.amount($0) } ?? "—")
+                    .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+                Text(quotes[prop] != nil && quotes.best == prop ? "BEST" : (prop ? "Vault" : "Pool"))
+                    .font(.caption2.bold()).foregroundStyle(quotes.best == prop ? tint : Obsidian.dim)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+            .background(selected == prop ? tint.opacity(0.08) : Obsidian.void, in: .rect(cornerRadius: 13))
+            .overlay(RoundedRectangle(cornerRadius: 13).stroke(selected == prop ? tint : Obsidian.edge))
+        }.buttonStyle(.plain).accessibilityAddTraits(selected == prop ? .isSelected : [])
+    }
+
 }
 
 @available(iOS 18, macOS 15, *)
 private struct OrdersDesk: View {
     @EnvironmentObject private var store: SmashiesWalletStore
-    @State private var selection: UUID?
+    @State private var draft = FundingDraft()
     @State private var kind = MiniOrderKind.limit
     @State private var minimum = ""
     @State private var low = "150"
@@ -105,17 +117,16 @@ private struct OrdersDesk: View {
     @State private var seal = false
 
     var body: some View {
-        let notes = store.liquidBanks
+        let units = draft.units(store)
         MineralCard(accent: Obsidian.gold) {
             Text("MiniSmashie orders").font(.title3.bold())
             Picker("Order type", selection: $kind) {
                 ForEach(MiniOrderKind.allCases, id: \.rawValue) { Text($0.title).tag($0) }
             }.pickerStyle(.segmented)
-            BankPicker(notes: notes, selection: $selection)
-            if let note = notes.first(where: { $0.id == selection }) ?? notes.first {
-                Text("The entire bank stays locked until filled or cancelled.").detailStyle()
-                Field(title: "Minimum per fill · \(note.asset.opposite.symbol)", text: $minimum)
-                    .onChange(of: note.id) { _, _ in minimum = "" }
+            AmountEntry(title: "Lock for this order", draft: $draft)
+            Group {
+                Field(title: "Minimum per fill · \(draft.asset.opposite.symbol)", text: $minimum)
+                    .onChange(of: draft.asset) { _, _ in minimum = "" }
                 Text("Price bands · USDC per wSOL").font(.subheadline.bold())
                 HStack {
                     Field(title: "Lower", text: $low)
@@ -129,10 +140,10 @@ private struct OrdersDesk: View {
                 }
                 if kind == .twapDca {
                     Stepper("\(slices) equal slices", value: $slices, in: 2...32)
-                    if note.rawValue % UInt64(slices) != 0 {
-                        Text("Choose a slice count that divides the bank exactly.").foregroundStyle(Obsidian.coral)
+                    if units % UInt64(slices) != 0 {
+                        Text("Choose a slice count that divides the amount exactly.").foregroundStyle(Obsidian.coral)
                     } else {
-                        Reading("Per slice", store.masked(note.asset.amount(note.rawValue / UInt64(slices))))
+                        Reading("Per slice", store.masked(draft.asset.amount(units / UInt64(slices))))
                     }
                     Field(title: "Interval · Slots", text: $interval)
                 }
@@ -140,7 +151,7 @@ private struct OrdersDesk: View {
                 Toggle("Seal for attested TEE keeper", isOn: $seal).tint(Obsidian.gold)
                 Text("SEV-SNP / Nitro / TDX · Sealing requires a verified keeper. No private opening is sent here.")
                     .detailStyle()
-                create(note)
+                create(units)
             }
         }
         let active = store.orders.filter { !$0.isCancelledOrFilled }
@@ -160,7 +171,7 @@ private struct OrdersDesk: View {
                     "Band", "\(TokenAmount.format(order.lowerPriceE6)) – \(TokenAmount.format(order.upperPriceE6))")
                 Reading("Expires at slot", String(order.expirySlot))
                 Text("Policy · \(order.policyCommitHex.prefix(22))…").font(.caption.monospaced())
-                SmashButton(title: "Cross vs PropVault · 16", color: Obsidian.gold) {
+                SmashButton(title: "Cross with PropVault", color: Obsidian.gold) {
                     try await store.crossMiniOrderWithProp(orderId: order.id)
                 }
                 SmashButton(title: "Smash to Cancel", color: Obsidian.coral) {
@@ -170,31 +181,30 @@ private struct OrdersDesk: View {
         }
     }
 
-    @ViewBuilder private func create(_ note: DragonNote) -> some View {
-        let minOut = TokenAmount.parse(minimum, decimals: note.asset.opposite.decimals) ?? 0
+    @ViewBuilder private func create(_ units: UInt64) -> some View {
+        let minOut = TokenAmount.parse(minimum, decimals: draft.asset.opposite.decimals) ?? 0
         let lower = TokenAmount.parse(low) ?? 0
         let upper = TokenAmount.parse(high) ?? 0
         let altLower = kind == .oco ? TokenAmount.parse(otherLow) ?? 0 : 0
         let altUpper = kind == .oco ? TokenAmount.parse(otherHigh) ?? 0 : 0
         let duration = UInt64(ttl) ?? 0
         let spacing = kind == .twapDca ? UInt64(interval) ?? 0 : 30
-        let invalidSlices = kind == .twapDca && (spacing == 0 || note.rawValue % UInt64(slices) != 0)
+        let invalidSlices = kind == .twapDca && (spacing == 0 || units % UInt64(slices) != 0)
         let invalidBands = lower == 0 || upper < lower || (kind == .oco && (altLower == 0 || altUpper < altLower))
         if invalidBands { Text("Use positive, ascending bounds for each price band.").detailStyle() }
-        SmashButton(title: "Forge Resting Order", color: Obsidian.gold, source: note) {
+        SmashButton(title: "Forge Resting Order", color: Obsidian.gold, hold: true) {
             try await store.createMiniOrder(
-                noteId: note.id, kind: kind, minOutAmount: minOut,
+                sellAsset: draft.asset, sellAmount: units, preferredNoteId: draft.preferred, kind: kind, minOutAmount: minOut,
                 lowerPriceE6: lower, upperPriceE6: upper, altLowerPriceE6: altLower, altUpperPriceE6: altUpper,
                 slices: slices, intervalSlots: spacing, ttlSlots: duration, sealForTeeKeeper: seal)
-        }.disabled(minOut == 0 || duration == 0 || invalidBands || invalidSlices)
+        }.disabled(units == 0 || minOut == 0 || duration == 0 || invalidBands || invalidSlices)
     }
 }
 
 @available(iOS 18, macOS 15, *)
 private struct OutcomeDesk: View {
     @EnvironmentObject private var store: SmashiesWalletStore
-    @State private var selection: UUID?
-    @State private var amount = ""
+    @State private var draft = FundingDraft(asset: .mintB)
     @State private var winner = DragonAsset.outcomeYes
 
     var body: some View {
@@ -202,21 +212,17 @@ private struct OutcomeDesk: View {
         let winning = DragonAsset(rawValue: store.binaryMarketWinner) ?? winner
         let asset = unresolved ? winner : winning
         if unresolved {
-            let notes = store.spendableNotes(for: .mintB)
             MineralCard(accent: Obsidian.gold) {
                 HStack {
                     DragonBankView(glaze: Obsidian.gold, animated: false).frame(height: 90)
                     DragonBankView(glaze: Obsidian.coral, animated: false).frame(height: 90)
                 }
                 Text("1 USDC → 1 YES + 1 NO").font(.headline.monospaced())
-                BankPicker(notes: notes, selection: $selection)
-                if let note = notes.first(where: { $0.id == selection }) ?? notes.first {
-                    BankAmount(title: "Mint pairs", note: note, text: $amount)
-                    let units = note.units(amount) ?? 0
-                    SmashButton(title: "Mint YES + NO", color: Obsidian.gold, source: note) {
-                        try await store.mintOutcomePair(usdcNoteId: note.id, amount: units)
-                    }.disabled(units == 0)
-                }
+                AmountEntry(title: "Mint pairs", draft: $draft, fixedAsset: true)
+                let units = draft.units(store)
+                SmashButton(title: "Mint YES + NO", color: Obsidian.gold) {
+                    try await store.mintOutcomePair(preferredNoteId: draft.preferred, amount: units)
+                }.disabled(units == 0)
             }
         }
         MineralCard {

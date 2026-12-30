@@ -5,7 +5,7 @@ use std::{env, fmt::Write, fs, path::PathBuf};
 
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo output directory"));
-    let params = "../../web/constants.js";
+    let params = "../../web/src/constants.js";
     let guest = "../../target/deploy/smashies.so";
     println!("cargo:rerun-if-changed={params}");
     println!("cargo:rerun-if-changed={guest}");

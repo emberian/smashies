@@ -8,7 +8,7 @@ package smashies where
   ]
 
 require PositiveConeGram from git
-  "https://github.com/emberian/spliff.git" @ "e86440e7a2f39af1ff92fcd15daa7b6b587eff46" / "lean"
+  "https://github.com/emberian/spliff.git" @ "f8e349ce2dee9bbc9ae81ffdd495374e39a78660" / "lean"
 
 @[default_target]
 lean_lib Smashies where
@@ -16,16 +16,16 @@ lean_lib Smashies where
 
 @[default_target]
 lean_exe «smashies-emit» where
-  root := `Smashies.Emit
+  root := `Smashies.Tools.Emit
 
 @[default_target]
 lean_exe «smashies-cli» where
-  root := `Smashies.Cli
+  root := `Smashies.Tools.Cli
 
 @[default_target]
 lean_exe «smashies-audit» where
-  root := `Smashies.Audit
+  root := `Smashies.Tools.Audit
 
 @[default_target]
 lean_exe «smashies-web-params» where
-  root := `Smashies.WebParams
+  root := `Smashies.Tools.WebParams

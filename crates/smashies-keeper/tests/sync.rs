@@ -69,9 +69,9 @@ fn epoch_authenticated_by_lean_and_browser() {
     check_pir(&run, &db);
     let js = r#"
       import {readFileSync} from 'node:fs';
-      import {verifyShard,recordBytes} from './web/private-sync.js';
-      import {merkleTree} from './web/spliff-wire.js';
-      import {concat} from './web/bytes.js';
+      import {verifyShard,recordBytes} from './web/src/private-sync.js';
+      import {merkleTree} from './web/src/spliff-wire.js';
+      import {concat} from './web/src/bytes.js';
       const data=readFileSync(process.argv[1]), root=readFileSync(process.argv[2]);
       const records=Array.from({length:256},(_,i)=>data.subarray(i*recordBytes,(i+1)*recordBytes));
       const leaves=records.map((r,i)=>verifyShard(r,i,root));

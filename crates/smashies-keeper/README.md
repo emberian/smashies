@@ -4,7 +4,7 @@ Off-chain Rust library and unsigned transaction planner for the Lean guest. GNU 
 
 ## Build and check
 
-Run from the workspace root with the pinned Lean dependencies already present. The build reads the generated `abi.rs`, the read-only parameter digests and row table in `smashies.so`, and scalar exports from `web/constants.js`. Use matching artifacts from the same checkout.
+Run from the workspace root with the pinned Lean dependencies already present. The build reads the generated `abi.rs`, the read-only parameter digests and row table in `smashies.so`, and scalar exports from `web/src/constants.js`. Use matching artifacts from the same checkout.
 
 ```sh
 (cd lean && lake build smashies-cli && lake exe smashies-emit)

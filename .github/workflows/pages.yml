@@ -47,9 +47,9 @@ jobs:
           node-version: '24'
       - name: Cross-check SPLF, relay and v1 packets against Lean
         run: |
-          node --test web/verify_node.mjs
-          node web/verify_fallback.mjs
-          node web/verify_webgpu.mjs
+          node --test web/test/verify_node.mjs
+          node web/test/verify_fallback.mjs
+          node web/test/verify_webgpu.mjs
       - name: Verify browser proofs in the sBPF guest
         env:
           SMASHIES_JS_PROVER: '1'
@@ -60,7 +60,7 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/pw" --ignore-scripts --no-audit --no-fund playwright@1.62.1
           "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
-          PLAYWRIGHT_PATH="$RUNNER_TEMP/pw/node_modules/playwright" node web/verify_playwright.mjs
+          PLAYWRIGHT_PATH="$RUNNER_TEMP/pw/node_modules/playwright" node web/test/verify_playwright.mjs
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -69,10 +69,13 @@ jobs:
           if-no-files-found: ignore
       - name: Stage only the static application
         run: |
-          mkdir _site
-          cp web/*.html web/*.css web/*.js web/*.svg web/turbo.c web/build-turbo.mjs web/README.md LICENSE _site/
+          mkdir -p _site/src _site/ui _site/wasm
+          cp web/*.html web/*.css web/*.js web/*.svg web/README.md LICENSE _site/
+          cp web/src/*.js _site/src/
+          cp web/ui/*.js _site/ui/
+          cp web/wasm/*.js web/wasm/turbo.c web/wasm/build-turbo.mjs _site/wasm/
           # Install each revision in a fresh cache before retiring its predecessor.
-          sed -i "s/local-splf-v2/$GITHUB_SHA/" _site/sw.js
+          sed -i "s/splf-wallet/$GITHUB_SHA/" _site/sw.js
       - uses: actions/upload-pages-artifact@v4
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         with:

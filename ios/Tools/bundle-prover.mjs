@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Run from ios/ after regenerating web constants. Only public parameters and
 // public test inputs are bundled. The app has no JS or CLI dependency.
-import {marketRoute,packetPlan} from '../../web/solana-tx.js';
-import {decodeWitness} from '../../web/spliff-wire.js';
-import * as C from '../../web/constants.js';
+import {marketRoute,packetPlan} from '../../web/src/solana-tx.js';
+import {decodeWitness} from '../../web/src/spliff-wire.js';
+import * as C from '../../web/src/constants.js';
 import {deflateRawSync} from 'node:zlib';
 import {readFileSync,writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';

@@ -526,7 +526,7 @@ impl Proof {
         let output = run_lean(|| {
             if prove && std::env::var("SMASHIES_JS_PROVER").as_deref() == Ok("1") {
                 return Command::new("node")
-                    .arg(workspace().join("web/prove_node.mjs"))
+                    .arg(workspace().join("web/test/prove_node.mjs"))
                     .args(["witness.bin", "statement.bin", "proof.bin"])
                     .current_dir(&self.dir)
                     .output();

@@ -392,7 +392,7 @@ fn http_and_rpc_without_sockets() -> Result<()> {
 #[test]
 fn custom_matcher_resume() -> Result<()> {
     use base64::{engine::general_purpose::STANDARD, Engine};
-    let src = include_str!("../../../web/constants.js");
+    let src = include_str!("../../../web/src/constants.js");
     let base64 = src
         .lines()
         .find_map(|s| s.strip_prefix("export const CONE_BASE64 = '"))

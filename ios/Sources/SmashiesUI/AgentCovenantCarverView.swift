@@ -1,150 +1,132 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// MiniSmashie & COV1 Offline Agent Carver UI with explicit visual lock enforcing
-// that `ACT_SHIELD_WITHDRAW` (action 3) is permanently disabled on delegated agents.
-
-#if canImport(SwiftUI)
 import SmashiesCore
+import SmashiesMetal
 import SwiftUI
 
-@available(iOS 17.4, macOS 14.0, *)
+@available(iOS 17.4, macOS 14, *)
 public struct AgentCovenantCarverView: View {
-    private let vault: SecureEnclaveVault
-    @State private var maxSpendAtoms: Double = 5_000_000
-    @State private var windowSlots: Double = 1_200
-    @State private var maxConfBps: Double = 50
-    @State private var allowFillOrder: Bool = true
-    @State private var allowAmmSwap: Bool = true
-    @State private var allowPerpSettle: Bool = true
-    @State private var allowPropAmm: Bool = false
-
-    @State private var mintedGrant: DelegatedAgentGrant?
-    @State private var errorMessage: String?
-
-    public init(vault: SecureEnclaveVault) {
-        self.vault = vault
-    }
-
-    private var requestedMask: UInt32 {
-        var mask: UInt32 = 0
-        if allowFillOrder { mask |= (1 << UInt32(SpliffConstants.actFillOrder)) }
-        if allowAmmSwap { mask |= (1 << UInt32(SpliffConstants.actAmmSwap)) }
-        if allowPerpSettle { mask |= (1 << UInt32(SpliffConstants.actPerpSettle)) }
-        if allowPropAmm { mask |= (1 << UInt32(SpliffConstants.actPropAmm)) }
-        return mask
-    }
+    let vault: SecureEnclaveVault
+    public init(vault: SecureEnclaveVault) { self.vault = vault }
 
     public var body: some View {
-        NavigationStack {
-            Form {
-                Section("Hard Custody Guardrail") {
-                    HStack(spacing: 12) {
-                        Image(systemName: "lock.slash.fill")
-                            .font(.title2)
-                            .foregroundStyle(.red)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("ACT_SHIELD_WITHDRAW Permanently Disabled")
-                                .font(.subheadline.weight(.semibold))
-                            Text("Bit 3 is hard-stripped by OfflineAgentMinter and verified against Covenant.Spec (TAG_COVENANT = 0x24, TAG_COV_SPEC = 0x25). Root withdrawal authority never leaves Secure Enclave.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-
-                    Toggle(isOn: .constant(false)) {
-                        Label("ACT_SHIELD_WITHDRAW (Action 3)", systemImage: "lock.fill")
-                    }
-                    .disabled(true)
-                }
-
-                Section("Delegated Action Mask") {
-                    Toggle("Fill Order (Action 5)", isOn: $allowFillOrder)
-                    Toggle("AMM Swap (Action 8)", isOn: $allowAmmSwap)
-                    Toggle("Perp Heartbeat / Settle (Action 13)", isOn: $allowPerpSettle)
-                    Toggle("PropVault Trade (Action 15)", isOn: $allowPropAmm)
-                }
-
-                Section("Spend Cap & Oracle Bounds") {
-                    VStack(alignment: .leading) {
-                        Text("Max Spend Cap: \(Int(maxSpendAtoms)) atoms")
-                            .font(.subheadline.monospacedDigit())
-                        Slider(value: $maxSpendAtoms, in: 100_000...50_000_000, step: 100_000)
-                    }
-                    VStack(alignment: .leading) {
-                        Text("Slot Window: +\(Int(windowSlots)) slots")
-                            .font(.subheadline.monospacedDigit())
-                        Slider(value: $windowSlots, in: 60...10_000, step: 60)
-                    }
-                    VStack(alignment: .leading) {
-                        Text("Max Oracle Confidence: \(Int(maxConfBps)) bps")
-                            .font(.subheadline.monospacedDigit())
-                        Slider(value: $maxConfBps, in: 5...500, step: 5)
-                    }
-                }
-
-                Section("Mint Offline COV1 Grant") {
-                    Button("Carve Withdrawal-Disabled COV1 Grant") {
-                        mintGrant()
-                    }
-                    .buttonStyle(.borderedProminent)
-
-                    if let err = errorMessage {
-                        Text(err)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-
-                    if let grant = mintedGrant {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .foregroundStyle(.green)
-                                Text("Withdrawal Blocked: \(grant.isWithdrawalBlocked ? "TRUE" : "FALSE")")
-                                    .font(.caption.weight(.bold))
-                            }
-                            Text("Spec Commit (0x25): \(SmashiesCrypto.hexEncode(grant.specCommitment).prefix(24))…")
-                                .font(.caption2.monospaced())
-                            Text("Owner PK (0x24):    \(SmashiesCrypto.hexEncode(grant.boundOwnerPk).prefix(24))…")
-                                .font(.caption2.monospaced())
-                            Text("COV1 Suffix: \(grant.cov1Suffix.count) bytes")
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(.secondary)
-                        }
-                        SmashdropMessageCardView(
-                            payload: .agentCovenant(spec: grant.spec, boundOwnerPk: grant.boundOwnerPk)
-                        )
-                    }
-                }
-            }
-            .navigationTitle("Agent Carver")
-        }
-    }
-
-    private func mintGrant() {
-        errorMessage = nil
-        do {
-            let vaultId = SmashiesCrypto.sha256(Data("smashies-ios-vault-demo".utf8))
-            let seed = SmashiesCrypto.sha256(Data("smashies-local-demo-seed".utf8))
-            let box = try vault.sealMasterSeed(seed, vaultId32: vaultId)
-            let lut = Data(repeating: 0xff, count: 32)
-            let salt = SmashiesCrypto.sha256(Data("agent-covenant-salt-\(Int(maxSpendAtoms))".utf8))
-            let baseSlot: UInt64 = 400_000_000
-            let grant = try vault.mintAgentCovenant(
-                from: box,
-                vaultId32: vaultId,
-                agentIndex: 1,
-                maxSpendValue: UInt64(maxSpendAtoms),
-                minSlot: baseSlot,
-                maxSlot: baseSlot + UInt64(windowSlots),
-                requestedActionMask: requestedMask,
-                maxConfBps: UInt32(maxConfBps),
-                regimeLut: lut,
-                covSalt: salt
-            )
-            mintedGrant = grant
-        } catch {
-            errorMessage = error.localizedDescription
+        if #available(iOS 18, macOS 15, *) {
+            WalletShell(engine: SmashiesMetalEngine(), vault: vault, tab: .agents)
+        } else {
+            LegacyVault(vault: vault)
         }
     }
 }
-#endif
+
+private struct Permission: Identifiable {
+    let id: UInt8
+    let title: String
+    var bit: UInt32 { 1 << id }
+    static let actions = [
+        Permission(id: SpliffConstants.actFillOrder, title: "Fill order"),
+        Permission(id: SpliffConstants.actAmmSwap, title: "AMM swap"),
+        Permission(id: SpliffConstants.actPerpSettle, title: "Perp settle"),
+        Permission(id: SpliffConstants.actPropAmm, title: "PropVault"),
+        Permission(id: SpliffConstants.actCrossMiniProp, title: "Cross Mini ↔ Prop"),
+    ]
+}
+
+@available(iOS 18, macOS 15, *)
+struct AgentCarver: View {
+    @EnvironmentObject private var store: SmashiesWalletStore
+    @State private var selection: UUID?
+    @State private var amount = ""
+    @State private var limit = ""
+    @State private var window = "1200"
+    @State private var confidence = 50.0
+    @State private var mask = Covenant.defaultAgentActionMask
+
+    var body: some View {
+        Text("Agents").font(.largeTitle.bold())
+        ForEach(store.notes.filter(\.isCollaredAgent)) { note in
+            CollaredActions(note: note)
+        }
+        MineralCard(accent: Obsidian.violet) {
+            HStack {
+                Text("Carve a bank").font(.title2.bold())
+                Spacer()
+                Text("COV1").tagStyle(Obsidian.violet)
+            }
+            DragonBankView(collared: true).frame(height: 176)
+            let banks = store.liquidBanks
+            BankPicker(notes: banks, selection: $selection)
+            if let note = banks.first(where: { $0.id == selection }) ?? banks.first {
+                BankAmount(title: "Carve", note: note, text: $amount)
+                Field(title: "Spend cap · \(note.asset.symbol)", text: $limit, hint: "Match carved amount")
+                Field(title: "Valid for · Slots", text: $window)
+                Reading("Max oracle confidence", "\(Int(confidence)) bps")
+                Slider(value: $confidence, in: 1...500, step: 1) { Text("Max oracle confidence") }
+                Divider()
+                Text("Allowed venues").font(.headline)
+                ForEach(Permission.actions) { action in
+                    Toggle(
+                        "\(action.title) · \(action.id)",
+                        isOn: Binding(
+                            get: { mask & action.bit != 0 },
+                            set: { mask = $0 ? mask | action.bit : mask & ~action.bit }))
+                }
+                Label("ACT_SHIELD_WITHDRAW · Locked", systemImage: "lock.fill").tagStyle(Obsidian.red)
+                let units = note.units(amount) ?? 0
+                let cap = limit.isEmpty ? units : TokenAmount.parse(limit, decimals: note.asset.decimals) ?? 0
+                let slots = UInt64(window) ?? 0
+                if cap < units { Text("The cap must cover the full carved bank.").detailStyle() }
+                SmashButton(
+                    title: "Forge Collared Agent Bank", color: Obsidian.violet, source: note,
+                    icon: "lock.fill"
+                ) {
+                    let (result, _) = try await store.collarAgentBank(
+                        noteId: note.id, carveAmount: units,
+                        maxSpendCap: cap, windowSlots: slots, maxConfBps: UInt32(confidence),
+                        actionMask: mask & ~Covenant.withdrawActionBit)
+                    return result
+                }.disabled(mask == 0 || slots == 0 || units == 0 || cap < units)
+            }
+        }.tint(Obsidian.violet)
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+struct CollaredActions: View {
+    @EnvironmentObject private var store: SmashiesWalletStore
+    let note: DragonNote
+
+    var body: some View {
+        if let spec = note.covenant {
+            MineralCard(accent: Obsidian.violet) {
+                HStack {
+                    DragonBankView(collared: true, animated: false, stage: false).frame(width: 110, height: 88)
+                    VStack(alignment: .leading) {
+                        Text("COV1 · #\(note.leafIndex)").tagStyle(Obsidian.violet)
+                        Text(store.masked(note.formattedAmount)).font(.headline.monospaced())
+                    }
+                }
+                Reading("Max spend", store.masked(note.asset.amount(spec.maxSpendValue)))
+                Reading("Slots", "\(spec.minSlot) – \(spec.maxSlot)")
+                Reading("Confidence", "\(spec.maxConfBps) bps")
+                Text(
+                    Permission.actions.filter { spec.allowedActionMask & $0.bit != 0 }.map(\.title)
+                        .joined(separator: " · ")
+                ).detailStyle()
+                if spec.isWithdrawalDisabled {
+                    Label("Withdrawal slot sealed", systemImage: "lock.fill").tagStyle(Obsidian.red)
+                }
+                SmashButton(title: "Execute Allowed Dark Swap", color: Obsidian.violet, source: note) {
+                    try await store.executeWithCollaredBank(noteId: note.id, attemptIllegalWithdraw: false)
+                }
+                SmashButton(
+                    title: "Attempt Forbidden Withdrawal", color: Obsidian.red, source: note,
+                    icon: "lock.fill"
+                ) {
+                    try await store.executeWithCollaredBank(noteId: note.id, attemptIllegalWithdraw: true)
+                }
+                DisclosureGroup("Share capability") {
+                    ShareDrop(payload: .agentCovenant(spec: spec, boundOwnerPk: note.ownerPk))
+                }
+            }
+        }
+    }
+}

@@ -1,174 +1,193 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Private Perp Health & Blind EpochPIR Live Activity view (Dynamic Island & Lock Screen model).
-
-#if canImport(SwiftUI)
 import SmashiesCore
 import SmashiesMetal
 import SwiftUI
 
-@available(iOS 17.4, macOS 14.0, *)
+@available(iOS 17.4, macOS 14, *)
 public struct PerpLiveActivityView: View {
-    private let engine: SmashiesMetalEngine
-    @State private var markPriceE6: Double = 164_200_000
-    @State private var currentSlot: UInt64 = 400_000_022
-    @State private var state: PerpLiveActivityState
-
-    private let samplePosition = PerpPositionSnapshot(
-        longSize: 300_000,
-        shortSize: 0,
-        cash: 10_000_000,
-        gainCap: 15_000_000,
-        entryLongE6: 164_200_000,
-        entryShortE6: 164_200_000,
-        maturitySlot: 400_000_060
-    )
-
-    public init(engine: SmashiesMetalEngine) {
-        self.engine = engine
-        let eval = PerpHealthCalculator.evaluate(
-            position: PerpPositionSnapshot(
-                longSize: 300_000,
-                shortSize: 0,
-                cash: 10_000_000,
-                gainCap: 15_000_000,
-                entryLongE6: 164_200_000,
-                entryShortE6: 164_200_000,
-                maturitySlot: 400_000_060
-            ),
-            markPriceE6: 164_200_000
-        )
-        _state = State(initialValue: PerpLiveActivityState(
-            marketLabel: "SOL-PERP (5x Long)",
-            currentSlot: 400_000_022,
-            maturitySlot: 400_000_060,
-            markPriceE6: 164_200_000,
-            evaluation: eval,
-            pirSyncState: .idle,
-            pirRotationsUsed: 0,
-            pinnedRootPrefixHex: "pending",
-            lastSyncLatencyMs: 0
-        ))
-    }
+    let engine: SmashiesMetalEngine
+    public init(engine: SmashiesMetalEngine) { self.engine = engine }
 
     public var body: some View {
-        NavigationStack {
-            List {
-                Section("Live Activity Preview (Lock Screen / Dynamic Island)") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Label(state.marketLabel, systemImage: "chart.line.uptrend.xyaxis")
-                                .font(.headline)
-                            Spacer()
-                            Text("\(state.slotsRemaining) slots left")
-                                .font(.caption.monospacedDigit().weight(.semibold))
-                                .foregroundStyle(state.needsHeartbeatSoon ? .orange : .green)
-                        }
-
-                        ProgressView(value: state.evaluation.healthFraction)
-                            .tint(state.evaluation.maintenanceSatisfied ? .green : .red)
-
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text("Equity")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text("\(state.evaluation.equity)")
-                                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                            }
-                            Spacer()
-                            VStack(alignment: .center) {
-                                Text("Margin")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text("\(state.evaluation.marginRatioBps) bps")
-                                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                            }
-                            Spacer()
-                            VStack(alignment: .trailing) {
-                                Text("vPIR Status")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Text(syncLabel)
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(state.pirSyncState == .verifiedMerkleRoot ? .green : .blue)
-                            }
-                        }
-
-                        Text("Pinned Root: \(state.pinnedRootPrefixHex) · Rotations: \(state.pirRotationsUsed)/256 · \(String(format: "%.2f", state.lastSyncLatencyMs)) ms")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 6)
-                }
-
-                Section("Simulate Mark Price & Blind EpochPIR Sync") {
-                    VStack(alignment: .leading) {
-                        Text(String(format: "Mark Price: $%.2f", markPriceE6 / 1_000_000.0))
-                            .font(.subheadline.monospacedDigit())
-                        Slider(value: $markPriceE6, in: 135_000_000...195_000_000, step: 500_000)
-                            .onChange(of: markPriceE6) { _, newValue in
-                                recomputeEvaluation(markE6: UInt64(newValue))
-                            }
-                    }
-
-                    Button("Run Blind EpochPIR + 16-Level vPIR Sync") {
-                        runBlindPirSync()
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
-            }
-            .navigationTitle("Perp & Blind Sync")
+        if #available(iOS 18, macOS 15, *) {
+            WalletShell(engine: engine, vault: .makeDefault(), tab: .perps)
+        } else {
+            LegacyVault(vault: .makeDefault())
         }
-    }
-
-    private var syncLabel: String {
-        switch state.pirSyncState {
-        case .idle: return "Idle"
-        case .syncingBlindPIR: return "Syncing…"
-        case .verifiedMerkleRoot: return "vPIR Verified"
-        case .tamperRejected: return "Tamper Rejected"
-        }
-    }
-
-    private func recomputeEvaluation(markE6: UInt64) {
-        let eval = PerpHealthCalculator.evaluate(position: samplePosition, markPriceE6: markE6)
-        state = PerpLiveActivityState(
-            marketLabel: state.marketLabel,
-            currentSlot: currentSlot,
-            maturitySlot: samplePosition.maturitySlot,
-            markPriceE6: markE6,
-            evaluation: eval,
-            pirSyncState: state.pirSyncState,
-            pirRotationsUsed: state.pirRotationsUsed,
-            pinnedRootPrefixHex: state.pinnedRootPrefixHex,
-            lastSyncLatencyMs: state.lastSyncLatencyMs
-        )
-    }
-
-    private func runBlindPirSync() {
-        let (root, shards) = EpochPir.fixture()
-        let seed = SmashiesCrypto.sha256(Data("live-activity-pir-\(state.pirRotationsUsed)".utf8))
-        let start = CFAbsoluteTimeGetCurrent()
-        let outcome = try? EpochPir.syncDatabase(
-            seed: seed,
-            expectedRoot: root,
-            shards: shards,
-            index: 173,
-            engine: engine
-        )
-        let elapsedMs = (CFAbsoluteTimeGetCurrent() - start) * 1_000.0
-        let eval = PerpHealthCalculator.evaluate(position: samplePosition, markPriceE6: UInt64(markPriceE6))
-        state = PerpLiveActivityState(
-            marketLabel: state.marketLabel,
-            currentSlot: currentSlot,
-            maturitySlot: samplePosition.maturitySlot,
-            markPriceE6: UInt64(markPriceE6),
-            evaluation: eval,
-            pirSyncState: outcome != nil ? .verifiedMerkleRoot : .tamperRejected,
-            pirRotationsUsed: min(256, state.pirRotationsUsed + 1),
-            pinnedRootPrefixHex: String(SmashiesCrypto.hexEncode(root).prefix(16)),
-            lastSyncLatencyMs: elapsedMs
-        )
     }
 }
-#endif
+
+@available(iOS 18, macOS 15, *)
+struct PerpDesk: View {
+    @EnvironmentObject private var store: SmashiesWalletStore
+    @EnvironmentObject private var flow: WalletFlow
+    @State private var syncing = false
+    @State private var syncStatus = ""
+
+    var body: some View {
+        Text("Perps").font(.largeTitle.bold())
+        MineralCard(accent: Obsidian.red) {
+            MarkControl()
+            Text("No public liquidation heatmap").tagStyle(Obsidian.mint)
+            Text("Bounded reserve · Zero bad-debt target").tagStyle(Obsidian.gold)
+            Button("Open Long / Short", systemImage: "plus") { flow.drawer = .position }
+                .buttonStyle(GlazeButton())
+        }
+        preview
+        ForEach(store.perpPositions) { position in
+            PositionCard(position: position)
+        }
+        PerpPool()
+        MineralCard {
+            Label("Private sync", systemImage: "arrow.triangle.2.circlepath").font(.headline)
+            Reading("Rotations", "\(store.pirRotations) / \(SpliffConstants.epochPirRecordCount)")
+            Reading("Last sync", String(format: "%.2f ms", store.lastPirLatencyMs))
+            Button(syncing ? "Syncing…" : "Blind EpochPIR + 16-Level vPIR Sync") {
+                syncing = true
+                syncStatus = ""
+                Task {
+                    defer { syncing = false }
+                    do {
+                        try await store.runBlindEpochPirSync()
+                        syncStatus =
+                            store.rpcEndpoint.isEmpty || store.relayEndpoint.isEmpty
+                            ? "Local sync verified." : "Network shard verified."
+                    } catch { syncStatus = error.localizedDescription }
+                }
+            }
+            .buttonStyle(GlazeButton(filled: false)).disabled(syncing || store.busyMessage != nil)
+            if !syncStatus.isEmpty { Text(syncStatus).detailStyle() }
+        }
+    }
+
+    private var preview: some View {
+        let position = store.perpPositions.min { $0.maturitySlot < $1.maturitySlot }
+        return MineralCard {
+            Text("Dynamic Island · Lock Screen preview").detailStyle()
+            HStack(spacing: 9) {
+                Image(systemName: "bolt.fill").foregroundStyle(Obsidian.lime)
+                Text("SOL-PERP").bold()
+                Spacer()
+                if let position {
+                    let remaining = position.maturitySlot - min(position.maturitySlot, store.currentSlot)
+                    Text("\(remaining) slots").foregroundStyle(remaining < 12 ? Obsidian.coral : Obsidian.mint)
+                } else {
+                    Text("No positions").foregroundStyle(Obsidian.dim)
+                }
+            }.font(.subheadline.monospaced()).padding(15).background(.black, in: Capsule())
+            if let position {
+                let evaluation = position.evaluation(markPriceE6: store.markPriceE6)
+                Reading("Next maturity", String(position.maturitySlot))
+                ProgressView(value: evaluation.healthFraction)
+                    .tint(evaluation.maintenanceSatisfied ? Obsidian.mint : Obsidian.red)
+            }
+        }
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+private struct PositionCard: View {
+    @EnvironmentObject private var store: SmashiesWalletStore
+    let position: PerpPositionRecord
+
+    var body: some View {
+        let health = position.evaluation(markPriceE6: store.markPriceE6)
+        let side = position.isLong ? Obsidian.mint : Obsidian.red
+        let pnl = (health.pnl < 0 ? "−" : "+") + DragonAsset.mintB.amount(health.pnl.magnitude)
+        let expired = store.currentSlot > position.maturitySlot
+        MineralCard(accent: side) {
+            HStack {
+                DragonBankView(glaze: Obsidian.red, animated: false).frame(width: 108, height: 82)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(position.isLong ? "LONG" : "SHORT").tagStyle(side)
+                    Text(store.masked(pnl)).font(.headline.monospaced()).foregroundStyle(
+                        health.pnl < 0 ? Obsidian.red : Obsidian.mint)
+                    Text("PnL · Entry $\(TokenAmount.format(position.entryPriceE6))").detailStyle()
+                }
+            }
+            Reading("Equity", store.masked(DragonAsset.mintB.amount(health.equity)))
+            Reading("Maintenance", "\(SpliffConstants.perpMmBps) bps")
+            Reading("Margin ratio", store.masked("\(health.marginRatioBps) bps"))
+            ProgressView(value: health.healthFraction)
+                .tint(health.maintenanceSatisfied ? Obsidian.mint : Obsidian.red)
+            Text(health.maintenanceSatisfied ? "Above maintenance" : "Below maintenance")
+                .tagStyle(health.maintenanceSatisfied ? Obsidian.mint : Obsidian.red)
+            Reading(expired ? "Expired" : "Maturity", "Slot \(position.maturitySlot)")
+            SmashButton(
+                title: "Prove Solvency Heartbeat", color: Obsidian.mint,
+                source: store.notes.first { $0.id == position.noteId }, icon: "heart.fill"
+            ) {
+                try await store.heartbeatPerpPosition(positionId: position.id)
+            }.disabled(expired)
+            Text(
+                "Refresh maturity to the current slot + \(SpliffConstants.perpLeaseSlots). Leverage stays private."
+            ).detailStyle()
+            SmashButton(title: "Smash & Settle to Cash", color: Obsidian.red) {
+                try await store.closePerpPosition(positionId: position.id)
+            }
+        }
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+struct OpenPerpForm: View {
+    @EnvironmentObject private var store: SmashiesWalletStore
+    @State private var selection: UUID?
+    @State private var isLong = true
+    @State private var amount = ""
+    @State private var leverage = 3.0
+    @State private var gain = ""
+
+    var body: some View {
+        let banks = store.spendableNotes(for: .mintB)
+        let tint = isLong ? Obsidian.mint : Obsidian.red
+        Text("Open SOL-PERP").font(.title.bold())
+        MineralCard(accent: tint) {
+            HStack {
+                Button("LONG") { isLong = true }.buttonStyle(GlazeButton(color: Obsidian.mint, filled: isLong))
+                Button("SHORT") { isLong = false }.buttonStyle(GlazeButton(color: Obsidian.red, filled: !isLong))
+            }
+            BankPicker(notes: banks, selection: $selection)
+            if let note = banks.first(where: { $0.id == selection }) ?? banks.first {
+                BankAmount(title: "Collateral", note: note, text: $amount)
+                Reading("Leverage", String(format: "%.1f×", leverage), color: tint)
+                Slider(value: $leverage, in: 1.5...15, step: 0.5) { Text("Leverage") }.tint(tint)
+                let units = note.units(amount) ?? 0
+                let free = store.perpLpTotal - min(store.perpLpTotal, store.perpReservedCap)
+                let cap = gain.isEmpty ? min(units, free) : TokenAmount.parse(gain) ?? 0
+                Field(title: "Max gain · USDC", text: $gain, hint: "Match collateral")
+                Reading("Bounded gain", DragonAsset.mintB.amount(cap), color: Obsidian.gold)
+                Reading("Available reserve", DragonAsset.mintB.amount(free))
+                SmashButton(title: "Smash Collateral into Perp Bank", color: tint, source: note) {
+                    try await store.openPerpPosition(
+                        usdcNoteId: note.id, isLong: isLong, collateral: units,
+                        leverageX: leverage, maxGainCap: cap)
+                }.disabled(units == 0 || cap == 0 || cap > free)
+            }
+        }
+    }
+}
+
+@available(iOS 18, macOS 15, *)
+private struct PerpPool: View {
+    @EnvironmentObject private var store: SmashiesWalletStore
+    @State private var selection: UUID?
+    @State private var amount = ""
+
+    var body: some View {
+        let banks = store.spendableNotes(for: .mintB)
+        MineralCard(accent: Obsidian.gold) {
+            Text("Perp LP pool").font(.title3.bold())
+            Reading("Total", DragonAsset.mintB.amount(store.perpLpTotal))
+            Reading("Reserved cap", DragonAsset.mintB.amount(store.perpReservedCap))
+            BankPicker(notes: banks, selection: $selection)
+            if let note = banks.first(where: { $0.id == selection }) ?? banks.first {
+                BankAmount(title: "Liquidity", note: note, text: $amount)
+                let units = note.units(amount) ?? 0
+                SmashButton(title: "Provide USDC Liquidity", color: Obsidian.gold, source: note) {
+                    try await store.providePerpLP(usdcNoteId: note.id, amount: units)
+                }.disabled(units == 0)
+            }
+        }
+    }
+}

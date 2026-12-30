@@ -70,6 +70,16 @@ public enum SolanaV1TransactionBuilder {
 
         public mutating func applyMarketContext(statement: Data, context: Data) throws {
             let s = try SpliffStatement.decode(statement)
+            if s.action == SpliffConstants.actCrossMiniProp {
+                guard context.count == 272 else { throw TransportError.invalid("Invalid crossed order context") }
+                let c = Data(context)
+                orderContext = c
+                keys[.order] = c.subdata(in: 0..<32)
+                keys[.venue] = c.subdata(in: 112..<144)
+                keys[.newState] = c.subdata(in: 176..<208)
+                initialize = false
+                return
+            }
             guard (11...15).contains(s.action),
                 context.count == (s.action == 11 ? 96 : s.action == 15 ? 160 : 208)
             else {
@@ -193,7 +203,9 @@ public enum SolanaV1TransactionBuilder {
         }
         plan.append(try tx(r, [scratch], Data([3])))
         var first = [scratch, cone, Account(receipt.key, signer: r.preallocatedReceipt, write: true)]
-        if s.action == 15 && s.terms != system.key { first.append(Account(try r.key(.venue))) }
+        if [SpliffConstants.actPropAmm, SpliffConstants.actCrossMiniProp].contains(s.action) && s.terms != system.key {
+            first.append(Account(try r.key(.venue)))
+        }
         if !r.preallocatedReceipt { first.append(system) }
         plan.append(try tx(r, first, Data([5]) + statement))
         let step = try tx(r, [scratch, cone, receipt], Data([5]))
@@ -305,7 +317,18 @@ public enum SolanaV1TransactionBuilder {
                 payload += word(strike) + word(maturity)
             }
         }
-        if a >= 11 {
+        if a == SpliffConstants.actCrossMiniProp {
+            guard !r.initialize else { throw TransportError.invalid("Crossing requires a funded PropVault") }
+            if let raw = r.orderContext {
+                let ctx = Data(raw)
+                guard ctx.count == 272, ctx.prefix(32) == (try r.key(.order)),
+                      ctx[112..<144] == (try r.key(.venue)), ctx[176..<208] == (try successor()),
+                      try SmashiesCrypto.sha256(r.key(.program), r.key(.vault), ctx) == s.domain
+                else { throw TransportError.invalid("Crossed order context mismatch") }
+            }
+            accounts += try [rw(.order), ro(.feed), rw(.venue)]
+            payload = try Data([SpliffConstants.ixCrossMiniProp]) + successor()
+        } else if a >= 11 {
             guard !r.initialize || (s.asset == 0 && s.branch == 0 && (a == 11 || a == 15)) else {
                 throw TransportError.invalid("Invalid market initialization")
             }

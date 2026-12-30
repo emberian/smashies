@@ -1,109 +1,86 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// On-device Apple Silicon Metal GPU benchmark screen with live mach_task_basic_info RSS readout.
-
-#if canImport(SwiftUI)
 import SmashiesCore
 import SmashiesMetal
 import SwiftUI
 
-@available(iOS 17.4, macOS 14.0, *)
+@available(iOS 17.4, macOS 14, *)
 public struct MetalBenchmarkView: View {
     private let engine: SmashiesMetalEngine
-    @State private var stealthMs: Double?
-    @State private var blockCommitMs: Double?
-    @State private var epochPirMs: Double?
-    @State private var proofTiming: String?
-    @State private var memory: MemorySnapshot = MemoryMetrics.sample()
-    @State private var isRunning: Bool = false
-    @State private var statusText: String = "Ready"
+    @State private var timings: [String: String] = [:]
+    @State private var footprint = MemoryMetrics.currentFootprint()
+    @State private var running = false
+    @State private var status = ""
 
     public init(engine: SmashiesMetalEngine) {
         self.engine = engine
     }
 
+    private static let stages = [
+        "Stealth scan · 2,048", "NTT + commit · 16", "PIR products", "PIR batch", "Arithmetic",
+        "EpochPIR sync", "Proof · Prove", "Proof · Verify",
+    ]
+
     public var body: some View {
-        NavigationStack {
-            List {
-                Section("Metal Compute Device") {
-                    LabeledContent("GPU", value: engine.summary.deviceName)
-                    LabeledContent(
-                        "Metal Active",
-                        value: engine.summary.isMetalActive ? "Yes (MSL 3.0 uint64)" : "CPU Fallback")
-                    LabeledContent("Max Threads / TG", value: "\(engine.summary.maxThreadsPerThreadgroup)")
-                }
-
-                Section("Live Memory Footprint (48 MiB Extension Jetsam Budget)") {
-                    LabeledContent("Resident Size", value: String(format: "%.2f MiB", memory.residentMiB))
-                    LabeledContent("Phys Footprint", value: String(format: "%.2f MiB", memory.physFootprintMiB))
-                    ProgressView(
-                        value: min(1.0, memory.physFootprintMiB / 48.0)
-                    )
-                    .tint(memory.withinExtensionJetsamBudget ? .green : .orange)
-                }
-
-                Section("Kernels") {
-                    if let ms = stealthMs {
-                        LabeledContent("pls_stealth_scan_batch (2,048)", value: String(format: "%.2f ms", ms))
-                    }
-                    if let ms = blockCommitMs {
-                        LabeledContent("pls_block_commit_batch (16 blk)", value: String(format: "%.2f ms", ms))
-                    }
-                    if let ms = epochPirMs {
-                        LabeledContent("pls_epoch_pir_batch (1568×256)", value: String(format: "%.2f ms", ms))
-                    }
-
-                    LabeledContent("40,520-B proof · prove / verify", value: proofTiming ?? "—")
-                    Button(isRunning ? "Running…" : "Run On-Device Metal Benchmark") {
-                        runBenchmarks()
-                    }
-                    .disabled(isRunning)
-                    .buttonStyle(.borderedProminent)
-
-                    Text(statusText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        MineralCard(accent: Obsidian.lime) {
+            Label("Metal benchmark", systemImage: "cpu").font(.title3.bold())
+            Reading("Device", engine.summary.deviceName)
+            Reading("Backend", engine.summary.isMetalActive ? "Metal" : "CPU")
+            Reading("Max threads", String(engine.summary.maxThreadsPerThreadgroup))
+            Divider()
+            Text("48 MiB extension budget").font(.headline)
+            if let footprint {
+                let limit = SpliffConstants.iosExtensionJetsamBytes
+                Reading("Physical footprint", String(format: "%.2f MiB", Double(footprint) / 1_048_576))
+                ProgressView(value: min(1, Double(footprint) / Double(limit)))
+                    .tint(footprint < limit ? Obsidian.mint : Obsidian.coral)
+            } else {
+                Text("Physical footprint unavailable.").detailStyle()
             }
-            .navigationTitle("Metal GPU Bench")
+            Text("Current process only. Open Messages for the extension’s own reading.").detailStyle()
+            Divider()
+            Text("Wall time / GPU time where available").detailStyle()
+            ForEach(Self.stages, id: \.self) { stage in
+                Reading(stage, timings[stage] ?? "—")
+            }
+            Button(running ? "Running…" : "Run On-Device Benchmark") { runBenchmarks() }
+                .disabled(running).buttonStyle(GlazeButton())
+            if !status.isEmpty { Text(status).detailStyle() }
+        }
+        .preferredColorScheme(.dark)
+        .task {
+            while !Task.isCancelled {
+                footprint = MemoryMetrics.currentFootprint()
+                try? await Task.sleep(for: .seconds(2))
+            }
         }
     }
 
     private func runBenchmarks() {
-        isRunning = true
-        statusText = "Executing Metal kernels…"
-        let localEngine = engine
-
-        proofTiming = nil
+        running = true
+        timings.removeAll()
+        status = "Measuring local operations…"
+        let device = engine
         Task {
-            defer { isRunning = false }
+            defer { running = false }
             do {
-                let (scan, commit, pir, timing) = try await Task.detached(priority: .userInitiated) {
-                    try Self.benchmark(localEngine)
+                let values = try await Task.detached(priority: .userInitiated) {
+                    try Self.benchmark(device)
                 }.value
-                stealthMs = scan
-                blockCommitMs = commit
-                epochPirMs = pir
-                proofTiming = timing
-                memory = MemoryMetrics.sample()
-                guard let bytes = MemoryMetrics.currentFootprint() else {
-                    statusText = "Physical footprint unavailable."
-                    return
-                }
-                let within = bytes > 0 && bytes < SpliffConstants.iosExtensionJetsamBytes
-                let label = within ? "Within 48 MiB" : "Outside 48 MiB"
-                statusText = String(format: "%@ after verification · %.2f MiB", label, Double(bytes) / 1_048_576)
-            } catch { statusText = error.localizedDescription }
+                timings = Dictionary(uniqueKeysWithValues: zip(Self.stages, values))
+                footprint = MemoryMetrics.currentFootprint()
+                status = "Measured with public inputs. Runtime varies by device and load."
+            } catch { status = error.localizedDescription }
         }
     }
 
-    nonisolated private static func benchmark(_ engine: SmashiesMetalEngine) throws -> (
-        Double, Double, Double, String
-    ) {
+    nonisolated private static func benchmark(_ engine: SmashiesMetalEngine) throws -> [String] {
         let seed = SmashiesCrypto.sha256(Data("ui-bench-seed".utf8))
-        func measure(_ work: () throws -> Void) rethrows -> Double {
+        func measure(_ work: () throws -> Double?) rethrows -> String {
             let start = DispatchTime.now().uptimeNanoseconds
-            try work()
-            return Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+            let kernel = try work()
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6
+            if let kernel { return String(format: "%.2f / %.2f ms", elapsed, kernel) }
+            return String(format: "%.2f ms", elapsed)
         }
         let scan = try autoreleasepool {
             let sk = DiversifiedStealth.masterKey(seed32: seed)
@@ -112,8 +89,9 @@ public struct MetalBenchmarkView: View {
             var packed = Data(capacity: 2048 * ct.count)
             for _ in 0..<2048 { packed.append(ct) }
             return try measure {
-                _ = try DiversifiedStealth.scanBatch(
-                    sk: sk, packedCiphertexts: packed, count: 2048, engine: engine)
+                let run = try engine.scanStealthBatch(
+                    secret512: sk.flatSecret512, packedCiphertexts: packed, count: 2048)
+                return run.usedGPU ? run.gpuKernelMs : nil
             }
         }
         let commit = try autoreleasepool {
@@ -121,25 +99,45 @@ public struct MetalBenchmarkView: View {
             let blocks = (0..<16).map {
                 PLSArithmetic.prepareBlock(values: payload, seed: SmashiesCrypto.le32(UInt32($0)))
             }
-            return try measure { _ = try engine.blockCommitBatch(blocks) }
+            return try measure {
+                let run = try engine.blockCommitBatch(blocks)
+                return run.usedGPU ? run.gpuKernelMs : nil
+            }
+        }
+        let rows = [Int32](repeating: 2, count: 128 * 256)
+        let vector = [Int32](repeating: 3, count: 256)
+        let products = try measure {
+            _ = try engine.epochPirInnerProducts(rows: rows, vector: vector)
+            return nil
+        }
+        let batch = try measure {
+            let run = try engine.epochPirBatch(
+                dbRows: rows, uMatrix: rows, vAtRot: Array(repeating: 0, count: 128),
+                query: vector, zWeights: vector)
+            return run.usedGPU ? run.gpuKernelMs : nil
+        }
+        let arithmetic = try measure {
+            _ = try engine.runArithmeticCheck(triples: Array(repeating: (3, 7, 4), count: 1024))
+            return nil
         }
         let pir = try autoreleasepool {
             let (root, shards) = EpochPir.fixture()
             return try measure {
                 guard
                     try EpochPir.syncDatabase(
-                        seed: seed, expectedRoot: root, shards: shards, index: 173, engine: engine) != nil
+                        seed: seed, expectedRoot: root, shards: shards,
+                        index: 173, engine: engine) != nil
                 else { throw TransportError.invalid("Shard verification failed") }
+                return nil
             }
         }
-        guard #available(iOS 18, macOS 15, *) else {
-            throw TransportError.invalid("Native proving requires iOS 18 or macOS 15.")
+        var results = [scan, commit, products, batch, arithmetic, pir]
+        if #available(iOS 18, macOS 15, *) {
+            let input = try SmashiesProver.Fixture.transfer.inputs()
+            let run = try SmashiesProver(engine: engine).measured(
+                statement: input.statement, witness: input.witness)
+            results += [String(format: "%.2f ms", run.proveMs), String(format: "%.2f ms", run.verifyMs)]
         }
-        let input = try SmashiesProver.Fixture.transfer.inputs()
-        let t = try autoreleasepool {
-            try SmashiesProver(engine: engine).measured(statement: input.statement, witness: input.witness)
-        }
-        return (scan, commit, pir, String(format: "%.2f / %.2f ms", t.proveMs, t.verifyMs))
+        return results
     }
 }
-#endif

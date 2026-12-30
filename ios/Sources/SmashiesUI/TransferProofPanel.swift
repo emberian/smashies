@@ -63,7 +63,7 @@ public struct TransferProofPanel: View {
                 Label("Prove 40,520-B Shielded Transfer on Metal", systemImage: "lock.shield")
                     .multilineTextAlignment(.leading)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(GlazeButton())
             .disabled(running)
             if running { ProgressView() }
             Text("Public transfer example · Fresh randomness · Unsigned packet preview")
@@ -106,8 +106,17 @@ public struct TransferProofPanel: View {
 
 @available(iOS 17.4, macOS 14, *)
 struct TransportSettingsView: View {
-    @Binding var rpc: String
-    @Binding var relay: String
+    @Binding private var savedRPC: String
+    @Binding private var savedRelay: String
+    @State private var rpc: String
+    @State private var relay: String
+
+    init(rpc: Binding<String>, relay: Binding<String>) {
+        _savedRPC = rpc
+        _savedRelay = relay
+        _rpc = State(initialValue: rpc.wrappedValue)
+        _relay = State(initialValue: relay.wrappedValue)
+    }
     @Environment(\.dismiss) private var dismiss
     @State private var status = ""
     @State private var wallet = DepositWallet.phantom
@@ -116,12 +125,13 @@ struct TransportSettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Endpoints for this session") {
-                    TextField("Solana RPC URL", text: $rpc)
-                    TextField("Relay base URL", text: $relay)
+            Desk {
+                MineralCard {
+                    Text("Network endpoints").font(.headline)
+                    Field(title: "Solana RPC URL", text: $rpc, numeric: false, hint: "Offline")
+                    Field(title: "Relay / keeper URL", text: $relay, numeric: false, hint: "Local proofs only")
                     Text(
-                        "Use HTTPS or a local server at 127.0.0.1. The relay receives only the public statement and proof."
+                        "Use HTTPS or loopback. Saving a relay publishes public statements and proofs after future wallet actions. The relay sees connection metadata. Clear this field to keep proofs local."
                     )
                     .font(.caption).foregroundStyle(.secondary)
                     Button("Check latest blockhash") {
@@ -137,15 +147,16 @@ struct TransportSettingsView: View {
                     }
                     if !status.isEmpty { Text(status).font(.caption).textSelection(.enabled) }
                 }
-                Section("Deposit wallet") {
+                MineralCard {
+                    Text("Deposit wallet").font(.headline)
                     Picker("Provider", selection: $wallet) {
                         Text("Phantom").tag(DepositWallet.phantom)
                         Text("Solflare").tag(DepositWallet.solflare)
                     }
-                    TextField("Adapter HTTPS callback", text: $callback)
-                    TextField("Adapter public key in base58", text: $encryptionKey)
+                    Field(title: "Adapter HTTPS callback", text: $callback, numeric: false)
+                    Field(title: "Adapter public key in base58", text: $encryptionKey, numeric: false)
                     if let endpoint = URL(string: callback), endpoint.scheme == "https",
-                        let key = try? Base58.decode(encryptionKey),
+                        encryptionKey.utf8.count <= 44, let key = try? Base58.decode(encryptionKey),
                         let link = try? wallet.connect(app: endpoint, redirect: endpoint, encryptionKey: key)
                     {
                         Link("Connect on devnet", destination: link)
@@ -162,8 +173,11 @@ struct TransportSettingsView: View {
             #endif
             .navigationTitle("RPC and relay")
             .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") {
+                    Button("Save") {
                         do {
                             for text in [rpc, relay] where !text.isEmpty {
                                 guard let url = URL(string: text) else {
@@ -171,6 +185,8 @@ struct TransportSettingsView: View {
                                 }
                                 try SolanaRpcClient.validate(url)
                             }
+                            savedRPC = rpc
+                            savedRelay = relay
                             dismiss()
                         } catch { status = error.localizedDescription }
                     }

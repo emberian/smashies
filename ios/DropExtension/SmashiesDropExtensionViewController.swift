@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-// Compact iMessage `.smashdrop` payload extension (`town.lunar.smashies.drop`) engineered
-// to stay well within the iOS 48 MiB App Extension Jetsam physical footprint ceiling.
+// Compact Messages delivery handler. Keep the prover and wallet in the containing app.
 
 import CryptoKit
 import Messages
 import SmashiesCore
-import SmashiesMetal
 import SmashiesUI
 import SwiftUI
 import UIKit
@@ -13,10 +11,9 @@ import UIKit
 @MainActor
 private struct DropExtensionCompactView: View {
     let vault: SecureEnclaveVault
-    let engine: SmashiesMetalEngine
     let incomingPayload: SmashdropPayload?
     let statusMessage: String
-    let memory: MemorySnapshot
+    @State private var footprint = MemoryMetrics.currentFootprint()
     let onReply: (SmashdropPayload) -> Void
     let onSendGrant: () -> Void
     let onSendAddress: () -> Void
@@ -25,12 +22,16 @@ private struct DropExtensionCompactView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Label("Smashies Drop", systemImage: "lock.shield.fill")
+                    BankMark().frame(width: 30, height: 30)
+                    Text("Smashies Drop")
                         .font(.headline)
                     Spacer()
-                    Text(String(format: "%.1f / 48 MiB", memory.physFootprintMiB))
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(memory.withinExtensionJetsamBudget ? .green : .orange)
+                    if let footprint {
+                        Text(String(format: "%.1f / 48 MiB", Double(footprint) / 1_048_576))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(
+                                footprint < SpliffConstants.iosExtensionJetsamBytes ? Obsidian.lime : .orange)
+                    }
                 }
 
                 if let payload = incomingPayload {
@@ -39,41 +40,50 @@ private struct DropExtensionCompactView: View {
                 }
 
                 HStack(spacing: 10) {
-                    Button("Send Stealth Address") {
+                    Button("Send address") {
                         onSendAddress()
                     }
                     .buttonStyle(.borderedProminent)
+                    .foregroundStyle(Obsidian.void)
                     .font(.caption.weight(.semibold))
 
-                    Button("Send COV1 Grant") {
+                    Button("Send COV1 grant") {
                         onSendGrant()
                     }
                     .buttonStyle(.bordered)
+                    .tint(Obsidian.violet)
                     .font(.caption.weight(.semibold))
                 }
 
-                if #available(iOS 18, *) {
-                    TransferProofPanel(engine: engine)
-                }
                 Text(statusMessage)
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
             .padding(14)
         }
+        .task {
+            while !Task.isCancelled {
+                footprint = MemoryMetrics.currentFootprint()
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        .background(Obsidian.void.ignoresSafeArea())
+        .tint(Obsidian.lime)
+        .preferredColorScheme(.dark)
     }
 }
 
 @MainActor
 public final class SmashiesDropExtensionViewController: MSMessagesAppViewController {
-    private let engine = SmashiesMetalEngine(preferGPU: true)
     private let vault = SecureEnclaveVault.makeDefault(preferHardwareEnclave: true)
     private var hostingController: UIHostingController<DropExtensionCompactView>?
     private var currentPayload: SmashdropPayload?
-    private var statusText: String = "Non-custodial .smashdrop compact handler ready."
+    private var statusText: String = "Open replies here with the address you created in Messages."
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        overrideUserInterfaceStyle = .dark
+        view.backgroundColor = UIColor(Obsidian.void)
         installHostingView()
     }
 
@@ -89,22 +99,13 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
         refreshView()
     }
 
-    public override func willResignActive(with conversation: MSConversation) {
-        super.willResignActive(with: conversation)
-        engine.purgeCachedBuffers()
-    }
-
-    public override func didReceiveMemoryWarning() {
-        super.didReceiveMemoryWarning()
-        engine.purgeCachedBuffers()
-    }
-
     private func inspectSelectedMessage(in conversation: MSConversation) {
         decodeMessageURL(conversation.selectedMessage?.url)
     }
 
     private func decodeMessageURL(_ url: URL?) {
         currentPayload = nil
+        statusText = "Open replies here with the address you created in Messages."
         guard let url else { return }
         do {
             let decoded = try SmashdropCodec.decodeMessageURL(url)
@@ -137,9 +138,8 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
 
     private func makeRootView() -> DropExtensionCompactView {
         DropExtensionCompactView(
-            vault: vault, engine: engine, incomingPayload: currentPayload,
+            vault: vault, incomingPayload: currentPayload,
             statusMessage: statusText,
-            memory: MemoryMetrics.sample(),
             onReply: { [weak self] drop in
                 self?.insertPayload(drop, caption: "Encrypted delivery", subcaption: "Open in Smashies Drop")
             },
@@ -197,7 +197,6 @@ public final class SmashiesDropExtensionViewController: MSMessagesAppViewControl
                 } else {
                     self?.statusText = "Inserted \(payload.displayTitle) (\(url.absoluteString.count) chars)."
                 }
-                self?.engine.purgeCachedBuffers()
                 self?.refreshView()
             }
         }

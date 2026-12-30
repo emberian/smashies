@@ -10,6 +10,9 @@ def actions := ["deposit","transfer","withdraw","create","limit","cancel","cross
 
 def fixture (name : String) (price := 2000000) (conf := 100) (slot := 400000000)
     (preimage := ByteArray.empty) : Except String (SpliffStatement × Witness) := do
+  if name == "cross-mini-prop" || name == "cross-mini-prop-dca" then
+    unless preimage.isEmpty do throw "crossed order uses the fixture vault"
+    return ← PropFixtures.crossMiniProp (name.endsWith "-dca") price conf slot
   if name.startsWith "prop-" then return ← PropFixtures.fixture name price conf slot preimage
   if name.startsWith "perp-" then
     let (s,w) ← PerpFixtures.fixture name price conf slot preimage

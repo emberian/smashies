@@ -187,8 +187,12 @@ public struct ShieldedVaultView: View {
         NavigationStack {
             List {
                 Section("Shielded transfer") {
-                    Text("Depth 16 (4.29B notes)")
-                    Text("0.288 SOL refundable scratch").foregroundStyle(.secondary)
+                    Text("Depth \(SpliffConstants.treeDepth) (4.29B notes)")
+                    Text(
+                        String(
+                            format: "%.3f SOL refundable scratch",
+                            Double(SpliffConstants.scratchRentEstimate) / 1_000_000_000.0)
+                    ).foregroundStyle(.secondary)
                     if #available(iOS 18, macOS 15, *) {
                         TransferProofPanel(engine: engine, relay: relay)
                     } else {

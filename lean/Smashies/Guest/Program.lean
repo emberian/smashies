@@ -12,20 +12,41 @@ open Smashies.Custody Smashies.Roots Smashies.Mini Smashies.Venues
 
 open Smashies.SpliffPages Smashies.SpliffVerifierAsm Smashies.SpliffAbi
 
-def handlers : List Stm := [
-  initVault, writePage, sealPage, SpliffPages.abort, verifyStage1Fn, verifyStage2Fn,
-  funded false, shieldTransfer, funded true, createPrivateOrder, privateOrder false,
-  privateOrder true, crossMiniPair, transition ACT_AMM_SWAP, transition ACT_PARTITION_MINT,
-  transition ACT_PARTITION_REDEEM,
-  PerpGuest.transition ACT_PERP_LP, PerpGuest.transition ACT_PERP_OPEN,
-  PerpGuest.transition ACT_PERP_SETTLE, PerpGuest.transition ACT_PERP_EXPIRE,
-  propTransition, DreggLease.keeperRegister, DreggLease.keeperLeaseOpen,
-  DreggLease.keeperLeaseClaim, DreggLease.keeperLeaseClose, rolloverTree,
-  fillExternalDex, delegatedCancel, requestExit, forceExit,
-  TachyonGuest.initShard, TachyonGuest.rollover, crossMiniProp, PerpGuest.initServerless,
-  TachyonGuest.burnAndSettle]
+open GuestDsl
+
+def handlerFrames : List (FrameM Stm) := [
+  initVault, writePageFrame, sealPageFrame, SpliffPages.abort, verifyStage1Frame, verifyStage2Fn,
+  fundedFrame false, shieldTransferFrame, fundedFrame true, createPrivateOrderFrame, privateOrderFrame false,
+  privateOrderFrame true, crossMiniPairFrame, transitionFrame ACT_AMM_SWAP, transitionFrame ACT_PARTITION_MINT,
+  transitionFrame ACT_PARTITION_REDEEM,
+  PerpGuest.transitionFrame ACT_PERP_LP, PerpGuest.transitionFrame ACT_PERP_OPEN,
+  PerpGuest.transitionFrame ACT_PERP_SETTLE, PerpGuest.transitionFrame ACT_PERP_EXPIRE,
+  propTransitionFrame, DreggLease.keeperRegister, DreggLease.keeperLeaseOpenFrame,
+  DreggLease.keeperLeaseClaimFrame, DreggLease.keeperLeaseClose, rolloverTreeFrame,
+  fillExternalDexFrame, delegatedCancelFrame, requestExitFrame, forceExitFrame,
+  TachyonGuest.initShardFrame, TachyonGuest.rolloverFrame, crossMiniPropFrame, PerpGuest.initServerlessFrame,
+  TachyonGuest.burnAndSettleFrame]
+
+def handlers : List Stm := handlerFrames.map fun m => runFrame m
+
+/-- Include the out-of-line path walk, which can use more space than
+the calling handler. The verifier's static buffers are in heapRegions. -/
+def scratchPeak :=
+  (TachyonGuest.splitPathFrame :: handlerFrames).foldl (fun peak m => max peak (highWater m)) H_SCRATCH_BASE
+
+theorem all_handlers_scratch_within_heap :
+    scratchPeak ≤ H_SCRATCH_LIMIT ∧ H_SCRATCH_LIMIT ≤ 32768 := by decide +kernel
 
 theorem dispatch_slots : handlers.length + 1 = appendIndex := by decide
+
+/-- The allocation peak alone cannot distinguish the two modes of each
+builder. Check the emitted statements at their actual dispatch indices. -/
+theorem handler_modes :
+    handlers[IX_SETTLE_BASE + ACT_SHIELD_DEPOSIT - 1]? = some (funded false) ∧
+    handlers[IX_SETTLE_BASE + ACT_SHIELD_WITHDRAW - 1]? = some (funded true) ∧
+    handlers[IX_SETTLE_BASE + ACT_FILL_ORDER - 1]? = some (privateOrder false) ∧
+    handlers[IX_SETTLE_BASE + ACT_CANCEL_ORDER - 1]? = some (privateOrder true) :=
+  ⟨rfl,rfl,rfl,rfl⟩
 
 def dispatch : Stm := .all ([
     walkAccountsStm, check .ge (byte 0) 1, check .le (byte 0) (num handlers.length),

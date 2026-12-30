@@ -13,7 +13,6 @@ open Spliff SpliffAbi
 
 def COMPACT_WORKSPACE_LEN := Layout.WORKSPACE_LEN
 def COMPACT_SCRATCH_LEN := SpliffPages.scratchLen
-def solanaRentExemptLamports (bytes : Nat) := (bytes + 128) * (2 * 3480)
 
 theorem compact_scratch_rent_strictly_below_0_30_sol :
     COMPACT_WORKSPACE_LEN = 2048 ∧ SpliffPages.proofOff = 96 ∧
@@ -39,7 +38,7 @@ def rsBytes := 15 * 24
 
 theorem compact_stage1_memory :
     LayoutFits COMPACT_WORKSPACE_LEN [(0,32),(32,rsBytes),(392,24),(416,12*24)] ∧
-    LayoutFits Sbpf.HEAP_SIZE [(0,2048),(2048,(64+64+8)*24),(8208,64),
+    LayoutFits Sbpf.HEAP_SIZE [(0,64),(64,2048-64),(2048,(64+64+8)*24),
       (9216,128*24),(12288,16*8),(13312,128*48),(20480,257*24)] ∧
     13312 + 2 * SPLIFF_NSIS * 4 = 27648 := by
   simp [LayoutFits, COMPACT_WORKSPACE_LEN, Layout.WORKSPACE_LEN, rsBytes, Sbpf.HEAP_SIZE,
@@ -63,7 +62,7 @@ theorem commitment_byte_budget :
     Wire.rootBytes = 6944 ∧ Wire.size = 40520 := by decide
 
 theorem compact_stage2_memory_disjoint_in_32k_heap_and_2k_work :
-    LayoutFits 32768 [(0,2048),(2048,2048),(4096,1024),(5120,1024),(6144,1024),
+    LayoutFits 32768 [(0,64),(64,2048-64),(2048,2048),(4096,1024),(5120,1024),(6144,1024),
       (8192,3072),(12288,128),(13312,nttBytes),(30720,windowBytes)] ∧
     LayoutFits COMPACT_WORKSPACE_LEN [(0,32)] ∧
     13312 + nttBytes = 30720 ∧ 30720 + windowBytes = 32768 ∧

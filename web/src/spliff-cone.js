@@ -169,20 +169,15 @@ export function traceCone(cone,words,used=K) {
 }
 
 import * as C from './constants.js';
-import {isPerp,perpTrace,propTransition} from './markets.js';
+import {getActionSpec,covenantBudgetFor,omitRightPathFor} from './action-specs.js';
+import {perpTrace,propTransition} from './markets.js';
 import {sha,concat,unhex,shortHash,un64} from './bytes.js';
 import {encodeCovenant,encodeTerms,regimeIndex,noteMessage,nfMessage,spendNodes,venueState,lotMessage} from './spliff-wire.js';
 
-// Each tagged owner and spec adds three blocks to the public schedule.
-function covenantBudget({action,branch,asset},ctxLen=0) {
-  if (action===C.ACT_CREATE_ORDER || action===C.ACT_CANCEL_ORDER || action===C.ACT_CROSS_PAIR ||
-      (action===C.ACT_PROP_AMM && branch===0 && asset===0)) return 0;
-  return (action>=C.ACT_AMM_SWAP && action<=C.ACT_PARTITION_REDEEM) ||
-    (action===C.ACT_SHIELD_WITHDRAW && ctxLen===72) ? 1 : 2;
-}
-function messages(s,w,perp,prop) {
+function messages(s,w,spec,perp,prop,reserve) {
   const domain=sha(w.pool),ms=[];
-  let budget=covenantBudget(s,w.context.length);
+  const omitRight=omitRightPathFor(s);
+  let budget=covenantBudgetFor(s,w.context.length);
   for (const [side,spend] of [w.left,w.right].entries()) {
     const {sk,note,idx}=spend,pre=noteMessage(domain,note);
     const cov=budget && w.covenants?.[side];
@@ -192,21 +187,18 @@ function messages(s,w,perp,prop) {
       budget--;
     } else ms.push(concat([C.TAG_OWNER_PK],sk));
     ms.push(pre,nfMessage(domain,sk,sha(pre),idx,note.value===0n));
-    const dummy=s.action===C.ACT_FILL_ORDER || s.action===C.ACT_CROSS_MINI_PROP || perp || (prop && (s.branch===1 || s.asset===C.ASSET_PROP_LP));
-    if (!dummy || side===0) ms.push(...spendNodes(domain,spend).nodes);
+    if (!omitRight || side===0) ms.push(...spendNodes(domain,spend).nodes);
   }
   ms.push(noteMessage(domain,w.out0),noteMessage(domain,w.out1));
-  if (s.action===C.ACT_CROSS_MINI_PROP || (s.action>=C.ACT_CREATE_ORDER && s.action<=C.ACT_CROSS_PAIR))
+  if (spec.venue==='miniOrder' || spec.venue==='crossMiniProp')
     ms.push(concat([C.TAG_ORDER_POL],w.opening,encodeTerms(w.terms)));
-  if (s.action===C.ACT_CROSS_PAIR || (s.action===C.ACT_FILL_ORDER && w.context.length===184))
-    ms.push(lotMessage(s,w));
-  else if (s.action===C.ACT_FILL_ORDER || (s.action>=C.ACT_AMM_SWAP && s.action<=C.ACT_PARTITION_REDEEM))
-    ms.push(...venueState(s,w).messages);
+  if (spec.kind==='crossPair' || (spec.kind==='fillOrder' && !reserve)) ms.push(lotMessage(s,w));
+  if (reserve) ms.push(...reserve.messages);
   if (perp) ms.push(...perp.messages);
   if (prop) {
     if (!prop.fresh) ms.push(prop.messages[0]);
     ms.push(prop.messages[1]);
-    if (s.branch===1 || s.action===C.ACT_CROSS_MINI_PROP) ms.push(prop.curve);
+    if (s.branch===1 || spec.venue==='crossMiniProp') ms.push(prop.curve);
   }
   ms.push(concat(w.pool,w.context));
   return {ms,remaining:budget};
@@ -233,14 +225,17 @@ function readPorts(trace,col,ports,start,size) {
 export function buildTrace(cone,s,w) {
   const words=Array.from({length:wordCount},()=>new Uint32Array(M)),first=words[0];
   const idx=s.priceE6 ? regimeIndex(s) : Number(s.slot/9000n%16n)*16;
-  const cross=s.action===C.ACT_CROSS_MINI_PROP;
+  const spec=getActionSpec(s.action);
+  const reserve=spec.venue==='ammPartition' || (spec.kind==='fillOrder' && w.context.length===spec.contexts[0])
+    ? venueState(s,w) : null;
+  const cross=spec.venue==='crossMiniProp';
   const prop=cross?propTransition({...s,branch:1},{...w,context:w.context.subarray(112)}):
-    s.action===C.ACT_PROP_AMM?propTransition(s,w):null;
+    spec.venue==='propVault'?propTransition(s,w):null;
   const table=prop && s.branch===1 ? prop.curve.subarray(24,56) :
     unhex(s.branch===1?w.terms.alternative:w.terms.allow);
   const tables=[table,w.covenants?.[0]?.lut??table,w.covenants?.[1]?.lut??table];
   if (cross) tables.push(prop.curve.subarray(24,56));
-  const perp=isPerp(s.action)?perpTrace(s,w):null;
+  const perp=spec.venue==='perpMarket'?perpTrace(s,w):null;
   const sums=perp?.sums??[[w.left.note.value,w.right.note.value],[w.out0.value,w.out1.value],
     [w.sold,w.out1.value],[w.earliest,w.terms.interval]];
   // The frozen cone has nine sum tiles, including five legacy assets.
@@ -259,7 +254,7 @@ export function buildTrace(cone,s,w) {
   }
   const digests=[];
   let col=0;
-  const {ms,remaining}=messages(s,w,perp,prop);
+  const {ms,remaining}=messages(s,w,spec,perp,prop,reserve);
   for (const msg of ms) {
     const digest=shortHash(msg,undefined,0,(state,bytes,pos)=>{
       check(col<K,'Witness exceeds compression grid');
@@ -279,11 +274,11 @@ export function buildTrace(cone,s,w) {
     [w.sold,prop.m.supply],[w.received,prop.m.supply],[prop.shares,prop.m.a],
     [prop.shares,prop.m.b],[s.confE6,10000n]] : perp?.products??[[s.priceE6,w.sold],[s.confE6,10000n],[s.priceE6,w.terms.maxConfBps],[w.received,1000000n]];
   if (cross) products.push([w.sold,s.priceE6],[s.priceE6,w.terms.maxConfBps],[w.received,1000000n]);
-  if (s.action===C.ACT_FILL_ORDER) {
+  if (spec.kind==='fillOrder') {
     const externalPair=s.asset ? [0n,w.sold] : [w.sold,0n];
-    products.push(w.reserves,w.context.length===184 ? externalPair : venueState(s,w).pair);
+    products.push(w.reserves,reserve?.pair??externalPair);
   }
-  if (s.action===C.ACT_AMM_SWAP) products.push([w.terms.lower,w.terms.upper],venueState(s,w).pair);
+  if (spec.kind==='ammSwap') products.push([w.terms.lower,w.terms.upper],reserve.pair);
   const expected=[];
   for (let i=0;i<scheduled;i++) {
     const [x,y]=products[i>>>2]??(prop?[w.sold,s.priceE6]:perp?[0n,0n]:[w.terms.slice,BigInt(i>>>2)]);

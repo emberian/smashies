@@ -569,7 +569,7 @@ private theorem prop_io {s : SpliffStatement} {w : Witness} (m : Nat)
 
 private theorem external_amounts {s : SpliffStatement} (valid : s.valid) :
     (s.action ≠ 1 → s.amountIn = 0) ∧ (s.action ≠ 3 → s.amountOut = 0) := by
-  simp only [SpliffStatement.valid,Bool.and_eq_true,and_assoc,decide_eq_true_eq] at valid
+  simp only [SpliffStatement.valid_eq,Bool.and_eq_true,and_assoc,decide_eq_true_eq] at valid
   obtain ⟨_,_,_,_,_,_,_,_,_,_,_,_,_,hin,hout,_⟩ := valid
   have hi : s.action ≠ 1 → s.amountIn = 0 := by
     intro no
@@ -592,15 +592,21 @@ private theorem action_io {s : SpliffStatement} {w : Witness} (m : Nat) (hm : m 
   obtain ⟨hi,ho⟩ := external_amounts valid
   have small : m < NUM_SHIELDED_ASSETS := Nat.lt_trans hm (by decide)
   have empty : ∀ a, cash m a 0 = 0 := by simp [cash]
+  have bounds := valid
+  simp only [SpliffStatement.valid_eq, Bool.and_eq_true, and_assoc, decide_eq_true_eq] at bounds
+  have id := Lang.actionKind_id s.action bounds.1 bounds.2.1
   simp only [Witness.predicate] at ok
   split at ok
+  all_goals
+    rename_i hk
+    rw [hk] at id
+    have h := id.symm
+    dsimp [Lang.ActionKind.ctorIdx] at h
   case h_15 =>
-    rename_i h
     rw [hi (by omega),ho (by omega),empty]
     exact congrArg (· + 0) (prop_io m hm ok h)
   case h_11 | h_12 | h_13 | h_14 =>
     as_aux_lemma =>
-      rename_i h
       simp only [Bool.and_eq_true,Perp.check,beq_iff_eq,and_assoc] at ok
       obtain ⟨_,_,_,_,zeroR,zeroZ,_⟩ := ok
       rw [hi (by omega),ho (by omega),empty]
@@ -608,7 +614,6 @@ private theorem action_io {s : SpliffStatement} {w : Witness} (m : Nat) (hm : m 
       omega
   case h_17 => cases ok
   all_goals
-    rename_i h
     try rw [hi (by rw [h]; decide),empty]
     try rw [ho (by rw [h]; decide),empty]
   case h_8 =>
@@ -662,7 +667,7 @@ def OrderPaid (s : SpliffStatement) (w : Witness) : Prop :=
 private theorem paid_order {s : SpliffStatement} {w : Witness} (ok : w.predicate s) :
     OrderPaid s w := by
   intro act
-  rcases act with h|h|h <;> simp only [Witness.predicate,h,Bool.and_eq_true,beq_iff_eq] at ok
+  rcases act with h|h|h <;> simp +ground only [Witness.predicate,h,Bool.and_eq_true,beq_iff_eq] at ok
   · have h := ok.1
     obtain ⟨⟨⟨⟨⟨⟨⟨_,pk⟩,_⟩,value⟩,_⟩,_⟩,elig⟩,_⟩ := h
     rw [value]
@@ -705,7 +710,7 @@ theorem witness_all_actions_balance_book {s : SpliffStatement} {w : Witness}
   simp only [and_assoc] at ok
   have valid := ok.1
   have bounds := valid
-  simp only [SpliffStatement.valid,Bool.and_eq_true,and_assoc,decide_eq_true_eq] at bounds
+  simp only [SpliffStatement.valid_eq,Bool.and_eq_true,and_assoc,decide_eq_true_eq] at bounds
   refine ⟨bounds.1,bounds.2.1,l,r,paid_order pred,?_⟩
   intro m hm x cover
   have io := action_io m hm valid pred

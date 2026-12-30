@@ -51,6 +51,30 @@ def fixture (name : String) (price conf slot : Nat) (preimage : ByteArray) :
   unless checkWitness s w do throw "invalid PropVault witness"
   return (s,w)
 
+/-- Exercise both order branches with the same underlying market trade.
+    Only the order's selected regime is enabled, unlike the curve's table. -/
+def crossMiniProp (continuing : Bool) (price conf slot : Nat) :
+    Except String (SpliffStatement × Witness) := do
+  let (s,w) ← fixture "prop-fill" price conf slot ByteArray.empty
+  let amount := if continuing then 2*w.sold else w.sold
+  let x := {w.left.note with pk := ownerPk w.left.sk, value := amount}
+  let change := {w.out1 with pk := x.pk, value := amount-w.sold}
+  let some (anchor,path) := appendPairPure Tree.emptyFrontier 0 (x.cm w.domain) (w.right.note.cm w.domain)
+    | throw "order path"
+  let left := {w.left with note := x, path}
+  let terms := {w.terms with
+    kind := if continuing then 2 else 0
+    upper := price, maxConfBps := 100, slipBps := 500, locked := amount, minOut := w.received
+    expiry := slot + 1000, inbox := w.out0.pk, allow := le (1 <<< Policy.regimeIdx slot price conf) 32
+    slice := if continuing then w.sold else 0
+    interval := if continuing then 60 else 0}
+  let context := frame #[sha256 w.opening,terms.commit w.opening,x.cm w.domain,le 0 16,w.context]
+  let w := {w with left, right := {w.right with path}, out1 := change, terms, context, covenants := (none,none)}
+  let s := {s with action := ACT_CROSS_MINI_PROP, branch := if continuing then 128 else 0
+                   anchor, domain := sha256 (w.pool ++ context), nf0 := left.nf w.domain, cm1 := change.cm w.domain}
+  unless checkWitness s w do throw "invalid crossed order"
+  return (s,w)
+
 def refusals : IO Unit := do
   let test := fun (b : Bool) (label : String) => unless b do throw (IO.userError label)
   let (s,w) ← IO.ofExcept (fixture "prop-fill" 2000000 100 400000000 ByteArray.empty)

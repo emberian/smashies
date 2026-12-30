@@ -15,11 +15,11 @@ open Smashies.World
 /-! ### 1. Scratch Heap & Account Record Helpers -/
 
 -- Dedicated loop-local scratch, disjoint from the account pointer table.
-def H_WALK_IDX  : UInt16 := 8208
-def H_WALK_PTR  : UInt16 := 8216
-def H_TMP_U64_A : UInt16 := 8224
-def H_TMP_U64_B : UInt16 := 8232
-def H_TMP_HASH1 : UInt16 := 8240 -- 32B (`8240..8272`)
+def H_WALK_IDX  : UInt16 := 0
+def H_WALK_PTR  : UInt16 := 8
+def H_TMP_U64_A : UInt16 := 16
+def H_TMP_U64_B : UInt16 := 24
+def H_TMP_HASH1 : UInt16 := 32 -- 32B (`32..64`)
 
 def acctPtr (i : Nat) : Expr := .loadHeap .b8 (H_ACCT_PTRS + (8 * i).toUInt16)
 def acctKeyAddr (i : Nat) : Expr := acctPtr i + .lit ACCT_KEY_OFF.toUInt64

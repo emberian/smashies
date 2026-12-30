@@ -3,149 +3,185 @@ import Smashies.Guest.Roots
 import Smashies.Protocol.TachyonNullifiers
 
 namespace Smashies.TachyonGuest
-open Sbpf Stm Layout AccountWalk Custody Roots SpliffAbi SpliffVerifierAsm
+open GuestDsl Sbpf Stm Layout AccountWalk Custody Roots SpliffAbi SpliffVerifierAsm
 
--- Settlement scratch. The helper only writes the heap, leaving guarded
--- account writes to the caller. Cursor and limit bound all variable reads.
-private def cursor := tmp 14000
-private def depth := tmp 14008
-private def nf := tmp 14016
-private def i := tmp 14024
-private def cut := ptr 14048
-private def old := ptr 14112
-private def next := ptr 14144
-private def left := ptr 14176
-private def right := ptr 14208
-private def blank := ptr 14240
-private def lo := ptr 14272
-private def hi := ptr 14312
+/-- Caller and subroutine share only this layout. Both start at the arena
+base. Hash descriptors and the PDA seed are nested above the path. -/
+private structure Path where
+  cursor : HeapWord
+  depth : HeapWord
+  nf : HeapWord
+  index : HeapWord
+  carry : HeapWord
+  cut : HeapBytes 33
+  old : HeapBytes 32
+  next : HeapBytes 32
+  left : HeapBytes 32
+  right : HeapBytes 32
+  blank : HeapBytes 32
+  lo : HeapBytes 40
+  hi : HeapBytes 40
+  domain : HeapWord
 
-private def gap (a b dst : Expr) := digest TAG_TACHYON [(a,33),(b,33)] dst
+private def withPath (body : Path → FrameM Stm) : FrameM Stm :=
+  withWord fun cursor => withWord fun depth => withWord fun nf =>
+  withWord fun index => withWord fun carry => withBytes 33 fun cut =>
+  withBytes 32 fun old => withBytes 32 fun next => withBytes 32 fun left =>
+  withBytes 32 fun right => withBytes 32 fun blank =>
+  withBytes 40 fun lo => withBytes 40 fun hi => withWord fun domain =>
+    body ⟨cursor,depth,nf,index,carry,cut,old,next,left,right,blank,lo,hi,domain⟩
 
-private def parent (a b dst : Expr) : Stm := .all [
-  save 14352 1, digest TAG_TACHYON [(ptr 14352,1),(a,32),(b,32)] dst]
+private def gap (a b dst : Expr) := taggedHash TAG_TACHYON [(a,33),(b,33)] dst
 
-private def pad (both : Bool) : Stm := .all [
-  digest TAG_TACHYON [] blank, save 14024 depth,
-  .whileLoop (.all [parent old blank old,
-    if both then parent next blank next else .nop,
-    parent blank blank blank, save 14024 (i-1)]) (test .gt i 0)]
+private def parent (p : Path) (a b dst : Expr) : FrameM Stm := .all [
+  p.domain.set 1, taggedHash TAG_TACHYON [(p.domain.addr,1),(a,32),(b,32)] dst]
 
-private def sentinel (d : Expr) : Stm := .all [
-  save 14008 d, .all ((List.range 10).map fun k => save (14272 + 8*k) 0),
-  save 14312 1, save 14344 1, gap lo hi old, pad false]
+private def pad (p : Path) (both : Bool) : FrameM Stm :=
+  let blank := p.blank.addr
+  .all [
+    taggedHash TAG_TACHYON [] blank, p.index.set p.depth.get,
+    .whileLoop (.all [parent p p.old.addr blank p.old.addr,
+      if both then parent p p.next.addr blank p.next.addr else Stm.nop,
+      parent p blank blank blank, p.index.set (p.index.get-1)]) (test .gt p.index.get 0)]
 
-private def deriveShard (idx : Nat) (shard : Expr) : Stm := .all [
-  save 13216 (.lit (strToU64LE "smash-tc")),
-  seed 0 (ptr 13216) 8, seed 1 (acctKeyAddr 1) 32, seed 2 shard 1, derive idx 3]
+private def sentinel (p : Path) (d : Expr) : FrameM Stm := .all [
+  p.depth.set d, p.lo.clear, p.hi.clear, (p.hi.word 0).set 1, (p.hi.word 4).set 1,
+  gap p.lo.addr p.hi.addr p.old.addr, pad p false]
+
+private def deriveShard (idx : Nat) (shard : Expr) (after : Stm := .nop) :=
+  derivePda idx (strToU64LE "smash-tc") 8 vaultRo.key (shard,1) after
 
 private def validDepth (d : Expr) : Stm := .all [check .ge d 1, check .le d 24]
 
-def initShard : Stm := .all [
-  size 3, count 4, vault, check .eq (get 1 V_TACHYON .b1) 1,
-  validDepth (byte 2), deriveShard 2 (ixPtr 1), createPda 2 3 TACHYON_LEN,
-  put 2 0 (.lit MAGIC_TACHYON), copy32 (acctDataAddr 2 8) (acctKeyAddr 1),
-  put 2 T_SHARD (ix 1 .b2), put 2 T_WINDOW 0,
-  sentinel (byte 2), copy32 (acctDataAddr 2 T_ACTIVE) old, copy32 (acctDataAddr 2 T_UNION) old]
+def initShardFrame := withPath fun p =>
+  let shard := createdPda "shard" 2 3 TACHYON_LEN
+  .all [
+    size 3, count 4, vaultRo.guard, check .eq (vaultRo.get V_TACHYON .b1) 1,
+    validDepth (byte 2), deriveShard 2 (ixPtr 1) shard.guard,
+    shard.put 0 (.lit MAGIC_TACHYON), shard.copy 8 vaultRo.key,
+    shard.put T_SHARD (ix 1 .b2), shard.put T_WINDOW 0,
+    sentinel p (byte 2), shard.copy T_ACTIVE p.old.addr, shard.copy T_UNION p.old.addr]
 
-private def shardHeader (idx : Nat) : Stm := .all [
-  requireWritable idx, typed idx TACHYON_LEN MAGIC_TACHYON, bindVault idx,
-  check .lt (get idx T_SHARD) 65536, validDepth (get idx T_DEPTH .b1),
-  deriveShard idx (acctDataAddr idx T_SHARD)]
+def initShard := runFrame initShardFrame
+
+private def shardRw (idx : Nat) := typedAcctRw "shard" idx TACHYON_LEN MAGIC_TACHYON
+
+private def shardHeader (s : Acct "shard" .rw) : FrameM Stm := .all [
+  s.guard, bindVault s.idx, check .lt (s.get T_SHARD) 65536, validDepth (s.get T_DEPTH .b1),
+  deriveShard s.idx (s.data T_SHARD)]
 
 /-- The second authenticated split on each insertion eagerly merges that
 cut into the union. No root is supplied by the caller at rollover. -/
-def rollover : Stm := .all [
-  size 1, count 3, requireSigner 0, vault, check .eq (get 1 V_TACHYON .b1) 1, shardHeader 2,
-  check .lt (get 2 T_WINDOW) 0xffffffffffffffff ERR_FEE_OVERFLOW,
-  sentinel (get 2 T_DEPTH .b1), copy32 (acctDataAddr 2 T_ACTIVE) old,
-  put 2 T_WINDOW (get 2 T_WINDOW + 1)]
+def rolloverFrame := withPath fun p =>
+  let shard := shardRw 2
+  .all [
+    size 1, count 3, requireSigner 0, vaultRo.guard, check .eq (vaultRo.get V_TACHYON .b1) 1, shardHeader shard,
+    check .lt (shard.get T_WINDOW) 0xffffffffffffffff ERR_FEE_OVERFLOW,
+    sentinel p (shard.get T_DEPTH .b1), shard.copy T_ACTIVE p.old.addr,
+    shard.put T_WINDOW (shard.get T_WINDOW + 1)]
+
+def rollover := runFrame rolloverFrame
 
 -- Subtract in radix 256. The final borrow is one exactly for strict <.
-private def strict (a b : Expr) : Stm :=
-  let borrow := tmp 14032
-  .all [save 14024 0, save 14032 0,
+private def strict (p : Path) (a b : Expr) : Stm :=
+  let i := p.index.get
+  let borrow := p.carry.get
+  .all [p.index.set 0, p.carry.set 0,
     .whileLoop (.all [
       .ite (test .lt (rd (a+i) 0 .b1) (rd (b+i) 0 .b1 + borrow))
-        (save 14032 1) (save 14032 0),
-      save 14024 (i+1)]) (test .lt i 33),
+        (p.carry.set 1) (p.carry.set 0),
+      p.index.set (i+1)]) (test .lt i 33),
     check .eq borrow 1 ERR_NULLIFIER_SMASHED]
 
-private def successor : Stm :=
-  let carry := tmp 14032
-  .all [save 14024 0, save 14032 1,
-    .whileLoop (.all [save 14032 (rd (nf+i) 0 .b1 + carry),
-      .store .b1 (cut+i) 0 carry, save 14032 (.bin .rsh carry 8), save 14024 (i+1)])
+private def successor (p : Path) : Stm :=
+  let i := p.index.get
+  let cut := p.cut.addr
+  let nf := p.nf.get
+  let carry := p.carry.get
+  .all [p.index.set 0, p.carry.set 1,
+    .whileLoop (.all [p.carry.set (rd (nf+i) 0 .b1 + carry),
+      .store .b1 (cut+i) 0 carry, p.carry.set (.bin .rsh carry 8), p.index.set (i+1)])
       (test .lt i 32),
     .store .b1 cut 32 carry]
 
-private def ascend (node : Expr) : Stm :=
+private def ascend (p : Path) (node : Expr) : FrameM Stm :=
+  let cursor := p.cursor.get
   .ite (test .eq (rd cursor 0 .b1) 0)
-    (parent node (cursor+1) node) (parent (cursor+1) node node)
+    (parent p node (cursor+1) node) (parent p (cursor+1) node node)
 
 /-- One canonical opening. The strict cut is checked against both bounds
 before hashing. Both walks use exactly the same frames and depth. -/
-def splitPath : Stm := .all [
-  check .le (cursor+67) progIdPtr, successor, strict cursor cut, strict cut (cursor+33),
-  -- Reject an upper endpoint above the largest sentinel.
-  save 14312 2, save 14320 0, save 14328 0, save 14336 0, save 14344 1,
-  strict (cursor+33) hi,
-  gap cursor (cursor+33) old, gap cursor cut left, gap cut (cursor+33) right, parent left right next,
-  save 14024 (rd cursor 66 .b1), save 14000 (cursor+67),
-  check .le (cursor + i*33) progIdPtr,
-  .ite (test .gt i 0) (.whileLoop (.all [
-    check .le (rd cursor 0 .b1) 1, ascend old, ascend next,
-    save 14000 (cursor+33), save 14024 (i-1)]) (test .gt i 0)) .nop,
-  pad true]
+def splitPathFrame := withPath fun p =>
+  let cursor := p.cursor.get
+  let cut := p.cut.addr
+  let i := p.index.get
+  .all [
+    check .le (cursor+67) progIdPtr, successor p, strict p cursor cut, strict p cut (cursor+33),
+    -- Reject an upper endpoint above the largest sentinel.
+    (p.hi.word 0).set 2, (p.hi.word 1).set 0, (p.hi.word 2).set 0, (p.hi.word 3).set 0, (p.hi.word 4).set 1,
+    strict p (cursor+33) p.hi.addr,
+    gap cursor (cursor+33) p.old.addr, gap cursor cut p.left.addr,
+    gap cut (cursor+33) p.right.addr, parent p p.left.addr p.right.addr p.next.addr,
+    p.index.set (rd cursor 66 .b1), p.cursor.set (cursor+67),
+    check .le (cursor + i*33) progIdPtr,
+    .ite (test .gt i 0) (.whileLoop (.all [
+      check .le (rd cursor 0 .b1) 1, ascend p p.old.addr, ascend p p.next.addr,
+      p.cursor.set (cursor+33), p.index.set (i-1)]) (test .gt i 0)) Stm.nop,
+    pad p true]
+
+def splitPath := runFrame splitPathFrame
 
 def splitIndex := expandIndex + 1
 
-private def updateRoot (idx off : Nat) : Stm := .all [
+private def updateRoot (p : Path) (shard : Acct "shard" .rw) (off : Nat) : Stm := .all [
   .callFn splitIndex 0 0 0 0,
-  equal old (acctDataAddr idx off) ERR_NULLIFIER_SMASHED,
-  copy32 (acctDataAddr idx off) next]
+  equal p.old.addr (shard.data off) ERR_NULLIFIER_SMASHED,
+  shard.copy off p.next.addr]
 
-private def insertAt (idx : Nat) : Stm := .all [
-  shardHeader idx, check .eq (get idx T_SHARD .b1) (rd nf 0 .b1) ERR_INVALID_PDA_SEEDS,
-  save 14008 (get idx T_DEPTH .b1),
-  updateRoot idx T_ACTIVE, updateRoot idx T_UNION]
+private def insertAt (p : Path) (idx : Nat) : FrameM Stm :=
+  let shard := shardRw idx
+  .all [shardHeader shard, check .eq (shard.get T_SHARD .b1) (rd p.nf.get 0 .b1) ERR_INVALID_PDA_SEEDS,
+    p.depth.set (shard.get T_DEPTH .b1),
+    updateRoot p shard T_ACTIVE, updateRoot p shard T_UNION]
 
-private def burn (idx : Nat) (key : Expr) (prior : List (Nat × Expr)) : Stm := .all [
-  save 14016 key, check .ne (orWords nf) 0 ERR_NULLIFIER_SMASHED,
+private def burn (p : Path) (idx : Nat) (key : Expr) (prior : List (Nat × Expr)) : FrameM Stm := .all [
+  p.nf.set key, check .ne (orWords p.nf.get) 0 ERR_NULLIFIER_SMASHED,
   prior.foldr (fun (j,k) rest =>
-    .ite (test .eq (rd k 0 .b1) (rd nf 0 .b1)) (insertAt j) rest) (insertAt idx)]
+    .ite (test .eq (rd k 0 .b1) (rd p.nf.get 0 .b1)) (insertAt p j) rest) (insertAt p idx)]
 
-private def pair (idx : Nat) : Stm :=
+private def pair (p : Path) (idx : Nat) : FrameM Stm :=
   let a := statement 2 + num S_NF0
   let b := statement 2 + num S_NF1
-  .all [requireCountGe (idx+2), burn idx a [], burn (idx+1) b [(idx,a)]]
+  .all [requireCountGe (idx+2), burn p idx a [], burn p (idx+1) b [(idx,a)]]
 
-private def secondPair : Stm :=
+private def secondPair (p : Path) : FrameM Stm :=
   let a := statement 10 + num S_NF0
   let b := statement 10 + num S_NF1
   let prior := [(4,statement 2 + num S_NF0),(5,statement 2 + num S_NF1)]
-  .all [requireCountGe 15, typed 10 RECEIPT_LEN MAGIC_RECEIPT,
-    burn 12 a prior,
-    burn 13 b [(4,statement 2 + num S_NF0),(5,statement 2 + num S_NF1),(12,a)]]
+  .all [requireCountGe 15, (typedAcctRo "receipt" 10 RECEIPT_LEN MAGIC_RECEIPT).guard,
+    burn p 12 a prior,
+    burn p 13 b [(4,statement 2 + num S_NF0),(5,statement 2 + num S_NF1),(12,a)]]
 
 /-- Dispatch runs the inner settlement immediately after this handler.
 Failure of any subsequent receipt, oracle or CPI guard rolls back all
 splits. The original program pointer remains the witness limit. -/
-def burnAndSettle : Stm := .all [
-  requireCountGe 3, vault, check .eq (get 1 V_TACHYON .b1) 1,
-  typed 2 RECEIPT_LEN MAGIC_RECEIPT, check .ge ixLen 4, check .le ixLen (num V1_PACKET_BYTES),
+def burnAndSettleFrame := withPath fun p => .all [
+  requireCountGe 3, vaultRo.guard, check .eq (vaultRo.get V_TACHYON .b1) 1,
+  (typedAcctRo "receipt" 2 RECEIPT_LEN MAGIC_RECEIPT).guard, check .ge ixLen 4, check .le ixLen (num V1_PACKET_BYTES),
   check .gt (ix 1 .b2) 0, check .lt (ix 1 .b2 + 3) ixLen,
-  save H_IX_LEN.toNat (ix 1 .b2), save H_IX_PTR.toNat (ixPtr 3), save 14000 (ixPtr 0 + ixLen),
+  save H_IX_LEN.toNat (ix 1 .b2), save H_IX_PTR.toNat (ixPtr 3), p.cursor.set (ixPtr 0 + ixLen),
   check .ge (byte 0) 7,
   .ite (test .gt (byte 0) 21)
     (.ite (test .ne (byte 0) (num IX_CROSS_MINI_PROP))
       (.ite (test .ne (byte 0) (num IX_FORCE_EXIT))
         (.all [check .ge (byte 0) (num IX_FILL_EXTERNAL_DEX),
-          check .le (byte 0) (num IX_DELEGATED_CANCEL)]) .nop) .nop) .nop,
-  .ite (test .eq (byte 0) 7) (pair 9)
-    (.ite (test .eq (byte 0) 9) (pair 9) (pair 4)),
-  .ite (test .eq (byte 0) 13) secondPair .nop,
-  check .eq cursor progIdPtr]
+          check .le (byte 0) (num IX_DELEGATED_CANCEL)]) Stm.nop) Stm.nop) Stm.nop,
+  .ite (test .eq (byte 0) 7) (pair p 9)
+    (.ite (test .eq (byte 0) 9) (pair p 9) (pair p 4)),
+  .ite (test .eq (byte 0) 13) (secondPair p) Stm.nop,
+  check .eq p.cursor.get progIdPtr]
+
+def burnAndSettle := runFrame burnAndSettleFrame
 
 theorem tachyon_split_subroutine_slot :
     splitIndex = 45 ∧ splitIndex = IX_TACHYON_BURN_AND_SETTLE + 10 ∧
@@ -348,119 +384,123 @@ theorem tachyon_radix256_successor_eq_word_succ {x : Nat} (hx : x < 2 ^ 256) :
     rw [List.getElem?_toArray, hget j hjLt, word_data_get? (x + 1) j hjLt]
 
 theorem tachyon_init_and_rollover_stm_exact :
-    let zeroBounds := Stm.all ((List.range 10).map fun k => save (14272 + 8 * k) 0)
-    let padSingle := Stm.all [
-      digest TAG_TACHYON [] (ptr 14240), save 14024 (tmp 14008),
+    let expected := fun (p : Path) =>
+    let padSingle := FrameM.all [
+      taggedHash TAG_TACHYON [] p.blank.addr, p.index.set (p.depth.get),
       .whileLoop (.all [
-        .all [save 14352 1, digest TAG_TACHYON [(ptr 14352, 1), (ptr 14112, 32), (ptr 14240, 32)] (ptr 14112)],
-        .nop,
-        .all [save 14352 1, digest TAG_TACHYON [(ptr 14352, 1), (ptr 14240, 32), (ptr 14240, 32)] (ptr 14240)],
-        save 14024 (tmp 14024 - 1)]) (test .gt (tmp 14024) 0)]
-    let mkSentinel (d : Expr) := Stm.all [
-      save 14008 d, zeroBounds, save 14312 1, save 14344 1,
-      digest TAG_TACHYON [(ptr 14272, 33), (ptr 14312, 33)] (ptr 14112), padSingle]
-    let mkDerive (idx : Nat) (sh : Expr) := Stm.all [
-      save 13216 (.lit (strToU64LE "smash-tc")),
-      seed 0 (ptr 13216) 8, seed 1 (acctKeyAddr 1) 32, seed 2 sh 1, derive idx 3]
-    let mkHeader (idx : Nat) := Stm.all [
-      requireWritable idx, typed idx TACHYON_LEN MAGIC_TACHYON, bindVault idx,
+        .all [p.domain.set 1, taggedHash TAG_TACHYON [(p.domain.addr, 1), (p.old.addr, 32), (p.blank.addr, 32)] p.old.addr],
+        Stm.nop,
+        .all [p.domain.set 1, taggedHash TAG_TACHYON [(p.domain.addr, 1), (p.blank.addr, 32), (p.blank.addr, 32)] p.blank.addr],
+        p.index.set (p.index.get - 1)]) (test .gt (p.index.get) 0)]
+    let mkSentinel (d : Expr) := FrameM.all [
+      p.depth.set d, p.lo.clear, p.hi.clear, (p.hi.word 0).set 1, (p.hi.word 4).set 1,
+      taggedHash TAG_TACHYON [(p.lo.addr, 33), (p.hi.addr, 33)] p.old.addr, padSingle]
+    let mkDerive (idx : Nat) (sh : Expr) (after : Stm := .nop) := withWord fun seedTag =>
+      .all [seedTag.set (.lit (strToU64LE "smash-tc")), seed 0 seedTag.addr 8,
+        seed 1 (acctKeyAddr 1) 32, seed 2 sh 1, derive idx 3, after]
+    let mkHeader (idx : Nat) := FrameM.all [
+      Stm.all [requireWritable idx, typed idx TACHYON_LEN MAGIC_TACHYON], bindVault idx,
       check .lt (get idx T_SHARD) 65536,
-      .all [check .ge (get idx T_DEPTH .b1) 1, check .le (get idx T_DEPTH .b1) 24],
+      Stm.all [check .ge (get idx T_DEPTH .b1) 1, check .le (get idx T_DEPTH .b1) 24],
       mkDerive idx (acctDataAddr idx T_SHARD)]
-    initShard = .all [
+    (FrameM.all [
       size 3, count 4, vault, check .eq (get 1 V_TACHYON .b1) 1,
-      .all [check .ge (byte 2) 1, check .le (byte 2) 24],
-      mkDerive 2 (ixPtr 1), createPda 2 3 TACHYON_LEN,
+      Stm.all [check .ge (byte 2) 1, check .le (byte 2) 24],
+      mkDerive 2 (ixPtr 1) (createPda 2 3 TACHYON_LEN),
       put 2 0 (.lit MAGIC_TACHYON), copy32 (acctDataAddr 2 8) (acctKeyAddr 1),
       put 2 T_SHARD (ix 1 .b2), put 2 T_WINDOW 0,
       mkSentinel (byte 2),
-      copy32 (acctDataAddr 2 T_ACTIVE) (ptr 14112),
-      copy32 (acctDataAddr 2 T_UNION) (ptr 14112)] ∧
-    rollover = .all [
+      copy32 (acctDataAddr 2 T_ACTIVE) p.old.addr,
+      copy32 (acctDataAddr 2 T_UNION) p.old.addr],
+    FrameM.all [
       size 1, count 3, requireSigner 0, vault, check .eq (get 1 V_TACHYON .b1) 1,
       mkHeader 2,
       check .lt (get 2 T_WINDOW) 0xffffffffffffffff ERR_FEE_OVERFLOW,
       mkSentinel (get 2 T_DEPTH .b1),
-      copy32 (acctDataAddr 2 T_ACTIVE) (ptr 14112),
-      put 2 T_WINDOW (get 2 T_WINDOW + 1)] :=
-  ⟨rfl, rfl⟩
+      copy32 (acctDataAddr 2 T_ACTIVE) p.old.addr,
+      put 2 T_WINDOW (get 2 T_WINDOW + 1)])
+    initShard = runFrame (withPath fun p => (expected p).1) ∧
+    rollover = runFrame (withPath fun p => (expected p).2) :=
+  ⟨congrArg (fun m => runFrame m) (congrArg withPath (by rfl)),
+   congrArg (fun m => runFrame m) (congrArg withPath (by rfl))⟩
 
 theorem tachyon_split_and_burn_stm_exact :
-    let cur := tmp 14000
-    let dep := tmp 14008
-    let key := tmp 14016
-    let idx := tmp 14024
-    let borrow := tmp 14032
-    let mkParent (a b dst : Expr) := Stm.all [
-      save 14352 1, digest TAG_TACHYON [(ptr 14352, 1), (a, 32), (b, 32)] dst]
+    let expected := fun (p : Path) =>
+    let cur := p.cursor.get
+    let dep := p.depth.get
+    let key := p.nf.get
+    let idx := p.index.get
+    let borrow := p.carry.get
+    let mkParent (a b dst : Expr) := FrameM.all [
+      p.domain.set 1, taggedHash TAG_TACHYON [(p.domain.addr, 1), (a, 32), (b, 32)] dst]
     let mkStrict (a b : Expr) := Stm.all [
-      save 14024 0, save 14032 0,
+      p.index.set 0, p.carry.set 0,
       .whileLoop (.all [
         .ite (test .lt (rd (a + idx) 0 .b1) (rd (b + idx) 0 .b1 + borrow))
-          (save 14032 1) (save 14032 0),
-        save 14024 (idx + 1)]) (test .lt idx 33),
+          (p.carry.set 1) (p.carry.set 0),
+        p.index.set (idx + 1)]) (test .lt idx 33),
       check .eq borrow 1 ERR_NULLIFIER_SMASHED]
     let mkAscend (node : Expr) :=
-      Stm.ite (test .eq (rd cur 0 .b1) 0)
+      FrameM.ite (test .eq (rd cur 0 .b1) 0)
         (mkParent node (cur + 1) node) (mkParent (cur + 1) node node)
-    let mkDerive (slotIdx : Nat) (sh : Expr) := Stm.all [
-      save 13216 (.lit (strToU64LE "smash-tc")),
-      seed 0 (ptr 13216) 8, seed 1 (acctKeyAddr 1) 32, seed 2 sh 1, derive slotIdx 3]
-    let mkInsert (slotIdx : Nat) := Stm.all [
+    let mkDerive (idx : Nat) (sh : Expr) (after : Stm := .nop) := withWord fun seedTag =>
+      .all [seedTag.set (.lit (strToU64LE "smash-tc")), seed 0 seedTag.addr 8,
+        seed 1 (acctKeyAddr 1) 32, seed 2 sh 1, derive idx 3, after]
+    let mkInsert (slotIdx : Nat) := FrameM.all [
       .all [
-        requireWritable slotIdx, typed slotIdx TACHYON_LEN MAGIC_TACHYON, bindVault slotIdx,
+        Stm.all [requireWritable slotIdx, typed slotIdx TACHYON_LEN MAGIC_TACHYON], bindVault slotIdx,
         check .lt (get slotIdx T_SHARD) 65536,
-        .all [check .ge (get slotIdx T_DEPTH .b1) 1, check .le (get slotIdx T_DEPTH .b1) 24],
+        Stm.all [check .ge (get slotIdx T_DEPTH .b1) 1, check .le (get slotIdx T_DEPTH .b1) 24],
         mkDerive slotIdx (acctDataAddr slotIdx T_SHARD)],
       check .eq (get slotIdx T_SHARD .b1) (rd key 0 .b1) ERR_INVALID_PDA_SEEDS,
-      save 14008 (get slotIdx T_DEPTH .b1),
-      .all [.callFn 45 0 0 0 0, equal (ptr 14112) (acctDataAddr slotIdx T_ACTIVE) ERR_NULLIFIER_SMASHED,
-        copy32 (acctDataAddr slotIdx T_ACTIVE) (ptr 14144)],
-      .all [.callFn 45 0 0 0 0, equal (ptr 14112) (acctDataAddr slotIdx T_UNION) ERR_NULLIFIER_SMASHED,
-        copy32 (acctDataAddr slotIdx T_UNION) (ptr 14144)]]
-    let mkBurn (slotIdx : Nat) (kExpr : Expr) (prior : List (Nat × Expr)) := Stm.all [
-      save 14016 kExpr, check .ne (orWords key) 0 ERR_NULLIFIER_SMASHED,
+      p.depth.set (get slotIdx T_DEPTH .b1),
+      Stm.all [Stm.callFn 45 0 0 0 0, equal p.old.addr (acctDataAddr slotIdx T_ACTIVE) ERR_NULLIFIER_SMASHED,
+        copy32 (acctDataAddr slotIdx T_ACTIVE) p.next.addr],
+      Stm.all [Stm.callFn 45 0 0 0 0, equal p.old.addr (acctDataAddr slotIdx T_UNION) ERR_NULLIFIER_SMASHED,
+        copy32 (acctDataAddr slotIdx T_UNION) p.next.addr]]
+    let mkBurn (slotIdx : Nat) (kExpr : Expr) (prior : List (Nat × Expr)) := FrameM.all [
+      p.nf.set kExpr, check .ne (orWords key) 0 ERR_NULLIFIER_SMASHED,
       prior.foldr (fun (j, k) rest =>
         .ite (test .eq (rd k 0 .b1) (rd key 0 .b1)) (mkInsert j) rest) (mkInsert slotIdx)]
     let mkPair (slotIdx : Nat) :=
       let a := statement 2 + num S_NF0
       let b := statement 2 + num S_NF1
-      Stm.all [requireCountGe (slotIdx + 2), mkBurn slotIdx a [], mkBurn (slotIdx + 1) b [(slotIdx, a)]]
-    splitPath = .all [
+      FrameM.all [requireCountGe (slotIdx + 2), mkBurn slotIdx a [], mkBurn (slotIdx + 1) b [(slotIdx, a)]]
+    (FrameM.all [
       check .le (cur + 67) progIdPtr,
-      .all [save 14024 0, save 14032 1,
-        .whileLoop (.all [save 14032 (rd (key + idx) 0 .b1 + borrow),
-          .store .b1 (ptr 14048 + idx) 0 borrow, save 14032 (.bin .rsh borrow 8),
-          save 14024 (idx + 1)]) (test .lt idx 32),
-        .store .b1 (ptr 14048) 32 borrow],
-      mkStrict cur (ptr 14048), mkStrict (ptr 14048) (cur + 33),
-      save 14312 2, save 14320 0, save 14328 0, save 14336 0, save 14344 1,
-      mkStrict (cur + 33) (ptr 14312),
-      digest TAG_TACHYON [(cur, 33), (cur + 33, 33)] (ptr 14112),
-      digest TAG_TACHYON [(cur, 33), (ptr 14048, 33)] (ptr 14176),
-      digest TAG_TACHYON [(ptr 14048, 33), (cur + 33, 33)] (ptr 14208),
-      mkParent (ptr 14176) (ptr 14208) (ptr 14144),
-      save 14024 (rd cur 66 .b1), save 14000 (cur + 67),
+      Stm.all [p.index.set 0, p.carry.set 1,
+        .whileLoop (.all [p.carry.set (rd (key + idx) 0 .b1 + borrow),
+          Stm.store .b1 (p.cut.addr + idx) 0 borrow, p.carry.set (.bin .rsh borrow 8),
+          p.index.set (idx + 1)]) (test .lt idx 32),
+        Stm.store .b1 p.cut.addr 32 borrow],
+      mkStrict cur p.cut.addr, mkStrict p.cut.addr (cur + 33),
+      (p.hi.word 0).set 2, (p.hi.word 1).set 0, (p.hi.word 2).set 0, (p.hi.word 3).set 0, (p.hi.word 4).set 1,
+      mkStrict (cur + 33) p.hi.addr,
+      taggedHash TAG_TACHYON [(cur, 33), (cur + 33, 33)] p.old.addr,
+      taggedHash TAG_TACHYON [(cur, 33), (p.cut.addr, 33)] p.left.addr,
+      taggedHash TAG_TACHYON [(p.cut.addr, 33), (cur + 33, 33)] p.right.addr,
+      mkParent p.left.addr p.right.addr p.next.addr,
+      p.index.set (rd cur 66 .b1), p.cursor.set (cur + 67),
       check .le (cur + idx * 33) progIdPtr,
       .ite (test .gt idx 0) (.whileLoop (.all [
-        check .le (rd cur 0 .b1) 1, mkAscend (ptr 14112), mkAscend (ptr 14144),
-        save 14000 (cur + 33), save 14024 (idx - 1)]) (test .gt idx 0)) .nop,
-      .all [digest TAG_TACHYON [] (ptr 14240), save 14024 dep,
-        .whileLoop (.all [mkParent (ptr 14112) (ptr 14240) (ptr 14112),
-          mkParent (ptr 14144) (ptr 14240) (ptr 14144),
-          mkParent (ptr 14240) (ptr 14240) (ptr 14240),
-          save 14024 (idx - 1)]) (test .gt idx 0)]] ∧
-    burnAndSettle = .all [
+        check .le (rd cur 0 .b1) 1, mkAscend p.old.addr, mkAscend p.next.addr,
+        p.cursor.set (cur + 33), p.index.set (idx - 1)]) (test .gt idx 0)) Stm.nop,
+      .all [taggedHash TAG_TACHYON [] p.blank.addr, p.index.set dep,
+        .whileLoop (.all [mkParent p.old.addr p.blank.addr p.old.addr,
+          mkParent p.next.addr p.blank.addr p.next.addr,
+          mkParent p.blank.addr p.blank.addr p.blank.addr,
+          p.index.set (idx - 1)]) (test .gt idx 0)]],
+    FrameM.all [
       requireCountGe 3, vault, check .eq (get 1 V_TACHYON .b1) 1,
       typed 2 RECEIPT_LEN MAGIC_RECEIPT, check .ge ixLen 4, check .le ixLen (num V1_PACKET_BYTES),
       check .gt (ix 1 .b2) 0, check .lt (ix 1 .b2 + 3) ixLen,
-      save H_IX_LEN.toNat (ix 1 .b2), save H_IX_PTR.toNat (ixPtr 3), save 14000 (ixPtr 0 + ixLen),
+      save H_IX_LEN.toNat (ix 1 .b2), save H_IX_PTR.toNat (ixPtr 3), p.cursor.set (ixPtr 0 + ixLen),
       check .ge (byte 0) 7,
       .ite (test .gt (byte 0) 21)
         (.ite (test .ne (byte 0) (num IX_CROSS_MINI_PROP))
           (.ite (test .ne (byte 0) (num IX_FORCE_EXIT))
             (.all [check .ge (byte 0) (num IX_FILL_EXTERNAL_DEX),
-              check .le (byte 0) (num IX_DELEGATED_CANCEL)]) .nop) .nop) .nop,
+              check .le (byte 0) (num IX_DELEGATED_CANCEL)]) Stm.nop) Stm.nop) Stm.nop,
       .ite (test .eq (byte 0) 7) (mkPair 9)
         (.ite (test .eq (byte 0) 9) (mkPair 9) (mkPair 4)),
       .ite (test .eq (byte 0) 13)
@@ -468,8 +508,11 @@ theorem tachyon_split_and_burn_stm_exact :
           mkBurn 12 (statement 10 + num S_NF0) [(4, statement 2 + num S_NF0), (5, statement 2 + num S_NF1)],
           mkBurn 13 (statement 10 + num S_NF1)
             [(4, statement 2 + num S_NF0), (5, statement 2 + num S_NF1), (12, statement 10 + num S_NF0)]])
-        .nop,
-      check .eq cur progIdPtr] :=
-  ⟨rfl, rfl⟩
+        Stm.nop,
+      check .eq cur progIdPtr])
+    splitPath = runFrame (withPath fun p => (expected p).1) ∧
+    burnAndSettle = runFrame (withPath fun p => (expected p).2) :=
+  ⟨congrArg (fun m => runFrame m) (congrArg withPath (by rfl)),
+   congrArg (fun m => runFrame m) (congrArg withPath (by rfl))⟩
 
 end Smashies.TachyonGuest

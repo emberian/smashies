@@ -1,42 +1,12 @@
 -- SPDX-License-Identifier: AGPL-3.0-only
-import Smashies.Guest.Custody
+import Smashies.Lang.GuestDsl
 
 /-! Optional keeper bonds and job escrows. The registry commits to a
 measurement, address binding and endpoint. Quote verification is external. -/
 namespace Smashies.DreggLease
-open Sbpf Stm Layout AccountWalk Custody SpliffAbi
+open GuestDsl Sbpf Stm Layout AccountWalk Custody SpliffAbi
 
 def dreggMint : ByteArray := dreggMintWords.foldl pushU64LE ByteArray.empty
-
-def parameters : List (String × Nat) := [
-  ("IX_KEEPER_REGISTER", IX_KEEPER_REGISTER),
-  ("IX_KEEPER_LEASE_OPEN", IX_KEEPER_LEASE_OPEN),
-  ("IX_KEEPER_LEASE_CLAIM", IX_KEEPER_LEASE_CLAIM),
-  ("IX_KEEPER_LEASE_CLOSE", IX_KEEPER_LEASE_CLOSE),
-  ("KEEPER_NODE_LEN", KEEPER_NODE_LEN),
-  ("K_OPERATOR", K_OPERATOR),
-  ("K_BOND_ATA", K_BOND_ATA),
-  ("K_BONDED", K_BONDED),
-  ("K_MIN_PARK", K_MIN_PARK),
-  ("K_MIN_BOUNTY", K_MIN_BOUNTY),
-  ("K_PLATFORM", K_PLATFORM),
-  ("K_MEASUREMENT", K_MEASUREMENT),
-  ("K_BINDING", K_BINDING),
-  ("K_ENDPOINT", K_ENDPOINT),
-  ("K_STATUS", K_STATUS),
-  ("DREGG_LEASE_LEN", DREGG_LEASE_LEN),
-  ("D_OWNER", D_OWNER),
-  ("D_NODE", D_NODE),
-  ("D_ESCROW", D_ESCROW),
-  ("D_TARGET", D_TARGET),
-  ("D_JOB", D_JOB),
-  ("D_PRINCIPAL", D_PRINCIPAL),
-  ("D_REMAINING", D_REMAINING),
-  ("D_RATE", D_RATE),
-  ("D_PROGRESS", D_PROGRESS),
-  ("D_STATUS", D_STATUS),
-  ("MIN_KEEPER_BOND_DREGG", MIN_KEEPER_BOND_DREGG),
-  ("TAG_TEE_ATTEST", TAG_TEE_ATTEST.toNat)]
 
 theorem dregg_mint_words_exact : dreggMint.data.toList =
     [0x07,0xe0,0xc6,0x56,0x63,0xf8,0xa2,0x65,0x1c,0xd2,0x49,0xdf,0x49,0x34,0x2c,0x8d,
@@ -63,44 +33,38 @@ def dreggTransfer (withdraw : Bool)
     (.all [fixedKey (acctKeyAddr mintIdx) dreggMintWords, check .eq (get mintIdx 44 .b1) 6,
       dreggAuthority recordIdx authIdx])
 
-private def signerAccounts (n : Nat) := Stm.all [count n, requireSigner 0, requireWritable 0]
+private def signerAccounts (n : Nat) := Stm.all (count n :: (signerRw 0).guards)
 
-private def activeNode := Stm.all [
-  typed 1 KEEPER_NODE_LEN MAGIC_KEEPER_NODE, check .eq (get 1 K_STATUS) 1]
-
-private def activeLease (i escrow : Nat) := Stm.all [
-  requireWritable i, typed i DREGG_LEASE_LEN MAGIC_DREGG_LEASE, check .eq (get i D_STATUS) 1,
-  equal (acctDataAddr i D_ESCROW) (acctKeyAddr escrow)]
+private def nodeRo := typedAcctRo "node" 1 KEEPER_NODE_LEN MAGIC_KEEPER_NODE
+private def activeNode := Stm.all [nodeRo.guard, check .eq (nodeRo.get K_STATUS) 1]
+private def activeLease (lease : Acct "lease" .rw) (escrow : Nat) := Stm.all [
+  lease.guard, check .eq (lease.get D_STATUS) 1, equal (lease.data D_ESCROW) (acctKeyAddr escrow)]
 
 def keeperRegister : Stm :=
+  let node := freshRw "node" 1 KEEPER_NODE_LEN
   let join := Stm.all [
-    size 146, fresh 1 KEEPER_NODE_LEN,
+    size 146, node.guard,
     check .ge (ix 2) (num MIN_KEEPER_BOND_DREGG), check .gt (ix 10) 0,
     check .ge (ix 26) 1, check .le (ix 26) 3,
     check .ne (.bin .or (orWords (ixPtr 34)) (.bin .or (ix 66) (ix 74))) 0,
     check .ne (orWords (ixPtr 82)) 0, check .ne (orWords (ixPtr 114)) 0,
     requireDataLenGe 3 SPL_TOKEN_DATA_LEN, check .eq (get 3 SPL_OFF_AMOUNT) 0,
     dreggTransfer false 1 2 3 4 5 6 (ix 2),
-    put 1 0 (.lit MAGIC_KEEPER_NODE), copy32 (acctDataAddr 1 K_OPERATOR) (acctKeyAddr 0),
-    copy32 (acctDataAddr 1 K_BOND_ATA) (acctKeyAddr 3),
-    .memcpyWords (acctDataAddr 1 K_BONDED) (ixPtr 2) 18, put 1 K_STATUS 1]
+    node.put 0 (.lit MAGIC_KEEPER_NODE), node.copy K_OPERATOR (acctKeyAddr 0),
+    node.copy K_BOND_ATA (acctKeyAddr 3),
+    node.copyWords K_BONDED (ixPtr 2) 18, node.put K_STATUS 1]
+  let current := writable "node" 1
   let retire := Stm.all [
-    size 2, check .eq (byte 1) 1, requireWritable 1, activeNode,
-    equal (acctDataAddr 1 K_OPERATOR) (acctKeyAddr 0),
-    equal (acctDataAddr 1 K_BOND_ATA) (acctKeyAddr 3),
-    dreggTransfer true 1 2 3 4 5 6 (get 1 K_BONDED),
-    put 1 K_BONDED 0, put 1 K_STATUS 2]
+    size 2, check .eq (byte 1) 1, current.guard, activeNode,
+    equal (current.data K_OPERATOR) (acctKeyAddr 0),
+    equal (current.data K_BOND_ATA) (acctKeyAddr 3),
+    dreggTransfer true 1 2 3 4 5 6 (current.get K_BONDED),
+    current.put K_BONDED 0, current.put K_STATUS 2]
   .all [signerAccounts 7, check .ge ixLen 2, .ite (test .eq (byte 1) 0) join retire]
-
--- Live across TransferChecked, above the seed and CPI scratch buffers.
-private def progressOff := 13064
-private def stepsOff := 13072
-private def amountOff := 13080
-private def progress := tmp progressOff
 
 /-- Open observes only live targets. A final perp settlement advances the
 watermark once beyond maturity. A cancelled order never earns a bounty. -/
-def readTargetProgress (targetIdx : Nat) (claim := false) : Stm :=
+def readTargetProgress (dest : HeapWord) (targetIdx : Nat) (claim := false) : Stm :=
   let status := get targetIdx L_STATUS
   let maturity := get targetIdx L_MATURITY
   let order := Stm.all [
@@ -108,62 +72,71 @@ def readTargetProgress (targetIdx : Nat) (claim := false) : Stm :=
     check .ge (get targetIdx O_OFF_STATUS) (num ORDER_STATUS_ACTIVE),
     check .le (get targetIdx O_OFF_STATUS)
       (num (if claim then ORDER_STATUS_SMASHED else ORDER_STATUS_ACTIVE)) ERR_ORDER_NOT_ACTIVE,
-    save progressOff (get targetIdx O_GENERATION)]
+    dest.set (get targetIdx O_GENERATION)]
   let perp := Stm.all [
     check .eq (get targetIdx 0) (.lit MAGIC_LEASE),
     check .eq (acctDataLen targetIdx) (num LEASE_LEN),
     check .ge status 1, check .le status (if claim then 2 else 1) ERR_ORDER_NOT_ACTIVE,
-    save progressOff maturity,
+    dest.set maturity,
     if claim then .ite (test .eq status 2)
       (.all [check .lt maturity 0xffffffffffffffff ERR_FEE_OVERFLOW,
-        save progressOff (maturity + 1)]) .nop else .nop]
+        dest.set (maturity + 1)]) .nop else .nop]
   .all [requireOwnedByProgram targetIdx, requireDataLenGe targetIdx 8,
     .ite (test .eq (get targetIdx 0) (.lit MAGIC_ORDER_U64)) order perp]
 
-def keeperLeaseOpen : Stm :=
+def keeperLeaseOpenFrame : FrameM Stm := withWord fun progress =>
+  let lease := freshRw "lease" 2 DREGG_LEASE_LEN
   let total := ix 1 + ix 9
-  .all [
-    signerAccounts 9, size 57, activeNode, fresh 2 DREGG_LEASE_LEN,
+  pure <| .all [
+    signerAccounts 9, size 57, activeNode, lease.guard,
     check .ge (ix 1) (get 1 K_MIN_PARK), check .ge (ix 17) (get 1 K_MIN_BOUNTY),
     check .ge total (ix 1) ERR_FEE_OVERFLOW, check .ne (orWords (ixPtr 25)) 0,
-    readTargetProgress 3, requireDataLenGe 5 SPL_TOKEN_DATA_LEN, check .eq (get 5 SPL_OFF_AMOUNT) 0,
+    readTargetProgress progress 3, requireDataLenGe 5 SPL_TOKEN_DATA_LEN, check .eq (get 5 SPL_OFF_AMOUNT) 0,
     dreggTransfer false 2 4 5 6 7 8 total,
-    put 2 0 (.lit MAGIC_DREGG_LEASE), copy32 (acctDataAddr 2 D_OWNER) (acctKeyAddr 0),
-    copy32 (acctDataAddr 2 D_NODE) (acctKeyAddr 1), copy32 (acctDataAddr 2 D_ESCROW) (acctKeyAddr 5),
-    copy32 (acctDataAddr 2 D_TARGET) (acctKeyAddr 3), copy32 (acctDataAddr 2 D_JOB) (ixPtr 25),
-    .memcpyWords (acctDataAddr 2 D_PRINCIPAL) (ixPtr 1) 3,
-    put 2 D_PROGRESS progress, put 2 D_STATUS 1]
+    lease.put 0 (.lit MAGIC_DREGG_LEASE), lease.copy D_OWNER (acctKeyAddr 0),
+    lease.copy D_NODE (acctKeyAddr 1), lease.copy D_ESCROW (acctKeyAddr 5),
+    lease.copy D_TARGET (acctKeyAddr 3), lease.copy D_JOB (ixPtr 25),
+    lease.copyWords D_PRINCIPAL (ixPtr 1) 3,
+    lease.put D_PROGRESS progress.get, lease.put D_STATUS 1]
 
-def keeperLeaseClaim : Stm :=
-  let last := get 2 D_PROGRESS
-  let pool := get 2 D_REMAINING
-  let rate := get 2 D_RATE
-  let steps := tmp stepsOff
-  let amount := tmp amountOff
-  let principal := get 2 D_PRINCIPAL
+def keeperLeaseOpen := runFrame keeperLeaseOpenFrame
+
+def keeperLeaseClaimFrame : FrameM Stm :=
+  withWord fun current => withWord fun countSteps => withWord fun due =>
+  let lease := typedAcctRw "lease" 2 DREGG_LEASE_LEN MAGIC_DREGG_LEASE
+  let progress := current.get
+  let last := lease.get D_PROGRESS
+  let pool := lease.get D_REMAINING
+  let rate := lease.get D_RATE
+  let steps := countSteps.get
+  let amount := due.get
+  let principal := lease.get D_PRINCIPAL
   let backed := Stm.all [check .ge (principal + pool) principal ERR_FEE_OVERFLOW,
     check .ge (get 5 SPL_OFF_AMOUNT) (principal + pool) ERR_RESERVE_UNDERFLOW]
-  .all [
-    signerAccounts 9, size 1, typed 1 KEEPER_NODE_LEN MAGIC_KEEPER_NODE, activeLease 2 5,
-    equal (acctDataAddr 2 D_NODE) (acctKeyAddr 1), equal (acctDataAddr 1 K_OPERATOR) (acctKeyAddr 0),
-    equal (acctDataAddr 2 D_TARGET) (acctKeyAddr 3), readTargetProgress 3 true,
+  pure <| .all [
+    signerAccounts 9, size 1, nodeRo.guard, activeLease lease 5,
+    equal (lease.data D_NODE) (acctKeyAddr 1), equal (acctDataAddr 1 K_OPERATOR) (acctKeyAddr 0),
+    equal (lease.data D_TARGET) (acctKeyAddr 3), readTargetProgress current 3 true,
     check .gt progress last, check .gt pool 0, check .gt rate 0,
     .ite (test .eq (get 3 0) (.lit MAGIC_ORDER_U64))
-      (save stepsOff (progress - last)) (save stepsOff 1),
+      (countSteps.set (progress - last)) (countSteps.set 1),
     check .le steps (.bin .div 0xffffffffffffffff rate) ERR_FEE_OVERFLOW,
-    save amountOff (steps * rate), .ite (test .gt amount pool) (save amountOff pool) .nop,
+    due.set (steps * rate), .ite (test .gt amount pool) (due.set pool) .nop,
     check .gt amount 0, requireDataLenGe 5 SPL_TOKEN_DATA_LEN, backed,
     dreggTransfer true 2 4 5 6 7 8 amount,
-    put 2 D_REMAINING (pool - amount), put 2 D_PROGRESS progress, backed]
+    lease.put D_REMAINING (pool - amount), lease.put D_PROGRESS progress, backed]
+
+def keeperLeaseClaim := runFrame keeperLeaseClaimFrame
 
 def keeperLeaseClose : Stm :=
-  let principal := get 1 D_PRINCIPAL
-  let refund := principal + get 1 D_REMAINING
+  let lease := typedAcctRw "lease" 1 DREGG_LEASE_LEN MAGIC_DREGG_LEASE
+  let principal := lease.get D_PRINCIPAL
+  let refund := principal + lease.get D_REMAINING
   .all [
-    signerAccounts 7, size 1, activeLease 1 3, equal (acctDataAddr 1 D_OWNER) (acctKeyAddr 0),
+    signerAccounts 7, size 1, activeLease lease 3, equal (lease.data D_OWNER) (acctKeyAddr 0),
     check .ge refund principal ERR_FEE_OVERFLOW,
     .ite (test .gt refund 0) (dreggTransfer true 1 2 3 4 5 6 refund) .nop,
-    put 1 D_PRINCIPAL 0, put 1 D_REMAINING 0, put 1 D_STATUS 2]
+    lease.put D_PRINCIPAL 0, lease.put D_REMAINING 0, lease.put D_STATUS 2]
 
 /-- Drop commands along the right spine of a `Stm.all` sequence. -/
 private def commandTail : Nat → Stm → Stm
@@ -187,9 +160,29 @@ theorem registry_bond_directions :
     | _ => False := by
   exact And.intro rfl (And.intro rfl rfl)
 
+-- Independent coordinates for the command certificates and execution proof.
+def progressSlot : HeapWord := ⟨(place H_SCRATCH_BASE 8).1⟩
+
+/-- Pin the live and final status bounds independently of the callers, including
+the checked increment that makes the final settlement claimable once. -/
+theorem target_progress_modes (dest : HeapWord) (i : Nat) :
+    match commandAt 2 (readTargetProgress dest i false), commandAt 2 (readTargetProgress dest i true) with
+    | .ite _ openOrd openPerp, .ite _ claimOrd claimPerp =>
+      commandAt 2 openOrd = check .le (get i O_OFF_STATUS) (num ORDER_STATUS_ACTIVE) ERR_ORDER_NOT_ACTIVE ∧
+      commandAt 2 claimOrd = check .le (get i O_OFF_STATUS) (num ORDER_STATUS_SMASHED) ERR_ORDER_NOT_ACTIVE ∧
+      commandAt 3 openPerp = check .le (get i L_STATUS) 1 ERR_ORDER_NOT_ACTIVE ∧
+      commandAt 3 claimPerp = check .le (get i L_STATUS) 2 ERR_ORDER_NOT_ACTIVE ∧
+      commandAt 4 openPerp = dest.set (get i L_MATURITY) ∧ commandTail 5 openPerp = .nop ∧
+      commandAt 4 claimPerp = dest.set (get i L_MATURITY) ∧
+      commandTail 5 claimPerp = .ite (test .eq (get i L_STATUS) 2)
+        (.all [check .lt (get i L_MATURITY) 0xffffffffffffffff ERR_FEE_OVERFLOW,
+          dest.set (get i L_MATURITY + 1)]) .nop
+    | _, _ => False := by
+  repeat' first | apply And.intro | rfl
+
 theorem lease_open_funds_principal_and_pool :
     commandAt 6 keeperLeaseOpen = check .ge (ix 1 + ix 9) (ix 1) ERR_FEE_OVERFLOW ∧
-    commandAt 8 keeperLeaseOpen = readTargetProgress 3 false ∧
+    commandAt 8 keeperLeaseOpen = readTargetProgress progressSlot 3 false ∧
     commandAt 11 keeperLeaseOpen = dreggTransfer false 2 4 5 6 7 8 (ix 1 + ix 9) ∧
     commandAt 18 keeperLeaseOpen = .memcpyWords (acctDataAddr 2 D_PRINCIPAL) (ixPtr 1) 3 :=
   ⟨rfl, rfl, rfl, rfl⟩
@@ -197,14 +190,17 @@ theorem lease_open_funds_principal_and_pool :
 theorem lease_claim_debits_only_bounty :
     let principal := get 2 D_PRINCIPAL
     let pool := get 2 D_REMAINING
-    let due := tmp amountOff
+    let steps : HeapWord := ⟨(place (place H_SCRATCH_BASE 8).2 8).1⟩
+    let amount : HeapWord := ⟨(place (place (place H_SCRATCH_BASE 8).2 8).2 8).1⟩
+    let progress := progressSlot.get
+    let due := amount.get
     let coverage := Stm.all [check .ge (principal + pool) principal ERR_FEE_OVERFLOW,
       check .ge (get 5 SPL_OFF_AMOUNT) (principal + pool) ERR_RESERVE_UNDERFLOW]
-    commandAt 7 keeperLeaseClaim = readTargetProgress 3 true ∧
+    commandAt 7 keeperLeaseClaim = readTargetProgress progressSlot 3 true ∧
     commandAt 11 keeperLeaseClaim = .ite (test .eq (get 3 0) (.lit MAGIC_ORDER_U64))
-      (save stepsOff (progress - get 2 D_PROGRESS)) (save stepsOff 1) ∧
-    commandAt 13 keeperLeaseClaim = save amountOff (tmp stepsOff * get 2 D_RATE) ∧
-    commandAt 14 keeperLeaseClaim = .ite (test .gt due pool) (save amountOff pool) .nop ∧
+      (steps.set (progress - get 2 D_PROGRESS)) (steps.set 1) ∧
+    commandAt 13 keeperLeaseClaim = amount.set (steps.get * get 2 D_RATE) ∧
+    commandAt 14 keeperLeaseClaim = .ite (test .gt due pool) (amount.set pool) .nop ∧
     commandAt 17 keeperLeaseClaim = coverage ∧
     commandAt 18 keeperLeaseClaim = dreggTransfer true 2 4 5 6 7 8 due ∧
     commandAt 19 keeperLeaseClaim = put 2 D_REMAINING (pool - due) ∧

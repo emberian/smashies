@@ -1486,10 +1486,10 @@ private theorem perp_check_extract {s : SpliffStatement} {w : Witness}
   have hres := beq_iff_eq.mp (band_r (band_l l13))
   have hnot5 : s.action ≠ ACT_FILL_ORDER := by unfold ACT_FILL_ORDER; omega
   have hres' : w.reserves.size = 368 := by
-    simpa [hnot5, hact, Perp.tailBytes] using hres
+    simpa [Lang.privateTailBytes_eq, hnot5, hact, Perp.tailBytes] using hres
   have hctx' : w.context.size = Perp.contextBytes s.action := by
     rcases (show s.action = 11 ∨ s.action = 12 ∨ s.action = 13 ∨ s.action = 14 by omega) with h | h | h | h <;>
-      simpa [contextLength, h] using hctx
+      rw [h] at hctx ⊢ <;> exact hctx
   have hp : Perp.check (w.pool.extract 32 64) w.domain w.context w.reserves s.action s.asset
       s.branch s.priceE6 s.confE6 s.slot w.left.note w.right.note w.out0 w.out1 = true := by
     rcases (show s.action = 11 ∨ s.action = 12 ∨ s.action = 13 ∨ s.action = 14 by omega) with h | h | h | h <;> {

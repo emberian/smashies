@@ -37,6 +37,7 @@ namespace Smashies.GuestRefinement
 open Smashies.Sbpf
 open Smashies.Stm
 open Smashies.StmSound
+open Smashies.GuestDsl
 open Smashies.Layout
 open Smashies.SpliffAbi
 open Smashies.World
@@ -76,11 +77,11 @@ def addrRoot : Expr → Expr
   | p => p
 
 /-- Resolves the target account slot of a guest write base expression (including `acct 1`
-    workspace cursors `752`, `1160`, `1176`, and `13344` in `SpliffVerifierAsm` / `SpliffPages`). -/
+    workspace cursors `752`, `1160`, `1176`, and `pageDestination` in `SpliffVerifierAsm` / `SpliffPages`). -/
 def targetSlotOfBase? (base : Expr) : Option Nat :=
   match addrRoot base with
   | .loadHeap .b8 o =>
-    if o == 752 || o == 1160 || o == 1176 || o == 13344 then some 1
+    if o == 752 || o == 1160 || o == 1176 || o == pageDestination then some 1
     else acctPtrIdx? (.loadHeap .b8 o)
   | _ => none
 
@@ -349,8 +350,8 @@ theorem guardProvesMutable_refusal_checks :
     targetSlotOfBase? (.loadHeap .b8 752) = some 1 ∧
     targetSlotOfBase? (.loadHeap .b8 1160) = some 1 ∧
     targetSlotOfBase? (.loadHeap .b8 1176) = some 1 ∧
-    targetSlotOfBase? (.loadHeap .b8 13344) = some 1 ∧
-    targetSlotOfBase? (.loadHeap .b8 13345) = none ∧
+    targetSlotOfBase? (.loadHeap .b8 pageDestination) = some 1 ∧
+    targetSlotOfBase? (.loadHeap .b8 (pageDestination + 1)) = none ∧
     targetSlotOfBase? (.loadHeap .b1 752) = none ∧
     targetSlotOfBase? (.lit 0) = none ∧
     exprListEq 0 [] [] = false ∧
@@ -380,8 +381,8 @@ theorem guardProvesMutable_refusal_checks :
       put 2 RC_STATUS 2]) 0 = none ∧
     checkGuardedWrites (.all [.whileLoop (typed 2 RECEIPT_LEN MAGIC_RECEIPT) (test .eq ixLen 1),
       put 2 RC_STATUS 2]) 0 = none ∧
-    (checkGuardedWrites (.store .b1 (.bin .add (.loadHeap .b8 13344) (.lit 0)) 0 (.lit 1)) 0).isNone = true ∧
-    (checkGuardedWrites (.store .b1 (.bin .add (.loadHeap .b8 13345) (.lit 0)) 0 (.lit 1)) (slotBit 1)).isNone = true ∧
+    (checkGuardedWrites (.store .b1 (.bin .add (.loadHeap .b8 pageDestination) (.lit 0)) 0 (.lit 1)) 0).isNone = true ∧
+    (checkGuardedWrites (.store .b1 (.bin .add (.loadHeap .b8 (pageDestination + 1)) (.lit 0)) 0 (.lit 1)) (slotBit 1)).isNone = true ∧
     (checkGuardedWrites (.findPda 0 1 progIdPtr (acctDataAddr 1 0) (.heapAddr 0)) (slotBit 1)).isNone = true ∧
     (checkGuardedWrites (.findPda 0 1 progIdPtr (.heapAddr 0) (acctDataAddr 1 0)) (slotBit 1)).isNone = true ∧
     (checkGuardedWrites (.sha256 0 (.lit 1) (acctDataAddr 2 0)) 0).isNone = true ∧
@@ -871,15 +872,15 @@ theorem funded_stmExec_branches
       ∃ mReady,
         m0.loadWord? .b8 (VADDR_HEAP + H_NUM_ACCTS.toUInt64) >>= (fun n => some (decide (n ≥ 12))) = some true ∧
         m0.loadWord? .b8 (VADDR_HEAP + H_IX_LEN.toUInt64) = some 1 ∧
-        Stm.Exec env subs (Roots.ready 1 0 2 8) m0 mReady
+        Stm.Exec env subs (runFrame (Roots.ready 1 0 2 8)) m0 mReady
     | true =>
       (m0.loadWord? .b8 (VADDR_HEAP + H_IX_LEN.toUInt64) = some 1 ∧
         ∃ mReady,
           m0.loadWord? .b8 (VADDR_HEAP + H_NUM_ACCTS.toUInt64) >>= (fun n => some (decide (n ≥ 12))) = some true ∧
-          Stm.Exec env subs (Roots.ready 3 0 2 8) m0 mReady) ∨
+          Stm.Exec env subs (runFrame (Roots.ready 3 0 2 8)) m0 mReady) ∨
       (∃ nW, m0.loadWord? .b8 (VADDR_HEAP + H_IX_LEN.toUInt64) = some 9 ∧
         m0.loadWord? .b8 (VADDR_HEAP + H_NUM_ACCTS.toUInt64) = some nW ∧ 13 ≤ nW.toNat ∧
-        ∃ mReady, Stm.Exec env subs (Roots.ready ACT_SHIELD_WITHDRAW 0 2 8) m0 mReady) := by
+        ∃ mReady, Stm.Exec env subs (runFrame (Roots.ready ACT_SHIELD_WITHDRAW 0 2 8)) m0 mReady) := by
   cases withdraw with
   | false =>
     change Stm.Exec env subs
@@ -887,8 +888,8 @@ theorem funded_stmExec_branches
        let q := rd (statement 2) S_IN
        let liability := acctDataAddr 1 V_OFF_POOL_BAL + asset * 8
        .all [
-         requireCountGe 12, size 1, ready 1 0 2 8, countOrEpoch 12,
-         context 2 [(acctKeyAddr 0, 32)], check .le asset 1, check .gt q 0,
+         requireCountGe 12, size 1, runFrame (ready 1 0 2 8), countOrEpoch 12,
+         runFrame (context 2 [(acctKeyAddr 0, 32)]), check .le asset 1, check .gt q 0,
          .ite (test .eq asset 0)
            (.all [equal (acctKeyAddr 4) (acctDataAddr 1 V_OFF_RESERVE_ATA),
                   equal (acctKeyAddr 5) (acctDataAddr 1 V_MINT_A)])
@@ -896,7 +897,7 @@ theorem funded_stmExec_branches
                   equal (acctKeyAddr 5) (acctDataAddr 1 V_MINT_B)]),
          transfer false q,
          .all [check .ge (rd liability + q) (rd liability) 106, .store .b8 liability 0 (rd liability + q)],
-         check .ge (get 4 SPL_OFF_AMOUNT) (rd liability) ERR_RESERVE_UNDERFLOW, settle 0 2 8 9 11])
+         check .ge (get 4 SPL_OFF_AMOUNT) (rd liability) ERR_RESERVE_UNDERFLOW, runFrame (settle 0 2 8 9 11)])
       m0 mOut at hexec
     obtain ⟨hcnt, hs1⟩ := exec_must_seq hexec
     obtain ⟨hsz, hs2⟩ := exec_must_seq hs1
@@ -909,8 +910,8 @@ theorem funded_stmExec_branches
     subst hsz
     exact ⟨mReady, hcnt, rfl, hready⟩
   | true =>
-    unfold Roots.funded at hexec
-    simp only [↓reduceIte] at hexec
+    change Stm.Exec env subs (.ite (test .eq ixLen 1)
+      (runFrame (Roots.fundedLegacy true)) Roots.fundedWithPaymaster) m0 mOut at hexec
     cases hexec with
     | ite_true hix1 hleg =>
       left
@@ -924,8 +925,8 @@ theorem funded_stmExec_branches
          let q := rd (statement 2) S_OUT
          let liability := acctDataAddr 1 V_OFF_POOL_BAL + asset * 8
          .all [
-           requireCountGe 12, size 1, ready 3 0 2 8, optionalObservation 12,
-           context 2 [(acctKeyAddr 0, 32)], check .le asset 1, check .gt q 0,
+           requireCountGe 12, size 1, runFrame (ready 3 0 2 8), runFrame (optionalObservation 12),
+           runFrame (context 2 [(acctKeyAddr 0, 32)]), check .le asset 1, check .gt q 0,
            .ite (test .eq asset 0)
              (.all [equal (acctKeyAddr 4) (acctDataAddr 1 V_OFF_RESERVE_ATA),
                     equal (acctKeyAddr 5) (acctDataAddr 1 V_MINT_A)])
@@ -933,7 +934,7 @@ theorem funded_stmExec_branches
                     equal (acctKeyAddr 5) (acctDataAddr 1 V_MINT_B)]),
            transfer true q,
            .all [check .ge (rd liability) q 118, .store .b8 liability 0 (rd liability - q)],
-           check .ge (get 4 SPL_OFF_AMOUNT) (rd liability) ERR_RESERVE_UNDERFLOW, settle 0 2 8 9 11])
+           check .ge (get 4 SPL_OFF_AMOUNT) (rd liability) ERR_RESERVE_UNDERFLOW, runFrame (settle 0 2 8 9 11)])
         m0 mOut at hleg
       obtain ⟨hcnt, hs1⟩ := exec_must_seq hleg
       obtain ⟨_, hs2⟩ := exec_must_seq hs1
@@ -1188,10 +1189,10 @@ def isVaultPoolBalAddr (e : Expr) : Bool :=
   | _ => false
 
 /-- Leaf check that a primitive statement never writes to `V_OFF_POOL_BAL` (`144..160`) of `acct 1`
-    and never installs `"smash-va"` at heap `13056` prior to `.invokeSigned`. -/
+    and never installs `"smash-va"` at heap `authoritySeed` prior to `.invokeSigned`. -/
 def preservesPoolBalLeaf : Stm → Bool
   | .storeHeap _ off val =>
-    !(off.toNat == 13056 && isLitWord val (strToU64LE "smash-va"))
+    !(off.toNat == authoritySeed && isLitWord val (strToU64LE "smash-va"))
   | .store _ base off _ =>
     if isHeapOnlyAddr base then true
     else
@@ -1263,7 +1264,7 @@ def hasNoSmashVaSeedLoop : Nat → List Stm → Bool
   | fuel + 1, .ite _ a b :: rest => hasNoSmashVaSeedLoop fuel (a :: b :: rest)
   | fuel + 1, .whileLoop body _ :: rest => hasNoSmashVaSeedLoop fuel (body :: rest)
   | fuel + 1, .storeHeap _ off val :: rest =>
-    if off.toNat == 13056 && isLitWord val (strToU64LE "smash-va") then false
+    if off.toNat == authoritySeed && isLitWord val (strToU64LE "smash-va") then false
     else hasNoSmashVaSeedLoop fuel rest
   | fuel + 1, _ :: rest => hasNoSmashVaSeedLoop fuel rest
 
@@ -1356,8 +1357,8 @@ def ReadySettleConsistent (id : Pubkey) (W U : World)
   DistinctAccountKeys ms ∧
   (∃ env subs,
     env.sha256 = Smashies.sha256 ∧
-    Stm.Exec env subs (Roots.ready act payer r scratch) m0 mReady ∧
-    (∃ nf sys, Stm.Exec env subs (Roots.settle payer r scratch nf sys) mReady mOut)) ∧
+    Stm.Exec env subs (runFrame (Roots.ready act payer r scratch)) m0 mReady ∧
+    (∃ nf sys, Stm.Exec env subs (runFrame (Roots.settle payer r scratch nf sys)) mReady mOut)) ∧
   ∃ (hvLt : 1 < ms.length) (hpLt : payer < ms.length) (hrLt : r < ms.length) (hsLt : scratch < ms.length),
     let rKey := (ms[r]'hrLt).pubkey
     let sKey := (ms[scratch]'hsLt).pubkey
@@ -1392,7 +1393,7 @@ def ReadySettleConsistent (id : Pubkey) (W U : World)
     `sha256Single (statement r) 288`, and `Roots.anchor r`! -/
 theorem ready_stmExec_inversion
     {env : HostEnv} {subs : Subroutines} {act payer r scratch : Nat} {m0 mOut : GuestMem}
-    (hready : Stm.Exec env subs (Roots.ready act payer r scratch) m0 mOut) :
+    (hready : Stm.Exec env subs (runFrame (Roots.ready act payer r scratch)) m0 mOut) :
     Stm.Exec env subs Custody.vault m0 m0 ∧
     Stm.Exec env subs (Custody.typed r RECEIPT_LEN MAGIC_RECEIPT) m0 m0 ∧
     (Custody.test .eq (Custody.get r RC_STATUS) 2).eval? m0 = some true ∧
@@ -1401,9 +1402,9 @@ theorem ready_stmExec_inversion
     (Custody.test .eq (Custody.get scratch PAGE_SEALED) 2).eval? m0 = some true ∧
     Stm.Exec env subs (Custody.equal (acctDataAddr r RC_PROOF_HASH) (acctDataAddr scratch PAGE_HASH)) m0 m0 ∧
     ∃ mSha,
-      Stm.Exec env subs (sha256Single (Roots.statement r) 288 (Custody.ptr 1024)) m0 mSha ∧
-      Stm.Exec env subs (Custody.equal (Custody.ptr 1024) (acctDataAddr r RC_DIGEST) 208) mSha mSha ∧
-      Stm.Exec env subs (Roots.anchor r) mSha mOut := by
+      Stm.Exec env subs (sha256Single (Roots.statement r) 288 (Custody.ptr H_SCRATCH_BASE)) m0 mSha ∧
+      Stm.Exec env subs (Custody.equal (Custody.ptr H_SCRATCH_BASE) (acctDataAddr r RC_DIGEST) 208) mSha mSha ∧
+      Stm.Exec env subs (runFrame (Roots.anchor r)) mSha mOut := by
   have hpure_typed : ∀ {i len tg m1 m2}, Stm.Exec env subs (Custody.typed i len tg) m1 m2 → m2 = m1 := by
     intro i len tg m1 m2 ht
     obtain ⟨_, hs1⟩ := exec_memeq_seq ht
@@ -1542,7 +1543,7 @@ private theorem get_eval_eq_of_input_and_ptr {m1 m2 : GuestMem} (i o : Nat)
 private theorem readTargetProgress_order_branch
     {env : HostEnv} {subs : Subroutines}
     {m0 mOut : GuestMem} {targetIdx : Nat} {t : DreggLease.Target}
-    (hd : RegionsDisjoint m0) (hhp : 13100 ≤ m0.heap.size)
+    (hd : RegionsDisjoint m0) (hhp : DreggLease.progressSlot.off.toNat + 8 ≤ m0.heap.size)
     (htag : (Custody.get targetIdx 0).eval? m0 = some t.tag)
     (hordTest : (Custody.test .eq (Custody.get targetIdx 0) (.lit MAGIC_ORDER_U64)).eval? m0 = some true)
     (hordBody : Stm.Exec env subs
@@ -1550,7 +1551,7 @@ private theorem readTargetProgress_order_branch
         Custody.check .eq (acctDataLen targetIdx) (Custody.num ORDER_DATA_LEN),
         Custody.check .ge (Custody.get targetIdx O_OFF_STATUS) (Custody.num ORDER_STATUS_ACTIVE),
         Custody.check .le (Custody.get targetIdx O_OFF_STATUS) (Custody.num ORDER_STATUS_SMASHED) ERR_ORDER_NOT_ACTIVE,
-        Custody.save 13064 (Custody.get targetIdx O_GENERATION)])
+        DreggLease.progressSlot.set (Custody.get targetIdx O_GENERATION)])
       m0 mOut)
     (hlenOrd : t.tag = MAGIC_ORDER_U64 →
       (acctDataLen targetIdx).eval? m0 = some ORDER_DATA_LEN.toUInt64 ∧
@@ -1564,7 +1565,7 @@ private theorem readTargetProgress_order_branch
     mOut.input = m0.input ∧
     RegionsDisjoint mOut ∧
     mOut.heap.size = m0.heap.size ∧
-    mOut.loadWord? .b8 (VADDR_HEAP + (13064 : UInt16).toUInt64) = some t.current.toUInt64 := by
+    mOut.loadWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toUInt64) = some t.current.toUInt64 := by
   have htagEq : t.tag = MAGIC_ORDER_U64 := by
     unfold Custody.test Test.eval? at hordTest
     simp only [bind, Option.bind, pure, htag, expr_eval?_lit, evalJmp64,
@@ -1594,8 +1595,8 @@ private theorem readTargetProgress_order_branch
   cases hsave with
   | storeHeap hval hsw =>
     rw [hgenEval] at hval; injection hval with hvEq; subst hvEq
-    have hoffOk : (13064 : Nat) + 8 ≤ m0.heap.size := by omega
-    have hsw' : m0.storeWord? .b8 (VADDR_HEAP + (13064 : Nat).toUInt64) t.counter.toUInt64 = some mOut := hsw
+    have hoffOk : DreggLease.progressSlot.off.toNat + 8 ≤ m0.heap.size := by omega
+    have hsw' : m0.storeWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toNat.toUInt64) t.counter.toUInt64 = some mOut := hsw
     obtain ⟨hiOut, _, hdOut, hszOut, hloadOut, _⟩ := storeWord?_b8_heap_spec hd hoffOk hsw'
     rw [← hcurEq] at hloadOut hcntLt
     exact ⟨Or.inl ⟨htagEq, hbounds.1, hbounds.2, hnotCancel⟩, hcntLt, hiOut, hdOut, hszOut, hloadOut⟩
@@ -1603,18 +1604,18 @@ private theorem readTargetProgress_order_branch
 private theorem readTargetProgress_perp_bump
     {env : HostEnv} {subs : Subroutines}
     {m0 mSave1 mOut : GuestMem} {targetIdx : Nat} {t : DreggLease.Target}
-    (hoffOk : (13064 : Nat) + 8 ≤ m0.heap.size)
+    (hoffOk : DreggLease.progressSlot.off.toNat + 8 ≤ m0.heap.size)
     (htagLease : t.tag = MAGIC_LEASE)
     (hbounds : 1 ≤ t.status ∧ t.status ≤ 2)
     (hstLt : t.status < 2^64) (hcntLt : t.counter < 2^64)
     (hi1 : mSave1.input = m0.input) (hd1 : RegionsDisjoint mSave1) (hsz1 : mSave1.heap.size = m0.heap.size)
-    (hload1 : mSave1.loadWord? .b8 (VADDR_HEAP + (13064 : Nat).toUInt64) = some t.counter.toUInt64)
+    (hload1 : mSave1.loadWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toNat.toUInt64) = some t.counter.toUInt64)
     (hstEval1 : (Custody.get targetIdx L_STATUS).eval? mSave1 = some t.status.toUInt64)
     (hmatEval1 : (Custody.get targetIdx L_MATURITY).eval? mSave1 = some t.counter.toUInt64)
     (hbump : Stm.Exec env subs
       (.ite (Custody.test .eq (Custody.get targetIdx L_STATUS) 2)
         (.all [Custody.check .lt (Custody.get targetIdx L_MATURITY) 0xffffffffffffffff ERR_FEE_OVERFLOW,
-               Custody.save 13064 (Custody.get targetIdx L_MATURITY + 1)])
+               DreggLease.progressSlot.set (Custody.get targetIdx L_MATURITY + 1)])
         .nop)
       mSave1 mOut) :
     ((t.tag = MAGIC_ORDER_U64 ∧ ORDER_STATUS_ACTIVE ≤ t.status ∧ t.status ≤ ORDER_STATUS_SMASHED ∧
@@ -1624,7 +1625,7 @@ private theorem readTargetProgress_perp_bump
     mOut.input = m0.input ∧
     RegionsDisjoint mOut ∧
     mOut.heap.size = m0.heap.size ∧
-    mOut.loadWord? .b8 (VADDR_HEAP + (13064 : UInt16).toUInt64) = some t.current.toUInt64 := by
+    mOut.loadWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toUInt64) = some t.current.toUInt64 := by
   cases hbump with
   | ite_true hst2 hsettled =>
     have hstatus2 : t.status = 2 := by
@@ -1656,7 +1657,7 @@ private theorem readTargetProgress_perp_bump
         rw [UInt64.toNat_add, h1N, toUInt64_toNat_of_lt hcntLt, toUInt64_toNat_of_lt (by omega)]
         exact Nat.mod_eq_of_lt (by omega)
       rw [hadd1] at hval2; subst hval2
-      have hsw2' : mSave1.storeWord? .b8 (VADDR_HEAP + (13064 : Nat).toUInt64) (t.counter + 1).toUInt64 = some mOut := hsw2
+      have hsw2' : mSave1.storeWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toNat.toUInt64) (t.counter + 1).toUInt64 = some mOut := hsw2
       obtain ⟨hi2, _, hd2, hsz2, hload2, _⟩ :=
         storeWord?_b8_heap_spec hd1 (by rw [hsz1]; exact hoffOk) hsw2'
       rw [← hcurEq] at hload2
@@ -1677,7 +1678,7 @@ private theorem readTargetProgress_perp_bump
 private theorem readTargetProgress_perp_branch
     {env : HostEnv} {subs : Subroutines}
     {m0 mOut : GuestMem} {targetIdx : Nat} {t : DreggLease.Target}
-    (hd : RegionsDisjoint m0) (hhp : 13100 ≤ m0.heap.size)
+    (hd : RegionsDisjoint m0) (hhp : DreggLease.progressSlot.off.toNat + 8 ≤ m0.heap.size)
     (htIdx : targetIdx < MAX_ACCOUNTS)
     (hslot : ∃ off, m0.loadWord? .b8 (VADDR_HEAP + (H_ACCT_PTRS + (8 * targetIdx).toUInt16).toUInt64) =
       some (VADDR_INPUT + off.toUInt64) ∧
@@ -1691,10 +1692,10 @@ private theorem readTargetProgress_perp_branch
         Custody.check .eq (acctDataLen targetIdx) (Custody.num LEASE_LEN),
         Custody.check .ge (Custody.get targetIdx L_STATUS) 1,
         Custody.check .le (Custody.get targetIdx L_STATUS) 2 ERR_ORDER_NOT_ACTIVE,
-        Custody.save 13064 (Custody.get targetIdx L_MATURITY),
+        DreggLease.progressSlot.set (Custody.get targetIdx L_MATURITY),
         .ite (Custody.test .eq (Custody.get targetIdx L_STATUS) 2)
           (.all [Custody.check .lt (Custody.get targetIdx L_MATURITY) 0xffffffffffffffff ERR_FEE_OVERFLOW,
-                 Custody.save 13064 (Custody.get targetIdx L_MATURITY + 1)])
+                 DreggLease.progressSlot.set (Custody.get targetIdx L_MATURITY + 1)])
           .nop])
       m0 mOut)
     (hlenPerp : t.tag ≠ MAGIC_ORDER_U64 →
@@ -1709,7 +1710,7 @@ private theorem readTargetProgress_perp_branch
     mOut.input = m0.input ∧
     RegionsDisjoint mOut ∧
     mOut.heap.size = m0.heap.size ∧
-    mOut.loadWord? .b8 (VADDR_HEAP + (13064 : UInt16).toUInt64) = some t.current.toUInt64 := by
+    mOut.loadWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toUInt64) = some t.current.toUInt64 := by
   have htagNe : t.tag ≠ MAGIC_ORDER_U64 := by
     unfold Custody.test Test.eval? at hnotOrd
     simp only [bind, Option.bind, pure, htag, expr_eval?_lit, evalJmp64,
@@ -1738,23 +1739,22 @@ private theorem readTargetProgress_perp_branch
   cases hsave1 with
   | storeHeap hval1 hsw1 =>
     rw [hmatEval] at hval1; injection hval1 with hv1; subst hv1
-    have hoffOk : (13064 : Nat) + 8 ≤ m0.heap.size := by omega
-    have hsw1' : m0.storeWord? .b8 (VADDR_HEAP + (13064 : Nat).toUInt64) t.counter.toUInt64 = some mSave1 := hsw1
-    obtain ⟨hi1, _, hd1, hsz1, hload1, hother1⟩ := storeWord?_b8_heap_spec hd hoffOk hsw1'
+    have hoffOk : DreggLease.progressSlot.off.toNat + 8 ≤ m0.heap.size := by omega
+    have hsw1' : m0.storeWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toNat.toUInt64) t.counter.toUInt64 = some mSave1 := hsw1
+    obtain ⟨hi1, _, hd1, hsz1, hload1, _⟩ := storeWord?_b8_heap_spec hd hoffOk hsw1'
     obtain ⟨off, hp0, hoffB, hnoW0⟩ := hslot
-    have hptrSlotEq : (H_ACCT_PTRS + (8 * targetIdx).toUInt16).toNat = 12288 + 8 * targetIdx := by
-      have : H_ACCT_PTRS.toNat = 12288 ∧ MAX_ACCOUNTS = 16 := ⟨rfl, rfl⟩
-      rw [UInt16.toNat_add]
-      change (12288 + (8 * targetIdx) % 65536) % 65536 = _
-      omega
     have hptr1 : mSave1.loadWord? .b8 (VADDR_HEAP + (H_ACCT_PTRS + (8 * targetIdx).toUInt16).toUInt64) =
         m0.loadWord? .b8 (VADDR_HEAP + (H_ACCT_PTRS + (8 * targetIdx).toUInt16).toUInt64) := by
-      have : MAX_ACCOUNTS = 16 := rfl
-      have hu : (H_ACCT_PTRS + (8 * targetIdx).toUInt16).toUInt64 = (12288 + 8 * targetIdx).toUInt64 := by
+      let ptrSlot := H_ACCT_PTRS + (8 * targetIdx).toUInt16
+      have live : ptrSlot.toNat + MemWidth.b8.bytes ≤ H_SCRATCH_BASE := by
+        have : H_ACCT_PTRS.toNat + 8 * MAX_ACCOUNTS ≤ H_SCRATCH_BASE := by decide
+        simp only [ptrSlot, UInt16.toNat_add, UInt16.toNat_ofNat', MemWidth.bytes]
+        omega
+      have above : H_SCRATCH_BASE ≤ DreggLease.progressSlot.off.toNat := by decide
+      have eq := write_above_cursor_preserves_slot hd live above (w := .b8) hoffOk hsw1'
+      simpa only [show ptrSlot.toNat.toUInt64 = ptrSlot.toUInt64 by
         apply UInt64.toNat_inj.mp
-        rw [UInt16.toNat_toUInt64, hptrSlotEq, toUInt64_toNat_of_lt (by omega)]
-      rw [hu]
-      exact hother1 (12288 + 8 * targetIdx) (by rw [hsz1]; omega) (Or.inl (by omega))
+        rw [UInt16.toNat_toUInt64, toUInt64_toNat_of_lt (by have := ptrSlot.toNat_lt; omega)]] using eq
     have _ : L_STATUS = 176 ∧ L_MATURITY = 168 ∧ LEASE_LEN = 184 ∧ ACCT_DATA_OFF = 88 :=
       ⟨rfl, rfl, rfl, rfl⟩
     have hstEval1 : (Custody.get targetIdx L_STATUS).eval? mSave1 = some t.status.toUInt64 := by
@@ -1768,15 +1768,15 @@ private theorem readTargetProgress_perp_branch
     exact readTargetProgress_perp_bump hoffOk htagLease hbounds hstLt hcntLt
       hi1 hd1 hsz1 hload1 hstEval1 hmatEval1 hbump
 
-/-- Exact evaluation of `DreggLease.readTargetProgress targetIdx true` under `Stm.Exec`:
+/-- Exact evaluation of `DreggLease.readTargetProgress DreggLease.progressSlot targetIdx true` under `Stm.Exec`:
     proves that `ORDER_STATUS_CANCELLED` (`3`) is **always rejected** (`status ≤ ORDER_STATUS_SMASHED = 2`
     for `MAGIC_ORDER_U64`, or `1 ≤ status ≤ 2` for `MAGIC_LEASE` with `maturity < 2^64 - 1` when `status == 2`),
-    storing exact `t.current.toUInt64` at heap offset `13064`! -/
+    storing exact `t.current.toUInt64` in `DreggLease.progressSlot`. -/
 theorem readTargetProgress_claim_exec_sound
     {env : HostEnv} {subs : Subroutines}
     {m0 mOut : GuestMem} {targetIdx : Nat} {t : DreggLease.Target}
-    (hexec : Stm.Exec env subs (DreggLease.readTargetProgress targetIdx true) m0 mOut)
-    (hd : RegionsDisjoint m0) (hhp : 13100 ≤ m0.heap.size)
+    (hexec : Stm.Exec env subs (DreggLease.readTargetProgress DreggLease.progressSlot targetIdx true) m0 mOut)
+    (hd : RegionsDisjoint m0) (hhp : DreggLease.progressSlot.off.toNat + 8 ≤ m0.heap.size)
     (htIdx : targetIdx < MAX_ACCOUNTS)
     (hslot : ∃ off, m0.loadWord? .b8 (VADDR_HEAP + (H_ACCT_PTRS + (8 * targetIdx).toUInt16).toUInt64) =
       some (VADDR_INPUT + off.toUInt64) ∧
@@ -1800,7 +1800,7 @@ theorem readTargetProgress_claim_exec_sound
     mOut.input = m0.input ∧
     RegionsDisjoint mOut ∧
     mOut.heap.size = m0.heap.size ∧
-    mOut.loadWord? .b8 (VADDR_HEAP + (13064 : UInt16).toUInt64) = some t.current.toUInt64 := by
+    mOut.loadWord? .b8 (VADDR_HEAP + DreggLease.progressSlot.off.toUInt64) = some t.current.toUInt64 := by
   unfold DreggLease.readTargetProgress at hexec
   obtain ⟨_, hx1⟩ := exec_memeq_seq hexec
   obtain ⟨_, hbranch⟩ := exec_must_seq hx1

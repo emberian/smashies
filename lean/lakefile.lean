@@ -29,3 +29,7 @@ lean_exe «smashies-audit» where
 @[default_target]
 lean_exe «smashies-web-params» where
   root := `Smashies.Tools.WebParams
+
+@[default_target]
+lean_exe «smashies-action-specs» where
+  root := `Smashies.Tools.ActionSpecs

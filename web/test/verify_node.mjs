@@ -11,6 +11,7 @@ import {Worker} from 'node:worker_threads';
 import {once} from 'node:events';
 import vm from 'node:vm';
 import * as C from '../src/constants.js';
+import {ACTION_SPECS,getActionSpec,covenantBudgetFor,omitRightPathFor} from '../src/action-specs.js';
 import {sha,random,hex,unhex,hash,concat,le,un64,b64} from '../src/bytes.js';
 import {m61,fpAdd,fpSub,fpMul,mul,matVec,ntt,digits,normOK,sampleLevel9,entropyBytes,
   baseDraw,acceptShift,expNeg192} from '../src/spliff-field.js';
@@ -419,6 +420,54 @@ function instruction(p,signers=1) {
   return p.slice(start,start+len);
 }
 
+test('All action flags and exceptional covenant and path schedules',()=>{
+  assert(Object.isFrozen(ACTION_SPECS));
+  const template=decodeStatement(un64(C.TEST_STATEMENT));
+  for (const m of ACTION_SPECS) {
+    assert(Object.isFrozen(m) && Object.isFrozen(m.allowedBranches) && Object.isFrozen(m.contexts));
+    assert.equal(getActionSpec(m.id),m);
+    const s={...template,action:m.id,amountIn:BigInt(m.publicAmountIn),amountOut:BigInt(m.publicAmountOut)};
+    for (const branch of [0,1,2,127,128,129,255]) {
+      const encode=()=>encodeStatement({...s,branch});
+      if (m.allowedBranches.includes(branch)) assert.equal(decodeStatement(encode()).branch,branch);
+      else assert.throws(encode);
+    }
+    assert.throws(()=>encodeStatement({...s,amountIn:1n-s.amountIn}));
+    assert.throws(()=>encodeStatement({...s,amountOut:1n-s.amountOut}));
+    if (m.requiresPositivePrice) assert.throws(()=>encodeStatement({...s,priceE6:0n}));
+    if (m.requiresPolicyCommit) assert.throws(()=>encodeStatement({...s,terms:new Uint8Array(32)}));
+  }
+  for (const action of [0,ACTION_SPECS.length+1,255]) assert.throws(()=>encodeStatement({...template,action}));
+  const withdraw={action:C.ACT_SHIELD_WITHDRAW};
+  assert.equal(covenantBudgetFor(withdraw,72),1);
+  assert.equal(covenantBudgetFor(withdraw,32),2);
+  const prop={action:C.ACT_PROP_AMM,asset:0,branch:0};
+  assert.equal(covenantBudgetFor(prop),0);
+  assert(!omitRightPathFor(prop));
+  for (const trade of [{...prop,branch:1},{...prop,asset:C.ASSET_PROP_LP}]) {
+    assert.equal(covenantBudgetFor(trade),2);
+    assert(omitRightPathFor(trade));
+  }
+});
+
+test('Crossed orders retain the order branch and use the market curve at column 3',async t=>{
+  const dir=await mkdtemp(join(tmpdir(),'spliff-cross-'));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  for (const [name,branch] of [['cross-mini-prop',0],['cross-mini-prop-dca',128]]) {
+    run('fixture-spliff',dir,name);
+    const [s,w,k,p]=await Promise.all(['statement','witness','seed','proof'].map(x=>bytes(join(dir,x+'.bin'))));
+    const statement=decodeStatement(s),opening=decodeWitness(w);
+    assert.equal(statement.action,C.ACT_CROSS_MINI_PROP);
+    assert.equal(statement.branch,branch);
+    assert(omitRightPathFor(statement));
+    assert.notEqual(opening.terms.allow,hex(opening.tail.subarray(152,184)));
+    same(encodeWitness(opening),w);
+    same(proveSpliff(s,w,k),p);
+    assert(verifySpliff(s,p));
+    assert.throws(()=>checkWitness({...statement,branch:128-branch},opening));
+  }
+});
+
 test('External router and delegated refund contexts match the Lean prover',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'spliff-orders-'));
   t.after(()=>rm(dir,{recursive:true,force:true}));
@@ -646,6 +695,7 @@ test('Offline service worker cache normalizes the scope, query string and fragme
   await events.install({waitUntil:p=>p});await events.activate({waitUntil:p=>p});
   for (const url of cached) assert((await readFile(path(url.slice(scope.length)))).length>0);
   assert(cached.has(scope+'ui/devnet-wallet.js'));
+  assert(cached.has(scope+'src/action-specs.js'));
   for (const name of ['','index.html','src/spliff-worker.js','src/spliff-task.js','src/spliff-cone.js','src/spliff-field.js','src/spliff-wire.js']) {
     let reply;
     events.fetch({request:{url:scope+name+'?offline=1#studio',method:'GET'},respondWith:x=>reply=x});

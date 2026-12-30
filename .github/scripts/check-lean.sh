@@ -22,6 +22,9 @@ lake build
 test "$(git -C .lake/packages/PositiveConeGram rev-parse HEAD)" = "$revision"
 ./.lake/build/bin/smashies-audit
 ./.lake/build/bin/smashies-web-params | diff -u ../web/src/constants.js -
+./.lake/build/bin/smashies-web-params --swift | diff -u ../ios/Sources/SmashiesMetal/SpliffConstants.swift -
+./.lake/build/bin/smashies-action-specs | diff -u ../web/src/action-specs.js -
+./.lake/build/bin/smashies-action-specs --swift | diff -u ../ios/Sources/SmashiesMetal/ActionSpecs.swift -
 ./.lake/build/bin/smashies-cli self-test
 lake exe smashies-emit
 ./.lake/build/bin/smashies-cli verify-elf ../target/deploy/smashies.so

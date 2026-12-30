@@ -4,7 +4,7 @@ import Smashies.Guest.SpliffPages
 /-! Research verifier. The guest checks both sumchecks and a full ring projection.
     [Open] Proof of the complete private predicate and stripe reduction. -/
 namespace Smashies.SpliffVerifierAsm
-open Sbpf Stm Layout Custody AccountWalk SpliffPages SpliffAbi
+open GuestDsl Sbpf Stm Layout Custody AccountWalk SpliffPages SpliffAbi
 
 def i16 (n : Nat) : Int16 := Int16.ofNat n
 def ld32 (d s : Reg) (o : Int16) : Insn := .ldx .b4 d s o
@@ -47,7 +47,7 @@ def appendPairFn : Code :=
     .all (((List.range 4).drop (if k == 0 then 2 else 1)).map fun j =>
       .unless (ci' .ge r4 (.ofNat (if k == 0 then 2 else j))) (copy r5 r2 (32*j) 0 4)),
     copy r9 r5 1281 0 16,
-    .ops [mov r1 r9, addi r1 144, movi r2 1, mov r3 r9, addi r3 1536,
+    .ops [mov r1 r9, addi r1 (.ofNat H_SHA_DESCS.toNat), movi r2 1, mov r3 r9, addi r3 1536,
       .callSyscall SYS_SOL_SHA256, shift r8 2],
     reject (ci' .ne r0 0) 100]
   .all [
@@ -55,7 +55,7 @@ def appendPairFn : Code :=
     reject (ci' .ne r0 0) 100,
     .ops [.lddw r0 (SPLIFF_TREE_CAPACITY-2).toUInt64], reject (cr .gt r8 r0) 106,
     .ops [.stImm .b1 r9 1280 (.ofNat TAG_MERKLE_NODE.toNat),
-      mov r0 r9, addi r0 1280, st64 r9 r0 144, .stImm .b8 r9 152 129],
+      mov r0 r9, addi r0 1280, st64 r9 r0 H_SHA_DESCS.toInt16, .stImm .b8 r9 (H_SHA_DESCS+8).toInt16 129],
     .all ((List.range SPLIFF_TREE_DEPTH).map level),
     copy r6 r9 V_OFF_MERKLE_ROOT 1536 4,
     .ops [ld64 r3 r6 (i16 V_OFF_LEAF_COUNT), addi r3 2, st64 r6 r3 (i16 V_OFF_LEAF_COUNT),
@@ -108,7 +108,7 @@ private def chunk := ptr 20480
 private def low := ptr 2048
 private def high := ptr 3584
 private def top := ptr 5120
-private def expanded := ptr 13312
+private def expanded := ptr H_VERIFIER_HIGH
 private def virtualBase := 9216
 def rowsPerPart := 4096
 def stage2Parts := (SPLIFF_KAPPA+1)/2
@@ -116,11 +116,11 @@ def stage2Parts := (SPLIFF_KAPPA+1)/2
 theorem crank_bounds :
     rowsPerPart * 8 = SPLIFF_M ∧ 1 + 2*(stage2Parts-1) = SPLIFF_KAPPA ∧
     32 + 15*24 = 392 ∧ 392 + 24 + SPLIFF_OUTER_ROUNDS*24 ≤ WORKSPACE_LEN ∧
-    13312 + 128*48 ≤ 20480 ∧ 20480 + 257*24 ≤ HEAP_SIZE ∧
+    H_VERIFIER_HIGH + 128*48 ≤ 20480 ∧ 20480 + 257*24 ≤ HEAP_SIZE ∧
     2048 + (64+64+8)*24 ≤ virtualBase ∧ H_TMP_HASH1.toNat + 32 ≤ virtualBase ∧
     virtualBase + 128*24 ≤ H_ACCT_PTRS.toNat ∧
-    13312 + 2*SPLIFF_NSIS*4 ≤ HEAP_SIZE ∧
-    13312 + (SPLIFF_LEAF_RINGS+1)*1024 = 30720 ∧ 30720 + 2048 ≤ HEAP_SIZE ∧
+    H_VERIFIER_HIGH + 2*SPLIFF_NSIS*4 ≤ HEAP_SIZE ∧
+    H_VERIFIER_HIGH + (SPLIFF_LEAF_RINGS+1)*1024 = H_TRANSFORM_WINDOW ∧ H_TRANSFORM_WINDOW + 2048 ≤ HEAP_SIZE ∧
     SPLIFF_NSIS*4 = 7168 ∧ V_FRONTIER + 128*SPLIFF_TREE_DEPTH < 32768 ∧
     SPLIFF_LEAF_SCALARS*SPLIFF_RESP_LINF_MAX^2 < 2^64 ∧
     2*(2^31-1)*(2^30-1) < 2^62 ∧
@@ -263,7 +263,7 @@ private def checkOuter (s p : Expr) : Stm :=
     .callFn fpIndex (ptr 1440) beta (pos+48) (pos+24),
     .callFn fpIndex out beta (ptr 1440) pos]
   .all [
-    .callFn canonIndex (p+num Spliff.Wire.u3) (num (SPLIFF_NSIS/8)) (ptr 13312) 0,
+    .callFn canonIndex (p+num Spliff.Wire.u3) (num (SPLIFF_NSIS/8)) (ptr H_VERIFIER_HIGH) 0,
     digest TAG_FS_U3 [(s,288),(p,Spliff.Wire.outer)] fs,
     .all ((List.range 3).map fun k => save (1280+8*k)
       (.bin .mod (.bin .and (rd fs (8*k)) (num P61)) (num P61))),
@@ -286,8 +286,8 @@ private def clearDigest : Stm :=
   .all ((List.range 4).map fun i => .store .b8 work (8*i).toUInt16 0)
 
 private def absorbRows (rows : Expr) (n : Nat) : Stm :=
-  .all [descriptor 144 0 work 32, descriptor 144 1 rows (num n),
-    .sha256 144 2 (ptr 1536), copy32 work (ptr 1536)]
+  .all [descriptor H_SHA_DESCS.toNat 0 work 32, descriptor H_SHA_DESCS.toNat 1 rows (num n),
+    .sha256 H_SHA_DESCS 2 (ptr 1536), copy32 work (ptr 1536)]
 
 private def alpha : Stm :=
   let n := tmp 928
@@ -346,24 +346,26 @@ private def chooseCone (s : Expr) : Stm :=
   .ite (test .eq (.loadHeap .b8 H_NUM_ACCTS) 4) pinned
     (.ite (test .eq (orWords (acctKeyAddr 4)) 0) (.all [count 5,pinned]) custom)
 
-private def initReceipt : Stm :=
+private def initReceipt : FrameM Stm :=
   let freshReceipt := fresh 3 RECEIPT_LEN
   .ite (test .eq (.loadHeap .b8 H_NUM_ACCTS) 4) freshReceipt
     (.ite (test .eq (.loadHeap .b8 H_NUM_ACCTS) 6)
-      (.all [receiptPda 3 0 1, createPda 3 5 RECEIPT_LEN])
+      (receiptPda 3 0 1 5)
       (.ite (test .eq (orWords (acctKeyAddr 4)) 0)
-        (.all [receiptPda 3 0 1, createPda 3 4 RECEIPT_LEN]) freshReceipt))
+        (receiptPda 3 0 1 4) freshReceipt))
 
-def beginStage1 : Stm :=
+def beginStage1Frame : FrameM Stm := do
+  let create ← initReceipt
+  let rc := writable "receipt" 3
   let p := proof 1
   let s := ixPtr 1
-  .all [
+  return .all [
     requireCountGe 4, check .le (.loadHeap .b8 H_NUM_ACCTS) 6, size (1+SPLIFF_STATEMENT_BYTES), ownedPage, sealedPage 1 3 proofLen,
     sealedPage 2 2 coneBytes.size, chooseCone s,
     stmtCheck s, check .eq (rd p) (.lit SPLIFF_PROOF_MAGIC_U32.toUInt64) 202,
-    .callFn canonIndex (p+num Spliff.Wire.u1) (num (2*SPLIFF_NSIS/8)) (ptr 13312) 0,
-    digest TAG_FS_U1 [(s,288),(p,Spliff.Wire.u2)] (ptr 576),
-    digest TAG_FS_U2 [(ptr 576,32),(p+num Spliff.Wire.u2,Spliff.Wire.rootBytes)] fs,
+    .callFn canonIndex (p+num Spliff.Wire.u1) (num (2*SPLIFF_NSIS/8)) (ptr H_VERIFIER_HIGH) 0,
+    digest TAG_FS_U1 [(s,288),(p,Spliff.Wire.u2)] (ptr H_VERIFIER_LOW),
+    digest TAG_FS_U2 [(ptr H_VERIFIER_LOW,32),(p+num Spliff.Wire.u2,Spliff.Wire.rootBytes)] fs,
     alpha, save 640 0, save 648 0, save 656 0, save 744 (p+num Spliff.Wire.rounds), save 752 rounds,
     .whileLoop roundStep (test .lt roundPtr (p+num Spliff.Wire.terminal)),
     fpCheck (p+num Spliff.Wire.terminal), fpCheck (p+num (Spliff.Wire.terminal+24)), fpCheck (p+num Spliff.Wire.mask),
@@ -373,16 +375,18 @@ def beginStage1 : Stm :=
     .all ((List.range 3).map fun k => .store .b8 gamma (8*k).toUInt16
       (.bin .mod (.bin .and (rd (ptr 768) (8*k)) (num P61)) (num P61))),
     checkOuter s p, clearDigest,
-    initReceipt,
+    create,
     -- RC_LINEAR is overwritten with the adjoint hash only at Stage 2.
-    copy32 (acctDataAddr 3 RC_LINEAR) (acctDataAddr 2 PAGE_HASH),
-    put 3 0 (.lit MAGIC_RECEIPT), put 3 RC_STATUS 0, put 3 RC_CURSOR (num SPLIFF_M),
-    copy32 (acctDataAddr 3 RC_SCRATCH) (acctKeyAddr 1),
-    copy32 (acctDataAddr 3 RC_PROOF_HASH) (acctDataAddr 1 PAGE_HASH),
-    sha256Single s 288 (acctDataAddr 3 RC_DIGEST),
-    .memcpyWords (acctDataAddr 3 RC_STATEMENT) s 36,
-    copy32 (acctDataAddr 3 RC_TRANSCRIPT) fs, .memcpyWords (acctDataAddr 3 RC_CLAIM) claim 3,
-    put 1 PAGE_SEALED 2]
+    rc.copy RC_LINEAR (acctDataAddr 2 PAGE_HASH),
+    rc.put 0 (.lit MAGIC_RECEIPT), rc.put RC_STATUS 0, rc.put RC_CURSOR (num SPLIFF_M),
+    rc.copy RC_SCRATCH (acctKeyAddr 1),
+    rc.copy RC_PROOF_HASH (acctDataAddr 1 PAGE_HASH),
+    sha256Single s 288 (rc.data RC_DIGEST),
+    rc.copyWords RC_STATEMENT s 36,
+    rc.copy RC_TRANSCRIPT fs, rc.copyWords RC_CLAIM claim 3,
+    pageRw.put PAGE_SEALED 2]
+
+def beginStage1 := runFrame beginStage1Frame
 
 
 /-- Partial DIT in Y = X^32, with natural odd-power slot order. -/
@@ -447,15 +451,15 @@ def macFn : Code :=
       st64 fp r5 (-24), mov r9 r4, addi r9 1024],
     .loop (.all [
       .ops [st64 fp r2 (-32), st64 fp r4 (-40), ld64 r2 fp (-16), ld64 r3 fp (-24),
-        .lddw r1 (VADDR_HEAP+30720)],
+        .lddw r1 (VADDR_HEAP+H_TRANSFORM_WINDOW.toUInt64)],
       .call expandIndex,
       .ops [ld64 r4 fp (-40), ld64 r2 fp (-32), ld64 r3 fp (-24),
-        ld64 r1 fp (-16), addi r1 1024, st64 fp r1 (-16), .lddw r1 (VADDR_HEAP+30720)],
+        ld64 r1 fp (-16), addi r1 1024, st64 fp r1 (-16), .lddw r1 (VADDR_HEAP+H_TRANSFORM_WINDOW.toUInt64)],
       .unless (ci' .ne r3 1) (.ops [ld64 r2 fp (-8)]),
       .loop (.ops ((List.replicate 8 group).flatten ++ [addi r1 128, addi r2 128])) (cr .lt r4 r9),
       .ops [addi r4 (-1024), ld64 r5 fp (-24), addi r5 (-1), st64 fp r5 (-24)]]) (ci' .ne r5 0), ok]
 
-private def transformed := ptr 13312
+private def transformed := ptr H_VERIFIER_HIGH
 private def leaf := ptr 8192
 private def roots := ptr 8192
 private def recovered := ptr 2048
@@ -469,8 +473,8 @@ private def challenge (col : Nat) : Stm :=
   .all [save 1056 0, save 1064 0, save 1048 (num col),
     .whileLoop (.all [
       check .lt (tmp 1056) 16 202,
-      descriptor 144 0 (ptr 576) 32, descriptor 144 1 (ptr 1048) 1, descriptor 144 2 (ptr 1056) 4,
-      .sha256 144 3 (ptr 1120), save 1056 (tmp 1056+1), save 1072 0,
+      descriptor H_SHA_DESCS.toNat 0 (ptr H_VERIFIER_LOW) 32, descriptor H_SHA_DESCS.toNat 1 (ptr 1048) 1, descriptor H_SHA_DESCS.toNat 2 (ptr 1056) 4,
+      .sha256 H_SHA_DESCS 3 (ptr 1120), save 1056 (tmp 1056+1), save 1072 0,
       .whileLoop (.all [save 1080 (buf + rd (ptr 1120+j) 0 .b1 * 4),
         .ite (test .lt n (num SPLIFF_CHAL_WEIGHT))
           (.ite (test .eq (rd a 0 .b4) 0)
@@ -503,36 +507,39 @@ private def bridge : Stm :=
     digest TAG_FS_CASCADE [(s,288),(p,Spliff.Wire.leaf0)] h,
     .all ((List.range SPLIFF_SLOT_COUNT).map col)]
 
+private def receipt := typedAcctRw "receipt" 3 RECEIPT_LEN MAGIC_RECEIPT
+
 def continuation : Stm := .all [
   ownedPage, check .eq (acctDataLen 1) (num scratchLen), check .eq (get 1 PAGE_SEALED) 2 200,
-  check .eq (get 1 PAGE_KIND) 3, requireWritable 3, typed 3 RECEIPT_LEN MAGIC_RECEIPT,
-  equal (acctDataAddr 3 RC_SCRATCH) (acctKeyAddr 1),
-  equal (acctDataAddr 3 RC_PROOF_HASH) (acctDataAddr 1 PAGE_HASH)]
+  check .eq (get 1 PAGE_KIND) 3, receipt.guard,
+  equal (receipt.data RC_SCRATCH) (acctKeyAddr 1),
+  equal (receipt.data RC_PROOF_HASH) (acctDataAddr 1 PAGE_HASH)]
 
 def resumeStage1 : Stm :=
-  let cursor := get 3 RC_CURSOR
-  .all [count 4, size 1, continuation, check .eq (get 3 RC_STATUS) 0 207,
-    sealedPage 2 2 coneBytes.size, equal (acctDataAddr 2 PAGE_HASH) (acctDataAddr 3 RC_LINEAR) 203,
+  let cursor := receipt.get RC_CURSOR
+  .all [count 4, size 1, continuation, check .eq (receipt.get RC_STATUS) 0 207,
+    sealedPage 2 2 coneBytes.size, equal (acctDataAddr 2 PAGE_HASH) (receipt.data RC_LINEAR) 203,
     check .le cursor (num SPLIFF_M), check .ge cursor (num rowsPerPart),
     .store .b8 low 0 1, .store .b8 top 0 1, weights 0 6 low, weights 12 3 top,
     .memcpyWords high (top + .bin .rsh (cursor-1) 12 * 24) 3,
     weights 6 6 high, expandWeights,
     .callFn adjointIndex (chunk+24) expanded (proof 2) cursor, foldVirtual, absorbRows chunk 6168,
-    put 3 RC_CURSOR (cursor - num rowsPerPart),
-    .ite (test .eq cursor 0) (put 3 RC_STATUS 1) .nop]
+    receipt.put RC_CURSOR (cursor - num rowsPerPart),
+    .ite (test .eq cursor 0) (receipt.put RC_STATUS 1) .nop]
 
-def verifyStage1Fn : Stm := .ite (test .eq ixLen 1) resumeStage1 beginStage1
+def verifyStage1Frame : FrameM Stm := .ite (test .eq ixLen 1) resumeStage1 beginStage1Frame
+def verifyStage1Fn := runFrame verifyStage1Frame
 
 /-- Seal the operator digest before reusing the accumulator. Reconstruct all
     transient transforms on every transaction from the sealed proof. -/
 def verifyStage2Fn : Stm :=
   let p := proof 1
-  let s := acctDataAddr 3 RC_STATEMENT
+  let s := receipt.data RC_STATEMENT
   let i := tmp 1008
-  let cursor := get 3 RC_CURSOR
+  let cursor := receipt.get RC_CURSOR
   let seed := p+num Spliff.Wire.challenge
   let prep := Stm.all [
-    copy32 (ptr 576) seed, challenge 0,
+    copy32 (ptr H_VERIFIER_LOW) seed, challenge 0,
     save 1008 0, save 1016 0,
     .whileLoop (.all [
       .callFn normsIndex (ptr 6144) (p+num Spliff.Wire.response+i*704) (ptr 1016) 0,
@@ -543,18 +550,18 @@ def verifyStage2Fn : Stm :=
     .callFn canonIndex (p+num Spliff.Wire.leaf0+cursor*992) 32 leaf 0,
     .callFn macIndex transformed (proof 2 + num (SPLIFF_BLK_RINGS*SPLIFF_NSIS*4) + cursor*16384)
       leaf dst,
-    put 3 RC_CURSOR (cursor+1)]
+    receipt.put RC_CURSOR (cursor+1)]
   .all [
-    count 4, size 1, continuation, check .eq (get 3 RC_STATUS) 1 207,
+    count 4, size 1, continuation, check .eq (receipt.get RC_STATUS) 1 207,
     sealedPage 2 1 vkLen, equal (acctDataAddr 2 PAGE_HASH) (num vkOffset) 203,
-    sha256Single s 288 (ptr 640), equal (ptr 640) (acctDataAddr 3 RC_DIGEST) 202,
+    sha256Single s 288 (ptr 640), equal (ptr 640) (receipt.data RC_DIGEST) 202,
     check .lt cursor (num (SPLIFF_KAPPA-1)) 207,
     prep, .ite (test .eq cursor 0)
-      (.all [copy32 (acctDataAddr 3 RC_LINEAR) work, clearDigest,
+      (.all [receipt.copy RC_LINEAR work, clearDigest,
         row recovered, absorbRows recovered 1024])
       (.all [row recovered, row (recovered+1024), absorbRows recovered 2048]),
     .ite (test .eq cursor (num SPLIFF_KAPPA)) (.all [
-      bridge, digest TAG_FS_GAUSS [(s,288),(p,Spliff.Wire.challenge),(work,32),(ringMask,1024)] (ptr 576),
-      equal (ptr 576) seed 202, put 3 RC_STATUS 2]) .nop]
+      bridge, digest TAG_FS_GAUSS [(s,288),(p,Spliff.Wire.challenge),(work,32),(ringMask,1024)] (ptr H_VERIFIER_LOW),
+      equal (ptr H_VERIFIER_LOW) seed 202, receipt.put RC_STATUS 2]) .nop]
 
 end Smashies.SpliffVerifierAsm

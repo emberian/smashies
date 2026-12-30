@@ -2,6 +2,7 @@
 import Smashies.System.ProgramProofs
 import Smashies.Spliff.SpliffProofs
 import Smashies.System.ProtocolProgress
+import Smashies.Lang.Registry
 
 /-! Permissionless epoch-tree rollover and immutable historical Merkle root anchors.
 `V_OFF_LEAF_COUNT` bit-packs `(epochIdx <<< 34) ||| activeLeafCount` inside the
@@ -18,13 +19,10 @@ open Smashies.Spliff Smashies.ProgramProofs
 
 def MAX_EPOCH_IDX : Nat := 1073741823
 
-def parameters : List (String × Nat) := [
-  ("IX_ROLLOVER_TREE", IX_ROLLOVER_TREE),
-  ("MAGIC_EPOCH_ROOT", MAGIC_EPOCH_ROOT.toNat),
-  ("E_VAULT", E_VAULT),
-  ("E_EPOCH", E_EPOCH),
-  ("E_ROOT", E_ROOT),
-  ("EPOCH_ROOT_LEN", EPOCH_ROOT_LEN)]
+/-- Check the values actually exported to the harness. -/
+def parameters : List (String × Nat) :=
+  ["IX_ROLLOVER_TREE", "MAGIC_EPOCH_ROOT", "E_VAULT", "E_EPOCH", "E_ROOT", "EPOCH_ROOT_LEN"].filterMap
+    fun key => (Lang.Registry.rustEntries.find? (·.name == key)).map fun e => (e.name, e.value)
 
 theorem epoch_parameters_exact :
     parameters = [
@@ -763,19 +761,17 @@ private theorem sample_sealed_epoch_zero (root : ByteArray) (hr : root.size = 32
     simp [mkSealedWorld]
   have hb (j : Nat) (hj : j < 48) : (samplePre ++ root).get! j = samplePre.get! j :=
     getBang_append_left samplePre root j (by rw [hpreSz]; exact hj)
-  have hword0 : readU64LE (samplePre ++ root) 0 = readU64LE samplePre 0 := by
-    simp only [readU64LE, readU32LE, hb 0 (by decide), hb 1 (by decide),
-      hb 2 (by decide), hb 3 (by decide), hb 4 (by decide), hb 5 (by decide),
-      hb 6 (by decide), hb 7 (by decide)]
-  have hword40 : readU64LE (samplePre ++ root) E_EPOCH = readU64LE samplePre E_EPOCH := by
-    simp only [E_EPOCH, readU64LE, readU32LE, hb 40 (by decide), hb 41 (by decide),
-      hb 42 (by decide), hb 43 (by decide), hb 44 (by decide), hb 45 (by decide),
-      hb 46 (by decide), hb 47 (by decide)]
+  have hword (j : Nat) (hj : j + 8 ≤ 48) :
+      readU64LE (samplePre ++ root) j = readU64LE samplePre j := by
+    simp (disch := omega) only [readU64LE, readU32LE, hb]
+  obtain ⟨_, _, hv, he, hroot, _⟩ := epoch_root_layout_exact
+  have rootOff : E_ROOT = 48 := by rw [← hroot, ← he, hv]
   refine ⟨?_, by rw [hrec, hsz], ?_, ?_, ?_⟩
-  · rw [hrec, tag_word (by rw [hsz]; decide), hword0]
+  · rw [hrec, tag_word (by rw [hsz]; decide), hword 0 (by decide)]
     decide +kernel
   · rw [hrec]
-    unfold sliceBytes E_VAULT
+    unfold sliceBytes
+    rw [hv]
     have hvPre : samplePre.extract 8 40 = sampleVault := by decide +kernel
     rw [← hvPre]
     apply ByteArray.ext_getElem
@@ -784,10 +780,11 @@ private theorem sample_sealed_epoch_zero (root : ByteArray) (hr : root.size = 32
     · intro i hi₁ hi₂
       rw [ByteArray.getElem_extract, ByteArray.getElem_extract,
         ByteArray.getElem_append_left (by rw [hpreSz]; rw [ByteArray.size_extract] at hi₂; omega)]
-  · rw [hrec, hword40]
+  · rw [hrec, hword E_EPOCH (by decide)]
     decide +kernel
   · rw [hrec]
-    unfold sliceBytes E_ROOT
+    unfold sliceBytes
+    rw [rootOff]
     apply ByteArray.ext_getElem
     · rw [ByteArray.size_extract, ByteArray.size_append, hpreSz, hr]
       omega

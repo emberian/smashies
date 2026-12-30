@@ -64,7 +64,7 @@ node web/test/verify_playwright.mjs
 (cd ios && swift test -c release)
 ```
 
-Try the [CLI rehearsal](docs/guide/KEEPER_AND_VENUES.md#local-cli-rehearsal), inspect the [static browser](web/README.md) or [compare ELF bytes](docs/guide/WIRE_SPEC.md#reproduce-and-compare). The local `smashies.so` is 783,056 bytes with SHA-256 `4c571471e280ad8f42e8062a03ca8b7ca267717b9dff935f0b18e91388d84ef4`. The [Limit fixture](docs/guide/WIRE_SPEC.md#reproduce-and-compare) has proof SHA-256 `32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246`. These identify the local build and test vector. No Mainnet deployment is asserted.
+Try the [CLI rehearsal](docs/guide/KEEPER_AND_VENUES.md#local-cli-rehearsal), inspect the [static browser](web/README.md) or [compare ELF bytes](docs/guide/WIRE_SPEC.md#reproduce-and-compare). The local `smashies.so` is 783,056 bytes with SHA-256 `027b191ccca0ba10382c00179e6386b738e4f1a10574e8f22efa3a7fa2b842a8`. The [Limit fixture](docs/guide/WIRE_SPEC.md#reproduce-and-compare) has proof SHA-256 `32ea7081a978e3e5765c19503ba46913c48cc1c35ffb7452a54d95c0dbc10246`. These identify the local build and test vector. No Mainnet deployment is asserted.
 
 Build the [paper](docs/paper/smashies.tex) from the repository root. Keep the PDF and auxiliary files in the ignored output directory.
 

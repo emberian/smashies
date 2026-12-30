@@ -110,8 +110,10 @@ public struct ConeEvaluator: Sendable {
         try requireProof(scheduled <= C.spliffK, "compression schedule")
         let one = UInt128.max >> (UInt128.bitWidth - active)
         put(29840, 8, UInt128(s.regime), one)
+        // The base table fills every column without a dedicated override.
+        let overrides = (UInt128(1) << schedule.tables.count) - 2
         for (i, table) in schedule.tables.enumerated() {
-            let mask = i == 0 ? one & ~6 : (1 << i)
+            let mask = i == 0 ? one & ~overrides : (1 << i)
             for j in 0..<32 { put(29848 + 8 * j, 8, UInt128(table[j]), mask) }
         }
         for (i, (x, y)) in schedule.sums.enumerated() {

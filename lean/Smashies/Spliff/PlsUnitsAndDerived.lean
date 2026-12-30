@@ -74,7 +74,7 @@ theorem zero_rug_order_fill_guarantees (s : SpliffStatement) (w : Witness)
     (if s.asset = 0 then Policy.slippage s.priceE6 (w.sold*w.scaleA) (w.received*w.scaleB) w.terms.slipBps = true
      else w.sold * w.scaleB * 1000000 * (10000 - w.terms.slipBps) ≤ w.received * w.scaleA * s.priceE6 * 10000) := by
   have h := (Bool.and_eq_true _ _ |>.mp ok).2
-  simp only [Witness.predicate, act, ACT_FILL_ORDER, Bool.and_eq_true, beq_iff_eq,
+  simp +ground only [Witness.predicate, act, ACT_FILL_ORDER, Bool.and_eq_true, beq_iff_eq,
     decide_eq_true_eq] at h
   obtain ⟨⟨⟨⟨⟨⟨⟨_, pk⟩, asset⟩, value⟩, _⟩, _⟩, terms⟩, _⟩ := h.1
   refine ⟨pk, asset, value, ?_⟩

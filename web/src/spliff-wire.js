@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import * as C from './constants.js';
-import {isPerp,checkPerp,checkProp} from './markets.js';
+import {ACTION_SPECS,getActionSpec,validStatementFlags} from './action-specs.js';
+import {checkPerp,checkProp} from './markets.js';
 import {check,concat,le,hex,unhex,random,sha,utf8} from './bytes.js';
 
 export const asKey=k=>{
@@ -47,16 +48,10 @@ export function decodeStatement(bytes) {
   const s={action:bytes[C.S_ACTION],asset:bytes[C.S_ASSET],branch:bytes[C.S_BRANCH]};
   for (const [i,k] of fields.entries()) s[k]=bytes.slice(C.S_DOMAIN+32*i,C.S_DOMAIN+32*(i+1));
   for (const [i,k] of values.entries()) s[k]=view.getBigUint64(C.S_IN+8*i,true);
-  check(s.action>=C.ACT_SHIELD_DEPOSIT && s.action<=C.ACT_CROSS_MINI_PROP && s.asset<C.NUM_SHIELDED_ASSETS);
-  check(s.branch===0 || (s.action===C.ACT_CROSS_MINI_PROP && s.branch===128) || (s.action===C.ACT_FILL_ORDER && [1,128].includes(s.branch)) ||
-    (s.branch===1 && [C.ACT_PERP_SETTLE,C.ACT_PROP_AMM].includes(s.action)));
-  check((s.amountIn>0n)===(s.action===C.ACT_SHIELD_DEPOSIT) &&
-    (s.amountOut>0n)===(s.action===C.ACT_SHIELD_WITHDRAW) &&
-    !s.remaining && !s.nextSlot,'Unexpected public amount or schedule');
+  check(s.asset<C.NUM_SHIELDED_ASSETS && validStatementFlags(s) && !s.remaining && !s.nextSlot,
+    'Invalid statement flags or public schedule');
   check([s.domain,s.nf0,s.nf1,s.cm0,s.cm1].every(x=>x.some(Boolean)) &&
     hex(s.nf0)!==hex(s.nf1) && hex(s.cm0)!==hex(s.cm1),'Invalid commitments or nullifiers');
-  if ([C.ACT_FILL_ORDER,C.ACT_CROSS_PAIR,C.ACT_CROSS_MINI_PROP].includes(s.action)) check(s.priceE6>0n);
-  if (s.action>=C.ACT_CREATE_ORDER && s.action<=C.ACT_CROSS_PAIR) check(s.terms.some(Boolean));
   return s;
 }
 
@@ -153,7 +148,7 @@ export const ownerPk=(sk,c)=>c?sha([C.TAG_COVENANT],asKey(sk),covenantCommit(c))
 export function permits(c,s,value) {
   encodeCovenant(c);
   const i=regimeIndex(s);
-  return s.action>=1 && s.action<=C.ACT_CROSS_MINI_PROP && !!(c.mask & (1n<<BigInt(s.action))) &&
+  return !!getActionSpec(s.action) && !!(c.mask & (1n<<BigInt(s.action))) &&
     unsigned(value)<=c.cap && s.slot>=c.minSlot && s.slot<=c.maxSlot &&
     s.confE6*10000n<=s.priceE6*c.conf && !!(c.lut[i>>>3]&(1<<(i&7)));
 }
@@ -194,7 +189,7 @@ export function checkOrder(p,obs,received,branch=0,remaining=p.locked,nextSlot=0
   const [lo,hi,table]=branch ? [p.altLower,p.altUpper,p.alternative] : [p.lower,p.upper,p.allow];
   check(price>=lo && price<=hi,'Price outside the selected band');
   check((unhex(table)[index>>>3]>>(index&7))&1,'The selected cell blocks this fill');
-  if (asset===1 && obs.action!==C.ACT_CROSS_MINI_PROP) {
+  if (asset===1 && getActionSpec(obs.action)?.kind!=='crossMiniProp') {
     check(remaining===p.locked && received>=p.minOut &&
       remaining*scaleB*1000000n*(10000n-p.slipBps)<=received*scaleA*price*10000n,'Reverse fill outside limits');
     return {index,sold:remaining,remaining:0n,nextSlot:0n};
@@ -221,10 +216,12 @@ export function encodeWitness(w) {
 }
 export const spendBytes=73+32+4+C.SPLIFF_TREE_DEPTH*128;
 export const witnessPrefixBytes=64+2*spendBytes+2*73+185+32+3*8;
+const witnessLayouts=new Map(ACTION_SPECS.flatMap(m=>
+  m.contexts.map(n=>[witnessPrefixBytes+n+m.tailBytes,m])));
 export function decodeWitness(bytes) {
-  const sizes=[0,32,72,80,104,112,128,176+16,184+16,160+256,272+256,96+368,208+368].map(n=>witnessPrefixBytes+n);
-  const base=sizes.includes(bytes.length)?bytes.length:bytes.length-196;
-  check(bytes instanceof Uint8Array && sizes.includes(base),'Invalid witness length');
+  const base=witnessLayouts.has(bytes.length)?bytes.length:bytes.length-196;
+  const layout=witnessLayouts.get(base);
+  check(bytes instanceof Uint8Array && layout,'Invalid witness length');
   const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.length);
   let pos=0;
   const take=n=>bytes.subarray(pos,(pos+=n));
@@ -237,10 +234,9 @@ export function decodeWitness(bytes) {
   for (const k of policyFields) terms[k]=word();
   for (const key of ['inbox','allow','alternative']) terms[key]=hex(take(32));
   const opening=take(32),sold=word(),received=word(),earliest=word();
-  const extra=base-pos,fill=extra===176+16 || extra===184+16;
-  const tailSize=extra===160+256 || extra===272+256?256:extra===96+368 || extra===208+368?368:0;
-  const context=take(fill?extra-16:extra-tailSize);
-  const reserves=fill?[word(),word()]:undefined,tail=take(tailSize);
+  const fill=layout.kind==='fillOrder';
+  const context=take(base-pos-layout.tailBytes);
+  const reserves=fill?[word(),word()]:undefined,tail=take(fill?0:layout.tailBytes);
   let covenants;
   if (base!==bytes.length) {
     check(hex(take(4))===hex(covMagic),'Invalid covenant marker');
@@ -268,19 +264,18 @@ export function spendNodes(d,spend) {
 export function checkWitness(s,w) {
   const d=sha(w.pool);
   const same=(x,y)=>check(hex(x)===hex(y),'Opening mismatch');
-  const expectedCtx=[0,32,0,32,32,176,80,112,104,104,104,96,208,208,208,160,272][s.action];
-  const cross=s.action===C.ACT_CROSS_MINI_PROP;
-  const external=s.action===C.ACT_FILL_ORDER && w.context.length===184;
-  const delegated=s.action===C.ACT_CANCEL_ORDER && w.context.length===112;
-  check(w.context.length===expectedCtx || external || delegated ||
-    (s.action===C.ACT_CREATE_ORDER && w.context.length===128) ||
-    (s.action===C.ACT_SHIELD_WITHDRAW && w.context.length===72),'Invalid domain context');
-  check((s.action===C.ACT_FILL_ORDER)===!!w.reserves,'Missing or unexpected pool opening');
-  check((w.tail?.length??0)===(isPerp(s.action)?368:cross || s.action===C.ACT_PROP_AMM?256:0),'Wrong private tail');
-  check(isPerp(s.action) || [w.left.note,w.right.note,w.out0,w.out1].every(n=>n.asset!==C.ASSET_PERP_POS),
+  const spec=getActionSpec(s.action);
+  check(spec?.contexts.includes(w.context.length),'Invalid domain context');
+  const {kind}=spec,perp=spec.venue==='perpMarket',cross=kind==='crossMiniProp';
+  const fill=kind==='fillOrder',escrow=spec.venue==='miniOrder' && kind!=='createOrder';
+  const external=fill && w.context.length===spec.contexts[1];
+  const delegated=kind==='cancelOrder' && w.context.length===spec.contexts[1];
+  check(fill===!!w.reserves && (!fill || w.reserves.length*8===spec.tailBytes),'Missing or unexpected pool opening');
+  check((w.tail?.length??0)===(fill?0:spec.tailBytes),'Wrong private tail');
+  check(perp || [w.left.note,w.right.note,w.out0,w.out1].every(n=>n.asset!==C.ASSET_PERP_POS),
     'Positions require a lease transition');
   same(s.domain,sha(w.pool,w.context));
-  if ([C.ACT_FILL_ORDER,C.ACT_CANCEL_ORDER,C.ACT_CROSS_PAIR].includes(s.action))
+  if (escrow)
     same(w.context.subarray(32,64),noteCommit(d,w.left.note));
   for (const [spend,nf,c] of [[w.left,s.nf0,w.covenants?.[0]],[w.right,s.nf1,w.covenants?.[1]]]) {
     const {sk,note,idx}=spend;
@@ -301,32 +296,32 @@ export function checkWitness(s,w) {
     if (s.branch===128) same(w.out1.pk,w.left.note.pk);
     checkProp({...s,branch:1},{...w,context:w.context.subarray(112)},regimeIndex(s));
   }
-  if (cross || [C.ACT_FILL_ORDER,C.ACT_CROSS_PAIR,C.ACT_CANCEL_ORDER].includes(s.action)) {
+  if (cross || escrow) {
     const ctx=new DataView(w.context.buffer,w.context.byteOffset+(cross?32:0));
     const generation=ctx.getBigUint64(64,true),last=ctx.getBigUint64(72,true);
     if (t.kind===2) check(generation*t.slice+before===t.locked &&
       (generation===0n ? last===0n : last+t.interval<=w.earliest),'Invalid DCA generation');
     else check(before===t.locked && !generation);
   }
-  if (s.action===C.ACT_CROSS_PAIR) same(w.context.subarray(80,112),sha(lotMessage(s,w)));
-  if (isPerp(s.action)) {checkPerp(s,w,noteCommit(d,w.left.note));return true;}
-  if (s.action===C.ACT_PROP_AMM) {checkProp(s,w,regimeIndex(s));return true;}
-  const venue=!cross && s.action>=C.ACT_AMM_SWAP ? venueState(s,w) : null;
+  if (kind==='crossPair') same(w.context.subarray(80,112),sha(lotMessage(s,w)));
+  if (perp) {checkPerp(s,w,noteCommit(d,w.left.note));return true;}
+  if (kind==='propAmm') {checkProp(s,w,regimeIndex(s));return true;}
+  const venue=spec.venue==='ammPartition' ? venueState(s,w) : null;
   const flow=(asset,value)=>({asset,value});
   const conserve=(credits=[],debits=[])=>check(balanced([...inputs,...credits],[...outputs,...debits]),'Unbalanced notes');
-  if (s.action>=C.ACT_CREATE_ORDER && s.action<=C.ACT_CROSS_PAIR) same(policyCommit(t,w.opening),s.terms);
-  switch (s.action) {
-    case C.ACT_SHIELD_DEPOSIT:
+  if (spec.requiresPolicyCommit) same(policyCommit(t,w.opening),s.terms);
+  switch (kind) {
+    case 'deposit':
       check(a<=1 && inputs.every(n=>!n.value)); conserve([flow(a,s.amountIn)]); break;
-    case C.ACT_SHIELD_TRANSFER:
+    case 'transfer':
       check(inputs.some(n=>n.value)); conserve(); break;
-    case C.ACT_SHIELD_WITHDRAW:
+    case 'withdraw':
       check(a<=1); conserve([],[flow(a,s.amountOut)]); break;
-    case C.ACT_CREATE_ORDER:
+    case 'createOrder':
       check(w.out1.asset===a && w.out1.value===t.locked); conserve(); break;
-    case C.ACT_CROSS_MINI_PROP:
-    case C.ACT_FILL_ORDER:
-    case C.ACT_CROSS_PAIR: {
+    case 'crossMiniProp':
+    case 'fillOrder':
+    case 'crossPair': {
       check(primary && a<=1 && hex(w.out0.pk)===t.inbox && w.out0.asset===1-a &&
         w.out0.value===w.received && w.out1.asset===a && w.out1.value+w.sold===before);
       if (external) {
@@ -340,25 +335,25 @@ export function checkWitness(s,w) {
       }
       const fill=checkOrder(t,s,w.received,s.branch%128,before,w.earliest,a,external?w.context[176]:0,external?w.context[177]:0);
       check(fill.sold===w.sold && (fill.remaining>0n)===(s.branch===128),'Invalid fill schedule');
-      if (s.action===C.ACT_FILL_ORDER && !external) venueState(s,w);
-      if (s.action===C.ACT_CROSS_PAIR) check(a===0 ? w.sold*s.priceE6===w.received*1000000n : w.sold*1000000n===w.received*s.priceE6);
+      if (kind==='fillOrder' && !external) venueState(s,w);
+      if (kind==='crossPair') check(a===0 ? w.sold*s.priceE6===w.received*1000000n : w.sold*1000000n===w.received*s.priceE6);
       conserve([flow(1-a,w.received)],[flow(a,w.sold)]);
       break;
     }
-    case C.ACT_CANCEL_ORDER:
+    case 'cancelOrder':
       check(primary && before>0n);
       if (delegated) check(w.out0.asset===a && hex(w.out0.pk)===t.inbox &&
         w.out0.value===before && !w.out1.value,'Invalid delegated refund');
       conserve(); break;
-    case C.ACT_AMM_SWAP:
+    case 'ammSwap':
       check((venue.fresh || primary) && a<=1 && w.sold>0n && w.received>0n);
       if (venue.fresh) conserve([],[flow(0,w.sold),flow(1,w.received)]);
       else conserve([flow(1-a,w.received)],[flow(a,w.sold)]);
       break;
-    case C.ACT_PARTITION_MINT:
+    case 'partitionMint':
       check(a===C.ASSET_MINT_A && w.sold>0n);
       conserve([flow(2,w.sold),flow(3,w.sold)],[flow(a,w.sold)]); break;
-    case C.ACT_PARTITION_REDEEM:
+    case 'partitionRedeem':
       check(w.sold>0n && a===C.ASSET_MINT_A && [2,3].includes(inputs[0].asset) &&
         new DataView(w.context.buffer,w.context.byteOffset).getBigUint64(96,true)===BigInt(inputs[0].asset));
       conserve([flow(a,w.sold)],[flow(inputs[0].asset,w.sold)]); break;
@@ -373,7 +368,8 @@ export function lotMessage(s,w) {
 }
 export const stateMessage=(vault,a,b)=>concat([C.TAG_AMM_STATE],u64(a),u64(b),asKey(vault));
 export function venueState(s,w) {
-  const fill=s.action===C.ACT_FILL_ORDER;
+  const {kind}=getActionSpec(s.action);
+  const fill=kind==='fillOrder';
   const [x,y]=fill ? w.reserves : [w.terms.lower,w.terms.upper];
   const ctx=fill ? w.context.subarray(80) : w.context;
   const old=ctx.subarray(32,64),successor=ctx.subarray(64,96),fresh=!old.some(Boolean);
@@ -382,20 +378,20 @@ export function venueState(s,w) {
     hex(old)!==hex(successor) && x>0n && y>0n &&
     w.sold>0n && w.received>0n,'Fill requires an existing funded AMM');
   let a=x,b=y;
-  if (fill || s.action===C.ACT_AMM_SWAP) {
+  if (fill || kind==='ammSwap') {
     if (fresh) {a=w.sold;b=w.received;}
     else if (s.asset===0) {a+=w.sold;b-=w.received;}
     else {a-=w.received;b+=w.sold;}
-  } else if (s.action===C.ACT_PARTITION_MINT) {a+=w.sold;b+=w.sold;}
+  } else if (kind==='partitionMint') {a+=w.sold;b+=w.sold;}
   else if (w.left.note.asset===2) a-=w.sold;
   else b-=w.sold;
   if (fill) check(a>0n && b>0n && a*b>=x*y,'Invalid funded fill reserves');
   const next=msg(a,b);
   check(s.asset<=1 && hex(sha(next))===hex(successor) &&
     (fresh ? x===0n && y===0n : hex(sha(msg(x,y)))===hex(old)),'Invalid reserve commitment');
-  if (s.action!==C.ACT_PARTITION_REDEEM) check(!ctx.subarray(96).some(Boolean));
-  if (s.action===C.ACT_PARTITION_MINT) check(x===y);
-  if (s.action===C.ACT_AMM_SWAP) {
+  if (kind!=='partitionRedeem') check(!ctx.subarray(96).some(Boolean));
+  if (kind==='partitionMint') check(x===y);
+  if (kind==='ammSwap') {
     if (fresh) check(s.asset===0 && w.left.note.asset===0 && w.right.note.asset===1 &&
       w.left.note.value===w.sold && w.right.note.value===w.received);
     else {

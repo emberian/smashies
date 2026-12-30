@@ -64,7 +64,7 @@ theorem transfer_balances (s : SpliffStatement) (w : Witness)
     Amounts.total asset [w.left.note,w.right.note] = Amounts.total asset [w.out0,w.out1] := by
   simp only [checkWitness, Bool.and_eq_true] at ok
   have hp := ok.2
-  simp only [Witness.predicate,act,ACT_SHIELD_TRANSFER,Bool.and_eq_true] at hp
+  simp +ground only [Witness.predicate,act,ACT_SHIELD_TRANSFER,Bool.and_eq_true] at hp
   exact Amounts.asset_conservation_sound hp.2 asset h
 
 /-- A malformed public statement or failed sumcheck cannot be rescued by
@@ -102,7 +102,7 @@ theorem fill_debit (s : SpliffStatement) (w : Witness)
      else b = y+w.sold ∧ a+w.received = x) := by
   simp only [checkWitness, Bool.and_eq_true] at ok
   have hp := ok.2
-  simp only [Witness.predicate,act,ACT_FILL_ORDER,Bool.and_eq_true] at hp
+  simp +ground only [Witness.predicate,act,ACT_FILL_ORDER,Bool.and_eq_true] at hp
   have hf := hp.2
   simp only [pool, Bool.false_eq_true, ite_false, Witness.fundedFill,Bool.and_eq_true,decide_eq_true_eq,beq_iff_eq] at hf
   obtain ⟨_,⟨⟨⟨⟨⟨h,hd⟩,_⟩,_⟩,hk⟩,ho⟩,hn⟩ := hf

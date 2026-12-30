@@ -162,6 +162,31 @@ final class SmashiesCoreMetalTests: XCTestCase {
 
     // MARK: - 3. SPLF Verifier & Metal blockCommit Cross-Check Against Lean CLI
 
+    @available(macOS 15, iOS 18, *)
+    func testCrossedOrderProofs() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func read(_ name: String) throws -> Data { try Data(contentsOf: dir.appendingPathComponent(name + ".bin")) }
+        let prover = SmashiesProver()
+        for (name, branch) in [("cross-mini-prop", UInt8(0)), ("cross-mini-prop-dca", UInt8(128))] {
+            try Self.runCLI(["fixture-spliff", dir.path, name])
+            let statement = try read("statement")
+            let witness = try read("witness")
+            let seed = try read("seed")
+            let decoded = try SpliffStatement.decode(statement)
+            XCTAssertEqual(decoded.action, SpliffConstants.actCrossMiniProp)
+            XCTAssertEqual(decoded.branch, branch)
+            let proof = try prover.proveWithSeed(statement: statement, witness: witness, seed: seed)
+            XCTAssertEqual(proof, try read("proof"))
+            XCTAssertTrue(SpliffVerifier.verify(statement: statement, proof: proof))
+            var invalid = statement
+            invalid[7] = 1
+            XCTAssertThrowsError(try SpliffStatement.decode(invalid))
+            invalid[7] = 128 - branch
+            XCTAssertThrowsError(try prover.proveWithSeed(statement: invalid, witness: witness, seed: seed))
+        }
+    }
+
     func testSpliffVerifierAndMetalBlockCommitMatchLean() throws {
         let tmpDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("smashies-ios-spliff-\(UUID().uuidString)")

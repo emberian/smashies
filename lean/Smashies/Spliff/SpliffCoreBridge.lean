@@ -424,7 +424,7 @@ theorem checked_action_of_columns (s : SpliffStatement) (sc : ScheduleSpec)
   obtain ⟨a,b,c,d,e,f,g,h,i,j,k,l,m,n⟩ := checks
   obtain ⟨dom,n0,n1,c0,c1⟩ := layout
   simp only [beq_iff_eq] at d
-  simp only [checkWitness, Bool.and_eq_true, beq_iff_eq]
+  simp only [checkWitness, Lang.privateTailBytes_eq, Bool.and_eq_true, beq_iff_eq]
   exact ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨a,b⟩,c⟩,d⟩,e⟩,f⟩,g⟩,(auth _ _ dom).symm⟩,h⟩,i⟩,
     j⟩,k⟩,l⟩,m⟩,auth _ _ n0⟩,auth _ _ n1⟩,auth _ _ c0⟩,auth _ _ c1⟩,n⟩
 

@@ -84,24 +84,15 @@ public struct SpliffStatement: Sendable, Equatable {
         let remaining = SmashiesCrypto.readLE64(bytes, at: 272)
         let nextSlot = SmashiesCrypto.readLE64(bytes, at: 280)
 
-        guard action >= SpliffConstants.actShieldDeposit && action <= SpliffConstants.actPropAmm else {
+        guard let spec = ActionSpec.forAction(action) else {
             throw SpliffVerifyError.invalidStatementField("action out of range")
         }
         guard asset < SpliffConstants.numShieldedAssets else {
             throw SpliffVerifyError.invalidStatementField("asset out of range")
         }
 
-        let validBranch = (branch == 0)
-            || (action == SpliffConstants.actFillOrder && (branch == 1 || branch == 128))
-            || (branch == 1 && (action == SpliffConstants.actPerpSettle || action == SpliffConstants.actPropAmm))
-        guard validBranch else {
-            throw SpliffVerifyError.invalidStatementField("invalid branch")
-        }
-
-        guard (amountIn > 0) == (action == SpliffConstants.actShieldDeposit),
-              (amountOut > 0) == (action == SpliffConstants.actShieldWithdraw),
-              remaining == 0 && nextSlot == 0 else {
-            throw SpliffVerifyError.invalidStatementField("invalid public amount or schedule")
+        guard remaining == 0 && nextSlot == 0 else {
+            throw SpliffVerifyError.invalidStatementField("invalid public schedule")
         }
 
         func isNonZero(_ d: Data) -> Bool { d.contains(where: { $0 != 0 }) }
@@ -110,18 +101,7 @@ public struct SpliffStatement: Sendable, Equatable {
             throw SpliffVerifyError.invalidStatementField("invalid commitments or nullifiers")
         }
 
-        if action == SpliffConstants.actFillOrder || action == SpliffConstants.actCrossPair {
-            guard priceE6 > 0 else {
-                throw SpliffVerifyError.invalidStatementField("missing priceE6")
-            }
-        }
-        if action >= SpliffConstants.actCreateOrder && action <= SpliffConstants.actCrossPair {
-            guard isNonZero(terms) else {
-                throw SpliffVerifyError.invalidStatementField("missing policy commitment")
-            }
-        }
-
-        return SpliffStatement(
+        let statement = SpliffStatement(
             action: action,
             asset: asset,
             branch: branch,
@@ -140,6 +120,10 @@ public struct SpliffStatement: Sendable, Equatable {
             remaining: remaining,
             nextSlot: nextSlot
         )
+        guard spec.validStatement(statement) else {
+            throw SpliffVerifyError.invalidStatementField("invalid branch, public amount, price or policy commitment")
+        }
+        return statement
     }
 }
 

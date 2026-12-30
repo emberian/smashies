@@ -64,8 +64,11 @@ def groups := payload + 56
 def rent := groups + 16
 def pre := rent + 24
 
-theorem cpi_space : H_ACCT_PTRS.toNat + MAX_ACCOUNTS * 8 ≤ ci ∧ pre + 16 ≤ 13056 ∧
-    13056 + 1024 < 16384 ∧ 16384 < HEAP_SIZE := by decide
+theorem cpi_space :
+    H_ACCT_PTRS.toNat + MAX_ACCOUNTS * 8 = ci ∧
+    ci + 40 = metas ∧ metas + 4*16 = infos ∧ infos + 4*56 = payload ∧
+    payload + 56 = groups ∧ groups + 16 = rent ∧ rent + 24 = pre ∧
+    pre + 40 ≤ 13056 ∧ 13056 + 1024 < HEAP_SIZE := by decide
 
 def cAccount (j i : Nat) (w s : Bool) : Stm :=
   let m := metas + j*16
@@ -88,12 +91,18 @@ def derive (i k : Nat) : Stm := .all [
   .findPda H_PDA_SEEDS k.toUInt16 progIdPtr (.heapAddr H_PDA_OUT) (.heapAddr H_PDA_BUMP),
   equal (acctKeyAddr i) (.heapAddr H_PDA_OUT) ERR_INVALID_PDA_SEEDS,
   seed k (.heapAddr H_PDA_BUMP) 1]
+-- The seed and oracle observation survive calls that use the CPI workspace.
+def authoritySeed := H_PDA_BUMP.toNat + 8
+def oraclePrice := authoritySeed + 8
+def oracleTime := oraclePrice + 8
+def oracleConfidence := oracleTime + 8
+
 def authority (i : Nat) : Stm := .all [
-  save 13056 (.lit (strToU64LE "smash-va")), seed 0 (ptr 13056) 8,
+  save authoritySeed (.lit (strToU64LE "smash-va")), seed 0 (ptr authoritySeed) 8,
   seed 1 (acctKeyAddr 1) 32, derive i 2]
 
 def dreggAuthority (recordIdx authIdx : Nat) : Stm := .all [
-  save 13056 (.lit (strToU64LE "smash-dr")), seed 0 (ptr 13056) 8,
+  save authoritySeed (.lit (strToU64LE "smash-dr")), seed 0 (ptr authoritySeed) 8,
   seed 1 (acctKeyAddr recordIdx) 32, derive authIdx 2]
 
 /-- System CreateAccountAllowPrefund, paying only the rent shortfall.
@@ -163,9 +172,9 @@ def transfer (withdraw : Bool) (amt : Expr) : Stm :=
   checkedTransfer withdraw 3 4 5 6 7 amt
     (.all [authority 6, equal (acctKeyAddr 6) (acctDataAddr 1 V_OFF_AUTHORITY)])
 
-def confidence := tmp 13080
-def price := tmp 13064
-def published := tmp 13072
+def confidence := tmp oracleConfidence
+def price := tmp oraclePrice
+def published := tmp oracleTime
 /-- Accept only full, recent PriceUpdateV2 records of the configured feed.
 For exponent -8 round price down to micros. Limit confidence to 1%. -/
 def oracle (i : Nat) : Stm := .all [
@@ -174,13 +183,13 @@ def oracle (i : Nat) : Stm := .all [
   equal (acctDataAddr i PYTH_FEED) (acctDataAddr 1 V_OFF_PYTH_FEED) ERR_STALE_ORACLE,
   check .lt (get i PYTH_PRICE) 0x8000000000000000 ERR_STALE_ORACLE,
   check .le (get i PYTH_CONF) (.bin .div (get i PYTH_PRICE) 100) ERR_STALE_ORACLE,
-  save 13080 (get i PYTH_CONF),
+  save oracleConfidence (get i PYTH_CONF),
   .ite (test .eq (get i PYTH_EXP .b4) 0xfffffff8)
-    (.all [save 13064 (.bin .div (get i PYTH_PRICE) 100),
-      save 13080 (.bin .div (confidence + .bin .mod (get i PYTH_PRICE) 100 + 99) 100)])
-    (.all [check .eq (get i PYTH_EXP .b4) 0xfffffffa ERR_STALE_ORACLE, save 13064 (get i PYTH_PRICE)]),
+    (.all [save oraclePrice (.bin .div (get i PYTH_PRICE) 100),
+      save oracleConfidence (.bin .div (confidence + .bin .mod (get i PYTH_PRICE) 100 + 99) 100)])
+    (.all [check .eq (get i PYTH_EXP .b4) 0xfffffffa ERR_STALE_ORACLE, save oraclePrice (get i PYTH_PRICE)]),
   check .gt price 0 ERR_STALE_ORACLE, check .gt price confidence ERR_STALE_ORACLE,
-  save 13072 (get i PYTH_TIME), check .ge now published ERR_STALE_ORACLE,
+  save oracleTime (get i PYTH_TIME), check .ge now published ERR_STALE_ORACLE,
   check .le (now - published) 30 ERR_STALE_ORACLE]
 
 def priceLo := price - confidence
@@ -188,12 +197,12 @@ def priceHi := price + confidence
 
 /-- Count j in [0,15) for which confidence > floor(price*j/10000).
 Splitting price at 10000 avoids overflow even for the largest i64. -/
-def regime (dst : Nat) : Stm :=
-  let j := tmp 13088
+def regime (dst counter : Nat) : Stm :=
+  let j := tmp counter
   let threshold := (.bin .div price 10000 : Expr) * j +
     .bin .div ((.bin .mod price 10000 : Expr) * j) 10000
-  .all [save dst (.bin .mod (.bin .div slot 9000) 16 * 16), save 13088 0,
+  .all [save dst (.bin .mod (.bin .div slot 9000) 16 * 16), save counter 0,
     .whileLoop (.all [.ite (test .gt confidence threshold) (save dst (tmp dst + 1)) .nop,
-      save 13088 (j + 1)]) (test .lt j 15)]
+      save counter (j + 1)]) (test .lt j 15)]
 
 end Smashies.Custody

@@ -6,6 +6,7 @@ definition. Native linking would construct that list before main. Load the
 full Smashies environment in auditEnvironmentAxioms, including both proof
 modules and all dependencies, and link just the runtime checks here. -/
 import Smashies.Tools.SpliffTests
+import Smashies.Lang.Registry
 import Smashies.Guest.CompactScratch
 import Smashies.Guest.GuestRefinement
 import Smashies.Protocol.CancelAndUnwind
@@ -35,6 +36,15 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.Field.euclid_dvd
   , ``Smashies.World.distinct_pubkeys_of_non_dup_markers
   , ``Smashies.Custody.cpi_space
+  , ``Smashies.Lang.RecordSchema.field_interval_in_bounds
+  , ``Smashies.Lang.RecordSchema.distinct_fields_disjoint
+  , ``Smashies.Lang.RecordSchema.magic_header_disjoint
+  , ``Smashies.Lang.RecordSchema.named_field_in_bounds
+  , ``Smashies.Layout.record_schemas_well_formed
+  , ``Smashies.Layout.deployed_discriminators_exact
+  , ``Smashies.Layout.deployed_layout_exact
+  , ``Smashies.Lang.Registry.exports_representable
+  , ``Smashies.Layout.static_heap_layout_exact
   , ``Smashies.CheckTurn.certified_backing
   , ``Smashies.CheckTurn.writable_sound
   , ``Smashies.CheckTurn.checked_elf_life
@@ -66,7 +76,9 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.CheckTurn.checked_perp_witness
   , ``Smashies.CheckTurn.checked_perp_payout
   , ``Smashies.Program.dispatch_slots
+  , ``Smashies.Program.handler_modes
   , ``Smashies.DreggLease.registry_bond_directions
+  , ``Smashies.DreggLease.target_progress_modes
   , ``Smashies.DreggLease.lease_open_funds_principal_and_pool
   , ``Smashies.DreggLease.lease_claim_debits_only_bounty
   , ``Smashies.DreggLease.lease_close_refunds_and_clears
@@ -314,6 +326,14 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.ChainedProtocolLife.chained_dca_history_exact_slices
   , ``Smashies.ChainedProtocolLife.chained_life_foreign_preserves_venue_commitments
   , ``Smashies.ChainedProtocolLife.chained_shielded_book_history_backed
+  , ``Smashies.GuestDsl.heap_regions_disjoint
+  , ``Smashies.GuestDsl.place_aligned
+  , ``Smashies.GuestDsl.withBytes_disjoint
+  , ``Smashies.GuestDsl.withWord_disjoint
+  , ``Smashies.GuestDsl.sha_descriptors_reserved
+  , ``Smashies.GuestDsl.typed_write_target
+  , ``Smashies.GuestDsl.write_above_cursor_preserves_slot
+  , ``Smashies.Program.all_handlers_scratch_within_heap
   , ``Smashies.StmSound.entry_regionsDisjoint
   , ``Smashies.StmSound.storeWord?_b8_stack_spec
   , ``Smashies.StmSound.storeWord?_b8_heap_spec
@@ -371,6 +391,13 @@ def coreMechanizedTheorems : List Name :=
   , ``Smashies.GuestRefinement.tachyon_cross_serverless_dispatch
   , ``Smashies.GuestRefinement.crossMiniProp_book_and_posting_sound
   , ``Smashies.GuestRefinement.serverlessPerp_public_genesis_and_guards_sound
+  , ``Smashies.Lang.allActions_ids_canonical
+  , ``Smashies.Lang.actionKind_id
+  , ``Smashies.Lang.validStatementFlags_eq
+  , ``Smashies.Lang.privateTailBytes_eq
+  , ``Smashies.Lang.covenantBudget_eq
+  , ``Smashies.Lang.omitRightPath_eq
+  , ``Smashies.Spliff.SpliffStatement.valid_eq
   , ``Smashies.ConeSemantics.gate_parity_forces_carry
   , ``Smashies.ConeSemantics.gate_sum_le_three_unique
   , ``Smashies.ConeSemantics.choose_pair_disjoint_and_exact
@@ -591,7 +618,8 @@ def auditEnvironmentAxioms : IO Unit := do
   let lake := (← IO.appDir) / ".." / ".."
   let pkg := lake / "packages" / "PositiveConeGram" / "lean" / ".lake" / "build" / "lib" / "lean"
   initSearchPath (← findSysroot) [lib,pkg]
-  let mains := [`Smashies.Tools.Audit, `Smashies.Tools.Cli, `Smashies.Tools.Emit, `Smashies.Tools.WebParams]
+  let mains := [`Smashies.Tools.Audit, `Smashies.Tools.Cli, `Smashies.Tools.Emit,
+    `Smashies.Tools.WebParams, `Smashies.Tools.ActionSpecs]
   let mut imports : Array Import := #[{module := `Smashies}]
   -- Enumerate current sources. Incremental builds retain stale objects for deleted modules.
   let src := lake / ".."
@@ -705,20 +733,49 @@ private def checkFixtureWiring (s : SpliffStatement) (w : Witness) : IO Unit := 
       throw (IO.userError s!"public SHA wiring for action {s.action}")
   else throw (IO.userError "active columns exceed the grid")
 
+open Smashies.Layout in
+private def checkRecordLenses : Option Bool := do
+  let b := ByteArray.mk (Array.replicate VAULT_DATA_LEN 0xa5)
+  let v : UInt64 := 0xfedcba9876543210
+  let updated ← vaultSchema.writeU64LE b "leaf_count" v
+  let m : GuestMem := ⟨.empty, .empty, .empty, b⟩
+  let .store width addr off value ← vaultSchema.store? .inputAddr "leaf_count" (.lit v) | none
+  let m' ← m.storeWord? width ((← addr.eval? m) + off.toUInt64) (← value.eval? m)
+  let load ← vaultSchema.load? .inputAddr "leaf_count"
+  let (frontier, len) := vaultSchema.slice .inputAddr "frontier"
+  let short := b.extract 0 (V_OFF_LEAF_COUNT + 7)
+  return updated == m'.input && load.eval? m' == some v &&
+    updated == b.extract 0 V_OFF_LEAF_COUNT ++ le v.toNat 8 ++ b.extract V_OFF_POOL_BAL b.size &&
+    vaultSchema.readU64LE updated "leaf_count" == some v &&
+    frontier.eval? m == some (VADDR_INPUT + V_FRONTIER.toUInt64) && len == V_HISTORY - V_FRONTIER &&
+    (vaultSchema.readU64LE short "leaf_count").isNone &&
+    (vaultSchema.writeU64LE short "leaf_count" v).isNone &&
+    (vaultSchema.extractField short "leaf_count").isNone &&
+    (vaultSchema.writeU64LE b "decimals_a" v).isNone &&
+    (vaultSchema.load? .inputAddr "authority").isNone &&
+    (vaultSchema.offsetOf? "unknown").isNone
+
 private def checkActionLayouts : IO Unit := do
   let examples := Smashies.SpliffTests.actions ++
-    ["perp-lp","perp-open-long","perp-close","perp-expire","prop-fill"]
-  unless examples.length == 15 do throw (IO.userError "expected one fixture for each action")
-  for name in examples, action in [1:16] do
+    ["perp-lp","perp-open-long","perp-close","perp-expire","prop-fill","cross-mini-prop"]
+  unless examples.length == Smashies.Lang.allActions.size do
+    throw (IO.userError "expected one fixture for each action")
+  for name in examples, spec in Smashies.Lang.allActions do
     let (s,w) ← IO.ofExcept (Smashies.SpliffTests.fixture name)
-    unless s.action == action && checkWitness s w do
+    unless s.action == spec.id && checkWitness s w do
       throw (IO.userError s!"invalid action fixture {name}")
+    unless (SpliffStatement.decode s.encode).map (·.encode) == some s.encode do
+      throw (IO.userError s!"statement codec mismatch for {name}")
+    let plan := Smashies.Lang.venuePortSpec s.action s w
+    unless plan.mulOperands.size * 4 == SPLIFF_K && plan.addOperands.size == 9 do
+      throw (IO.userError s!"wrong arithmetic port count for {name}")
     checkFixtureWiring s w
-  IO.println "  [OK] 15 action layouts and altered output commitment refusals"
+  IO.println s!"  [OK] {examples.length} statement round trips, action layouts and altered output refusals"
 
 def main : IO UInt32 := do
   IO.println "=== Smashies Lean v4.37.1 Verification, Axiom-Hygiene & Planted-Refusal Audit ==="
   auditEnvironmentAxioms
+  checkBool "Record byte lenses, guest loads, stores and bounds" (checkRecordLenses == some true)
 
   IO.println "--- [2/4] SPLIFF P_LS, P61 & Root-of-Unity Arithmetic Certificates ---"
   checkBool "P_LS Lucas witness 3^(P_LS-1) mod P_LS == 1" (modPow 3 (P_LS - 1) P_LS == 1)

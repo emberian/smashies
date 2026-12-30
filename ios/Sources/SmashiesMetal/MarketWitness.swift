@@ -154,7 +154,8 @@ extension Witness {
         }
     }
 
-    func checkProp(_ s: SpliffStatement, messages: inout [Data], products: inout [Operands]) throws {
+    func checkProp(_ s: SpliffStatement, cross: Bool, messages: inout [Data], products: inout [Operands]) throws {
+        let context = cross ? self.context.field(112, 160) : self.context
         let x = tail.amount(0)
         let y = tail.amount(8)
         let supply = tail.amount(16)
@@ -168,7 +169,7 @@ extension Witness {
         let price = UInt128(s.priceE6)
         let conf = UInt128(s.confE6)
         let forward = s.asset == 0
-        let fill = s.branch == 1
+        let fill = cross || s.branch == 1
         let burn = s.asset == C.assetPropLP
         let prior = context.field(32)
         let fair = context.amount(96)

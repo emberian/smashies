@@ -128,7 +128,7 @@ theorem withdrawal_context_width (s : SpliffStatement) (w : Witness)
   simp only [checkWitness, Bool.and_eq_true, beq_iff_eq, and_assoc] at h
   have width := h.2.2.2.2.1
   rw [act] at width
-  simp only [contextLength, ACT_SHIELD_WITHDRAW] at width
+  change w.context.size = (if w.context.size == 72 then 72 else 32) at width
   by_cases h72 : w.context.size = 72
   · exact .inr h72
   · simp [h72] at width

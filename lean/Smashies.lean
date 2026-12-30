@@ -2,7 +2,11 @@
 import Smashies.Vm.Sbpf
 import Smashies.System.World
 import Smashies.Vm.Stm
+import Smashies.Lang.Schema
+import Smashies.Lang.ActionSpec
 import Smashies.Guest.Layout
+import Smashies.Lang.GuestDsl
+import Smashies.Lang.Registry
 import Smashies.Guest.DreggLease
 import Smashies.Guest.Tachyon
 import Smashies.System.ProgramProofs

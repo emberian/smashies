@@ -76,7 +76,7 @@ theorem witness_open {s : SpliffStatement} {w : Witness}
   intro old new q
   simp only [checkWitness,Bool.and_eq_true] at ok
   have h := ok.2
-  simp only [Witness.predicate,a,ACT_PERP_OPEN,Bool.and_eq_true] at h
+  simp +ground only [Witness.predicate,a,ACT_PERP_OPEN,Bool.and_eq_true] at h
   have hp := h.2
   simp only [check,ACT_PERP_LP,marketOK,positionOK,ACT_PERP_OPEN,Bool.and_eq_true,
     beq_iff_eq,decide_eq_true_eq,show (12:Nat) ≠ 11 by decide,ite_false,ite_true] at hp
@@ -105,7 +105,7 @@ private theorem position_witness {s : SpliffStatement} {w : Witness}
   have hp : check (w.pool.extract 32 64) w.domain w.context w.reserves s.action s.asset
       s.branch s.priceE6 s.confE6 s.slot w.left.note w.right.note w.out0 w.out1 := by
     rcases a with a|a <;> rw [a] <;>
-      simp only [Witness.predicate,a,ACT_PERP_SETTLE,ACT_PERP_EXPIRE,Bool.and_eq_true] at h <;>
+      simp +ground only [Witness.predicate,a,ACT_PERP_SETTLE,ACT_PERP_EXPIRE,Bool.and_eq_true] at h <;>
       exact h.2
   have other : s.action ≠ ACT_PERP_LP := by
     unfold ACT_PERP_LP; unfold ACT_PERP_SETTLE ACT_PERP_EXPIRE at a; omega

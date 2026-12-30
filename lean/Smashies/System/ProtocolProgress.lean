@@ -244,7 +244,7 @@ theorem valid_payment (p : Inputs) (ctx : ByteArray) (a b : Recipient)
   have hc (s : Note) (d : ByteArray) : (s.cm d).size = 32 := sha256_size _
   have mint : p.left.note.asset < NUM_SHIELDED_ASSETS := Nat.lt_of_le_of_lt p.mint (by decide)
   rcases mode with ⟨rfl,rfl⟩|⟨rfl,pos⟩ <;>
-    simp [SpliffStatement.valid, statement, Inputs.witness, Witness.domain,
+    simp [SpliffStatement.valid_eq, statement, Inputs.witness, Witness.domain,
       input_anchor_size, ACT_SHIELD_TRANSFER,
       ACT_SHIELD_WITHDRAW, ACT_SHIELD_DEPOSIT, ACT_PROP_AMM, ACT_CROSS_MINI_PROP, ACT_FILL_ORDER,
       ACT_CREATE_ORDER, ACT_CROSS_PAIR, *]
@@ -271,7 +271,7 @@ theorem check_payment (p : Inputs) (ctx : ByteArray) (a b : Recipient)
   have hctx : (ctx.size == contextLength act ctx.size) = true := beq_iff_eq.mpr ctxSize
   simp only [checkWitness, valid, pred]
   simp [statement, Inputs.witness, Witness.covenantsOK, Witness.domain, Recipient.note,
-    Note.valid, noPerp, noFill, noProp, noCross, hctx, p.poolSize, p.leftOK, p.rightOK,
+    Note.valid, Lang.privateTailBytes_eq, noPerp, noFill, noProp, noCross, hctx, p.poolSize, p.leftOK, p.rightOK,
     ordinary, p.ordinary, mint, z, hx, hy, Recipient.keySize, Recipient.saltSize]
 
 theorem transfer_witness_always_enabled (p : Inputs) (a b : Recipient) (x y : Nat)
@@ -286,7 +286,7 @@ theorem transfer_witness_always_enabled (p : Inputs) (a b : Recipient) (x y : Na
   refine ⟨statement p.anchor ACT_SHIELD_TRANSFER 0 w, w, rfl,rfl,rfl,rfl,rfl,
     check_payment p _ a b x y _ 0 (.inl rfl) rfl (by omega) (by omega)
       (valid_payment _ _ _ _ _ _ _ _ (.inl ⟨rfl,rfl⟩) (by decide) domain fresh) ?_⟩
-  simp only [Witness.predicate, statement, ACT_SHIELD_TRANSFER, Inputs.witness,
+  simp +ground only [Witness.predicate, statement, ACT_SHIELD_TRANSFER, Inputs.witness,
     List.any_cons, p.positive, decide_true, Bool.true_or, Bool.true_and, List.nil_append]
   simp only [Amounts.balanced, List.all_eq_true, beq_iff_eq]
   intro k _
@@ -306,7 +306,7 @@ theorem withdraw_witness_always_enabled (p : Inputs) (a b : Recipient) (amt : Na
   refine ⟨statement p.anchor ACT_SHIELD_WITHDRAW amt w, w, rfl,rfl,rfl,rfl,rfl,rfl,
     check_payment p _ a b _ 0 _ amt (.inr rfl) (by rw [width]; rfl) (by omega) (by decide)
       (valid_payment _ _ _ _ _ _ _ _ (.inr ⟨rfl,pos⟩) (by omega) domain fresh) ?_⟩
-  simp only [Witness.predicate, statement, ACT_SHIELD_WITHDRAW, Inputs.witness,
+  simp +ground only [Witness.predicate, statement, ACT_SHIELD_WITHDRAW, Inputs.witness,
     p.mint, decide_true, Bool.true_and, List.nil_append, List.cons_append]
   simp only [Amounts.balanced, List.all_eq_true, beq_iff_eq]
   intro k _
@@ -326,7 +326,7 @@ theorem sponsored_withdraw_witness_always_enabled (p : Inputs) (a b : Recipient)
   refine ⟨statement p.anchor ACT_SHIELD_WITHDRAW amt w, w, rfl,rfl,rfl,rfl,rfl,rfl,
     check_payment p _ a b _ 0 _ amt (.inr rfl) (by rw [width]; rfl) (by omega) (by decide)
       (valid_payment _ _ _ _ _ _ _ _ (.inr ⟨rfl,pos⟩) (by omega) domain fresh) ?_⟩
-  simp only [Witness.predicate, statement, ACT_SHIELD_WITHDRAW, Inputs.witness,
+  simp +ground only [Witness.predicate, statement, ACT_SHIELD_WITHDRAW, Inputs.witness,
     p.mint, decide_true, Bool.true_and, List.nil_append, List.cons_append]
   simp only [Amounts.balanced, List.all_eq_true, beq_iff_eq]
   intro k _

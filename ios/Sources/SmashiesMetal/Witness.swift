@@ -84,18 +84,19 @@ public struct Witness: Sendable {
 
     public static func decode(_ bytes: Data) throws -> Self { try Self(bytes) }
 
+    private static let tailBySuffix: [Int: Int] = {
+        var widths: [Int: Int] = [:]
+        for spec in ActionSpec.all {
+            for count in spec.contexts { widths[count + spec.tailBytes] = spec.tailBytes }
+        }
+        return widths
+    }()
+
     public init(_ bytes: Data) throws {
         let prefix = C.witnessPrefixBytes
-        let sizes = [0, 32, 72, 80, 104, 112, 128, 192, 200, 416, 464, 576].map { prefix + $0 }
-        let base = sizes.contains(bytes.count) ? bytes.count : bytes.count - Covenant.suffixBytes
-        try requireProof(sizes.contains(base), "witness size")
-        let end: Int
-        switch base - prefix {
-        case 192, 200: end = base - 16
-        case 416: end = base - 256
-        case 464, 576: end = base - 368
-        default: end = base
-        }
+        let base = Self.tailBySuffix[bytes.count - prefix] == nil ? bytes.count - Covenant.suffixBytes : bytes.count
+        guard let tailBytes = Self.tailBySuffix[base - prefix] else { throw ProverError.invalid("witness size") }
+        let end = base - tailBytes
         pool = bytes.field(0, 64)
         left = try Spend(bytes.field(64, C.spendBytes))
         right = try Spend(bytes.field(64 + C.spendBytes, C.spendBytes))
@@ -118,26 +119,21 @@ public struct Witness: Sendable {
     }
 
     func schedule(_ s: SpliffStatement) throws -> CompressionSchedule {
-        let a = Int(s.action)
-        let perp = (11...14).contains(a)
-        let prop = a == 15
-        let contexts = [0, 32, 0, 32, 32, 176, 80, 112, 104, 104, 104, 96, 208, 208, 208, 160]
-        let sponsored = a == 3 && context.count == 72
-        let alternate = (a == 4 && context.count == 128) || (a == 5 && context.count == 184)
-            || (a == 6 && context.count == 112)
-        try requireProof(context.count == contexts[a] || sponsored || alternate, "context length")
-        try requireProof(tail.count == (perp ? 368 : prop ? 256 : a == 5 ? 16 : 0), "private tail")
+        guard let spec = ActionSpec.forAction(s.action) else { throw ProverError.invalid("action") }
+        let perp = spec.venue == .perpMarket
+        let cross = spec.venue == .crossMiniProp
+        try requireProof(spec.contexts.contains(context.count), "context length")
+        try requireProof(tail.count == spec.tailBytes, "private tail")
         let notes = [left.note, right.note, out0, out1]
         try requireProof(perp || notes.allSatisfy { $0.asset != C.assetPerpPos }, "unleased position")
         try requireProof(s.domain == H.sha256(pool, context), "action domain")
         let d = domain
-        let base = prop && s.branch == 1 ? tail.field(152) : terms.field(s.branch == 1 ? 153 : 121)
-        let tables = [base, rules[0]?.regimeLut ?? base, rules[1]?.regimeLut ?? base]
-        var budget =
-            [4, 6, 7].contains(a) || (prop && s.branch == 0 && s.asset == 0)
-            ? 0 : ((8...10).contains(a) || sponsored ? 1 : 2)
+        let base = spec.venue == .propVault && s.branch == 1 ? tail.field(152) : terms.field(s.branch == 1 ? 153 : 121)
+        var tables = [base, rules[0]?.regimeLut ?? base, rules[1]?.regimeLut ?? base]
+        if cross { tables.append(tail.field(152)) }
+        var budget = spec.covenantBudget(s, contextBytes: context.count)
         var ms: [Data] = []
-        let omitRight = a == 5 || perp || (prop && (s.branch == 1 || s.asset == C.assetPropLP))
+        let omitRight = spec.omitRightPath(s)
         for (side, spend) in [left, right].enumerated() {
             let rule = rules[side]
             let sk = spend.key
@@ -194,14 +190,19 @@ public struct Witness: Sendable {
             (price, sold), (UInt128(s.confE6), 10000),
             (price, terms.amount(33)), (received, 1_000_000),
         ]
-        if perp {
+        switch spec.venue {
+        case .perpMarket:
             try checkPerp(s, messages: &ms, sums: &sums, products: &products)
             products += Array(repeating: (0, 0), count: C.spliffK / 4 - products.count)
-        } else if prop {
-            try checkProp(s, messages: &ms, products: &products)
+        case .propVault, .crossMiniProp:
+            if cross { try checkOrder(s, spec, messages: &ms) }
+            try checkProp(s, cross: cross, messages: &ms, products: &products)
+            if cross {
+                products += [(sold, price), (price, terms.amount(33)), (received, 1_000_000)]
+            }
             products += Array(repeating: (sold, price), count: C.spliffK / 4 - products.count)
-        } else {
-            try checkCash(s, messages: &ms, products: &products)
+        case .coreShield, .miniOrder, .ammPartition:
+            try checkCash(s, spec, messages: &ms, products: &products)
             for i in products.count..<(C.spliffK / 4) { products.append((terms.amount(73), UInt128(i))) }
         }
         ms.append(pool + context)
@@ -210,11 +211,10 @@ public struct Witness: Sendable {
             products: products, sums: sums, tables: tables)
     }
 
-    private func checkCash(_ s: SpliffStatement, messages: inout [Data], products: inout [Operands]) throws {
+    private func checkCash(_ s: SpliffStatement, _ spec: ActionSpec, messages: inout [Data], products: inout [Operands]) throws {
         let asset = s.asset
         let x = left.note
         let y = right.note
-        let a = s.action
         let primary = x.asset == asset && y.value == 0
         var balance = [Int128](repeating: 0, count: Int(C.numShieldedAssets))
         func adjust(_ id: UInt8, _ value: UInt128, _ credit: Bool) {
@@ -222,25 +222,25 @@ public struct Witness: Sendable {
         }
         for n in [x, y] { adjust(n.asset, n.value, true) }
         for n in [out0, out1] { adjust(n.asset, n.value, false) }
-        if (4...7).contains(a) { try checkOrder(s, messages: &messages) }
-        if a == 5 && context.count == 184 {
+        if spec.venue == .miniOrder { try checkOrder(s, spec, messages: &messages) }
+        if spec.kind == .fillOrder && context.count != spec.contexts[0] {
             products += [(0, 0), asset == 0 ? (sold, 0) : (0, sold)]
-        } else if a == 5 || a >= 8 {
-            try checkVenue(s, messages: &messages, products: &products)
+        } else if spec.kind == .fillOrder || spec.venue == .ammPartition {
+            try checkVenue(s, spec.kind, messages: &messages, products: &products)
         }
-        switch a {
-        case 1:
+        switch spec.kind {
+        case .deposit:
             try requireProof(asset <= 1 && x.value == 0 && y.value == 0, "deposit")
             adjust(asset, UInt128(s.amountIn), true)
-        case 2: try requireProof(x.value + y.value > 0, "empty transfer")
-        case 3:
+        case .transfer: try requireProof(x.value + y.value > 0, "empty transfer")
+        case .withdraw:
             try requireProof(asset <= 1, "withdrawal")
             adjust(asset, UInt128(s.amountOut), false)
-        case 4: try requireProof(out1.asset == asset && out1.value == terms.amount(49), "escrow")
-        case 6: try requireProof(primary && x.value > 0, "cancellation")
-        case 5, 7, 8:
+        case .createOrder: try requireProof(out1.asset == asset && out1.value == terms.amount(49), "escrow")
+        case .cancelOrder: try requireProof(primary && x.value > 0, "cancellation")
+        case .fillOrder, .crossPair, .ammSwap:
             try requireProof(asset <= 1 && sold > 0 && received > 0, "exchange amounts")
-            if a == 8 && !context.field(32).present {
+            if spec.kind == .ammSwap && !context.field(32).present {
                 try requireProof(
                     asset == 0 && x.asset == 0 && y.asset == 1 && x.value == sold && y.value == received,
                     "initial reserves")
@@ -250,12 +250,12 @@ public struct Witness: Sendable {
                 adjust(1 - asset, received, true)
             }
             adjust(asset, sold, false)
-        case 9:
+        case .partitionMint:
             try requireProof(asset == 0 && sold > 0, "partition mint")
             adjust(2, sold, true)
             adjust(3, sold, true)
             adjust(0, sold, false)
-        case 10:
+        case .partitionRedeem:
             try requireProof(
                 asset == 0 && sold > 0 && [2, 3].contains(x.asset) && context.word(96) == x.asset, "redemption")
             adjust(0, sold, true)
@@ -265,7 +265,7 @@ public struct Witness: Sendable {
         try requireProof(balance.allSatisfy { $0 == 0 }, "unbalanced notes")
     }
 
-    private func checkOrder(_ s: SpliffStatement, messages: inout [Data]) throws {
+    private func checkOrder(_ s: SpliffStatement, _ spec: ActionSpec, messages: inout [Data]) throws {
         let t = terms
         let before = left.note.value
         let locked = t.amount(49)
@@ -277,12 +277,15 @@ public struct Witness: Sendable {
             locked: t.word(49), minOut: t.word(57), expiry: t.word(65), slice: t.word(73),
             interval: t.word(81), inbox: t.field(89), allow: t.field(121), alternative: t.field(153))
         let msg = Data([C.tagOrderPol]) + opening + t
-        try requireProof(H.sha256(msg) == s.terms, "policy commitment")
+        let cross = spec.venue == .crossMiniProp
+        let offset = cross ? 32 : 0
+        try requireProof(H.sha256(msg) == (cross ? context.field(32) : s.terms), "policy commitment")
         messages.append(msg)
-        if s.action == 4 { return }
-        let generation = context.amount(64)
-        let last = context.amount(72)
-        try requireProof(context.field(32) == H.sha256(left.note.message(domain)), "escrow commitment")
+        if spec.kind == .createOrder { return }
+        let generation = context.amount(offset + 64)
+        let last = context.amount(offset + 72)
+        try requireProof(context.field(offset + 32) == H.sha256(left.note.message(domain)), "escrow commitment")
+        if cross && s.branch == 128 { try requireProof(out1.pk == left.note.pk, "continuation owner") }
         if kind == .dca {
             try requireProof(
                 generation * slice + before == locked
@@ -290,8 +293,8 @@ public struct Witness: Sendable {
         } else {
             try requireProof(generation == 0 && before == locked, "locked amount")
         }
-        if s.action == 6 {
-            if context.count == 112 {
+        if spec.kind == .cancelOrder {
+            if context.count != spec.contexts[0] {
                 try requireProof(out0.pk == p.inbox && out0.asset == s.asset && out0.value == before
                     && out1.value == 0, "delegated refund")
             }
@@ -310,7 +313,7 @@ public struct Witness: Sendable {
         let forward = s.asset == 0
         let input = sold * (forward ? price : 1_000_000)
         let output = received * (forward ? 1_000_000 : price)
-        let external = s.action == 5 && context.count == 184
+        let external = spec.kind == .fillOrder && context.count != spec.contexts[0]
         let decA = external ? Int(context[176]) : 0
         let decB = external ? Int(context[177]) : 0
         try requireProof(decA <= 18 && decB <= 18 && abs(decA - decB) <= 12, "mint decimals")
@@ -320,7 +323,7 @@ public struct Witness: Sendable {
         let debit = Wide(input) * (forward ? scaleA : scaleB) * Wide(10000 - t.amount(41))
         let credit = Wide(output) * (forward ? scaleB : scaleA) * Wide(10000)
         try requireProof(debit <= credit, "slippage")
-        if forward && kind == .dca {
+        if (forward || cross) && kind == .dca {
             try requireProof(
                 sold == slice && before <= locked && before % slice == 0
                     && (sold < before
@@ -330,7 +333,7 @@ public struct Witness: Sendable {
         } else {
             try requireProof(sold == locked && before == locked && s.branch <= 1, "fill amount")
         }
-        if s.action == 7 || external {
+        if spec.kind == .crossPair || external {
             let lot =
                 Data([C.tagCrossLot]) + H.le64(UInt64(forward ? sold : received))
                 + H.le64(UInt64(forward ? received : sold)) + right.note.salt
@@ -347,8 +350,8 @@ public struct Witness: Sendable {
         }
     }
 
-    private func checkVenue(_ s: SpliffStatement, messages: inout [Data], products: inout [Operands]) throws {
-        let fill = s.action == 5
+    private func checkVenue(_ s: SpliffStatement, _ kind: ActionSpec.Kind, messages: inout [Data], products: inout [Operands]) throws {
+        let fill = kind == .fillOrder
         let ctx = fill ? context.field(80, 96) : context
         let x = fill ? tail.amount(0) : terms.amount(1)
         let y = fill ? tail.amount(8) : terms.amount(9)
@@ -357,7 +360,7 @@ public struct Witness: Sendable {
         let forward = s.asset == 0
         var a = x
         var b = y
-        if fill || s.action == 8 {
+        if fill || kind == .ammSwap {
             if fill {
                 try requireProof(
                     ctx.field(0).present && old.present && next.present && next != old && x > 0 && y > 0
@@ -374,7 +377,7 @@ public struct Witness: Sendable {
                 (a, b) = forward ? (x + sold, y - received) : (x - received, y + sold)
             }
             products += [(x, y), (a, b)]
-        } else if s.action == 9 {
+        } else if kind == .partitionMint {
             try requireProof(x == y, "partition balance")
             a += sold
             b += sold
@@ -386,9 +389,9 @@ public struct Witness: Sendable {
             b -= sold
         }
         try requireProof(
-            a <= UInt64.max && b <= UInt64.max && (s.action == 10 || fill || ctx.word(96) == 0),
+            a <= UInt64.max && b <= UInt64.max && (kind == .partitionRedeem || fill || ctx.word(96) == 0),
             "reserve range")
-        if fill || s.action == 8 { try requireProof(x * y <= a * b, "constant product") }
+        if fill || kind == .ammSwap { try requireProof(x * y <= a * b, "constant product") }
         func state(_ u: UInt128, _ v: UInt128) -> Data {
             Data([C.tagAmmState]) + H.le64(UInt64(u)) + H.le64(UInt64(v)) + vault
         }
